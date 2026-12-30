@@ -1,15 +1,9 @@
 import { X } from "lucide-react";
-import {
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  type PointerEvent,
-  type RefObject,
-} from "react";
+import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import { useLiveValue } from "../state/live-store";
-import { popupAttempt, popupSend } from "./popup-view";
+import { movesWindow, popupAttempt, popupSend } from "./popup-view";
 import { shortcutRows } from "./shortcut-rows";
 
 /** The window is exactly as big as what it shows, whatever shortcuts are set. */
@@ -93,22 +87,6 @@ const close = () =>
     await api.runAction("toggle_shortcuts");
   });
 
-function grab(event: PointerEvent<HTMLElement>) {
-  if (event.button !== 0 || !event.isPrimary) return;
-  if ((event.target as Element).closest("button")) return;
-  popupSend({ drag: "start" });
-  event.currentTarget.setPointerCapture(event.pointerId);
-}
-function drag(event: PointerEvent<HTMLElement>) {
-  if (event.currentTarget.hasPointerCapture(event.pointerId))
-    popupSend({ drag: "move" });
-}
-
-/** Main hears of every press, so the app in front keeps the keyboard. */
-function letGo({ target }: PointerEvent<HTMLElement>) {
-  if (!(target as Element).closest("button")) popupSend({ drag: "end" });
-}
-
 /** The call's shortcuts to glance at. Every part of it but the x drags the window. */
 export function ShortcutBar() {
   const bar = useRef<HTMLElement>(null);
@@ -121,10 +99,8 @@ export function ShortcutBar() {
     <main
       ref={bar}
       aria-label="Call shortcuts"
-      onPointerDown={grab}
-      onPointerMove={drag}
-      onPointerUp={letGo}
-      className="h-max w-max min-w-30 cursor-default overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) own-edge:border-(--control-border) bg-(--surface-panel) px-2.5 text-foreground select-none"
+      {...movesWindow}
+      className="h-max w-max min-w-30 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) own-edge:border-(--control-border) bg-(--surface-panel) px-2.5 text-foreground select-none"
     >
       <header className="flex items-center justify-between gap-3 py-1">
         <h1 className="text-(length:--text-small) font-semibold whitespace-nowrap">

@@ -2,7 +2,8 @@ import type { LiveAssistantSettings } from "@nestor/contracts";
 import { BrowserWindow, type Rectangle, type Size } from "electron";
 import path from "node:path";
 import { hideFromShare } from "../windows/window-protection";
-import { chosenFor, openedAt } from "./popup-place";
+import { showCursors } from "./popup-cursor";
+import { chosenFor, openedAt, resizable } from "./popup-place";
 
 export type PopupKind =
   | "chat"
@@ -143,7 +144,9 @@ export function createWindow(
     minHeight: minimum.height,
     show: false,
     frame: false,
-    resizable: sizedByHand(kind),
+    // At a border of its own Windows shows its resize cursor, also in a screen
+    // share. The page's grips reach the edge.
+    resizable: sizedByHand(kind) && process.platform !== "win32",
     ...(kind === "shortcuts" ? ONLY_LOOKED_AT : {}),
     fullscreenable: false,
     maximizable: false,
@@ -161,6 +164,8 @@ export function createWindow(
     },
   });
   openedAt(window, bounds, chosen);
+  if (sizedByHand(kind)) resizable(window, minimum);
+  showCursors(window);
   window.removeMenu();
   // A file dropped beside the chat, or a link, never replaces the page.
   const { webContents } = window;

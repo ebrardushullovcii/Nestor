@@ -1,5 +1,4 @@
 import { cva } from "class-variance-authority";
-import type { CSSProperties } from "react";
 import type { LivePopupCommand, LivePopupView } from "@nestor/contracts";
 import { failureText } from "../shared/failure-text";
 
@@ -17,8 +16,8 @@ export const toolbarVariants = cva(
   },
 );
 
-/** Moves the window by an empty part of it. */
-export const dragRegion = { WebkitAppRegion: "drag" } as CSSProperties;
+/** Moves the window by an empty part of it: `resize-handles.ts` hears the press. */
+export const movesWindow = { "data-moves-window": "" };
 
 const PROBLEM = "popup-problem";
 
@@ -74,8 +73,9 @@ function setTextSize(percent: number) {
 
 export function watchPopupView(setView: (view: LivePopupView) => void) {
   const api = window.nestor.liveAssistant;
-  const unsubscribe = api.onPopupView(({ view, textSize }) => {
+  const unsubscribe = api.onPopupView(({ view, textSize, plainCursor }) => {
     setTextSize(textSize);
+    document.documentElement.toggleAttribute("data-plain-cursor", plainCursor);
     setView(view);
   });
   // Only how the window looks; the next change brings it up to date.

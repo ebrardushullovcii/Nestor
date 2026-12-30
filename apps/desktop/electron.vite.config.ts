@@ -237,6 +237,7 @@ const mainConfig = {
       },
       external: [
         "transcribe-cpp",
+        "koffi",
         "playwright",
         "playwright-core",
         "chromium-bidi",

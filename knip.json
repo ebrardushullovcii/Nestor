@@ -30,7 +30,8 @@
         "tailwindcss",
         "chromium-bidi",
         "esbuild",
-        "transcribe-cpp"
+        "transcribe-cpp",
+        "koffi"
       ],
       "ignoreUnresolved": ["./resume-computation-worker.cjs"]
     },

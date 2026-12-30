@@ -1,12 +1,6 @@
+import type { LivePopupCommand } from "@nestor/contracts";
 import { appBehindToFront } from "@nestor/os-integration";
-import {
-  app,
-  screen,
-  type BrowserWindow,
-  type Point,
-  type Rectangle,
-  type Size,
-} from "electron";
+import { app, type BrowserWindow, type Rectangle, type Size } from "electron";
 import { meetingHelper } from "../native-helpers";
 import { closeQuietly } from "../../setup/background-window";
 import { rememberBounds } from "./popup-native";
@@ -44,8 +38,6 @@ export function createShortcutBar(
   let flush: (() => void) | undefined;
   /** Where Nestor put it or last saved it. */
   let put: Rectangle | undefined;
-  /** Since the pointer went down on it. */
-  let held: { readonly cursor: Point; readonly place: Rectangle } | undefined;
   function firstPlace(size?: Size) {
     const { saved, ...others } = around();
     return barBounds(size ?? saved ?? UNKNOWN, saved, others);
@@ -85,18 +77,14 @@ export function createShortcutBar(
     },
     close,
     bounds: () => window?.getBounds(),
-    /** Not by the system: that says nothing of a press that moves nothing. */
-    drag(sender: number, step: "start" | "move" | "end"): void | Promise<void> {
-      if (window?.webContents.id !== sender) return;
-      const now = placeOf(window);
-      const cursor = screen.getCursorScreenPoint();
-      if (step === "start") held = { cursor, place: now };
-      // A Mac brings Nestor to the front once the button is let go.
-      if (step === "end") return stayBehind();
-      if (!held || registry.layer.stealth()) return;
-      const x = held.place.x + cursor.x - held.cursor.x;
-      const y = held.place.y + cursor.y - held.cursor.y;
-      putAt(window, { ...now, x, y });
+    /** Any popup window. A Mac brings Nestor to the front once the button is let go on the bar. */
+    drag(
+      sender: number,
+      command: Extract<LivePopupCommand, { drag: string }>,
+    ): void | Promise<void> {
+      registry.layer.command(sender, command);
+      if (command.drag === "end" && window?.webContents.id === sender)
+        return stayBehind();
     },
     /** As big as its rows, which change with the shortcuts. */
     fit(sender: number, size: Size) {

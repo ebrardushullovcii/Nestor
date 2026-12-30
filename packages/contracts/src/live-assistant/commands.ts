@@ -91,7 +91,7 @@ export const LivePopupCommandSchema = z.union([
       height: z.number().int().min(24).max(1200),
     }),
   }),
-  /** The pointer went down on the shortcut bar, moves it, or was let go. Main reads where it is. */
+  /** The pointer went down on a part that moves the window, moves it, or was let go. Main reads where it is. */
   z.strictObject({ drag: z.enum(["start", "move", "end"]) }),
   /** `typing`: the chat box has the cursor, for keys from the meeting. */
   z.enum(["read", "typing"]),
@@ -104,6 +104,8 @@ export interface LivePopupLook {
   readonly view: LivePopupView;
   /** Percent. */
   readonly textSize: number;
+  /** A screen share shows the pointer, so over a hidden window it stays an arrow. */
+  readonly plainCursor: boolean;
 }
 
 export const LiveEndSessionSchema = z.object({

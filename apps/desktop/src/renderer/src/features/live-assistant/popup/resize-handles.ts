@@ -1,8 +1,8 @@
 import type { LiveResizeEdge } from "@nestor/contracts";
 
 /** How far inside the window an edge or corner can be grabbed. */
-const EDGE = 8;
-const CORNER = 20;
+const EDGE = 12;
+const CORNER = 28;
 const insets: Record<LiveResizeEdge, string> = {
   n: `0 ${CORNER}px auto`,
   s: `auto ${CORNER}px 0`,
@@ -27,7 +27,7 @@ function overControl(grips: readonly HTMLElement[], x: number, y: number) {
   return !!under?.closest(CLICKABLE);
 }
 
-/** macOS shows no resize cursor while the meeting is in front, so the edge lights up too. */
+/** Only the person sees this: a screen share shows the cursor over a hidden window. */
 function lightUp(grip: HTMLElement, edge: LiveResizeEdge) {
   const line = "3px solid var(--primary)";
   const style: Partial<CSSStyleDeclaration> = { opacity: "0" };
@@ -42,7 +42,7 @@ function lightUp(grip: HTMLElement, edge: LiveResizeEdge) {
   if (edge === "se") style.borderBottomRightRadius = radius;
   Object.assign(grip.style, style, {
     boxSizing: "border-box",
-    transition: "opacity 120ms ease 100ms",
+    transition: "opacity 80ms ease",
   });
   const show = () => (grip.style.opacity = "1");
   const hide = () => (grip.style.opacity = "0");
@@ -72,10 +72,10 @@ function makeGrip(edge: LiveResizeEdge) {
   return grip;
 }
 
-// On Windows these windows have no frame to resize, and a frameless macOS panel
-// shows no resize cursor. Keep a grip inside on both, reachable even against
-// the edge of a display. A press that macOS takes for
-// its own resize never reaches the page, so the two can't move one window.
+// On Windows these windows have no frame to resize, and at a Mac's own border
+// a panel shows no resize cursor. Keep a grip inside on both, reachable even
+// against the edge of a display. A press that macOS takes for its own resize
+// never reaches the page, so the two can't move one window.
 function installResizeHandles() {
   if (!/^(?:Mac|Win32)/.test(navigator.platform)) return;
   // The floating controls, settings and shortcuts have one size.
@@ -87,7 +87,7 @@ function installResizeHandles() {
   for (const edge of Object.keys(insets) as LiveResizeEdge[]) {
     const grip = makeGrip(edge);
     grip.dataset.resizeEdge = edge;
-    if (/^Mac/.test(navigator.platform)) lightUp(grip, edge);
+    lightUp(grip, edge);
     grip.onpointerdown = (event) => {
       if (event.button !== 0 || !event.isPrimary) return;
       event.preventDefault();
@@ -109,17 +109,59 @@ function installResizeHandles() {
     "pointermove",
     ({ clientX, clientY }) => {
       if (resizing) return;
-      const events = overControl(grips, clientX, clientY) ? "none" : "auto";
-      for (const grip of grips) grip.style.pointerEvents = events;
+      const over = overControl(grips, clientX, clientY);
+      for (const grip of grips) {
+        grip.style.pointerEvents = over ? "none" : "auto";
+        // Chromium looks at the cursor again only when one changes, or at the next move.
+        grip.style.cursor = over ? "" : grip.dataset.resizeEdge + "-resize";
+      }
     },
     { capture: true, passive: true },
   );
 }
 
+/** The parts that move a popup window, but for the buttons in them. */
+function installMoves() {
+  const send = (drag: "start" | "move" | "end") =>
+    void window.nestor.liveAssistant.setPopupView({ drag });
+  const partAt = (target: Element) =>
+    target.closest(CLICKABLE) ? null : target.closest("[data-moves-window]");
+  let held: Element | undefined;
+  function letGo() {
+    held = undefined;
+    send("end");
+  }
+  document.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const part = partAt(event.target as Element);
+    if (!part) return;
+    part.setPointerCapture(event.pointerId);
+    held = part;
+    send("start");
+  });
+  document.addEventListener("pointermove", ({ pointerId }) => {
+    if (held?.hasPointerCapture(pointerId)) send("move");
+  });
+  // Main hears of every press, so the app in front keeps the keyboard.
+  document.addEventListener("pointerup", ({ target }) => {
+    if (held || partAt(target as Element)) letGo();
+  });
+  document.addEventListener("lostpointercapture", () => {
+    if (held) letGo();
+  });
+}
+
 /** The edges of a popup window: how it is resized, and what the system doesn't draw of them. */
 export function installEdges() {
   const { dataset } = document.documentElement;
+  // Until the setting is known.
+  dataset.plainCursor = "";
+  // What is dragged out of the page is drawn by the system, for a screen share too.
+  document.addEventListener("dragstart", (event) => {
+    if (dataset.plainCursor !== undefined) event.preventDefault();
+  });
   if (/^Win32/.test(navigator.platform)) dataset.ownEdge = "";
   if (location.hash.endsWith("/shortcuts")) dataset.ownCorners = "";
   installResizeHandles();
+  installMoves();
 }

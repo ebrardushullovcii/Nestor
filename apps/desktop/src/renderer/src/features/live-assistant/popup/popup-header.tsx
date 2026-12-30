@@ -12,7 +12,7 @@ import { useBackToQuestion } from "../ask/cursor";
 import { useSolidPopup } from "./use-popup-view";
 import { answerModeName, CallAnswerSettings } from "../session/question-mode";
 import { useLiveValue } from "../state/live-store";
-import { dragRegion } from "./popup-view";
+import { movesWindow } from "./popup-view";
 import { RecentTranscript } from "./recent-transcript";
 
 /** What has no room goes to the line below, out of sight: never half a name. */
@@ -48,9 +48,9 @@ export function PopupHeader({ names }: { names: readonly string[] }) {
         <header className="flex shrink-0 items-center gap-2 [@media(width<384px)]:gap-1">
           <HintTip content={title}>
             <h1
-              style={dragRegion}
+              {...movesWindow}
               // Up to the window's edge, so there is nothing to miss above it.
-              className="-mt-2.5 min-w-10 flex-1 pt-3.5 pb-1 text-(length:--text-small) font-semibold popup-short:-mt-1.5 popup-short:pt-2.5"
+              className="-mt-2.5 -ml-1.5 min-w-10 flex-1 rounded-(--radius-small) pt-3.5 pl-1.5 pb-1 text-(length:--text-small) font-semibold popup-short:-mt-1.5 popup-short:pt-2.5"
             >
               <CallNames names={names} />
             </h1>
