@@ -112,6 +112,9 @@ importers:
       jszip:
         specifier: ^3.10.1
         version: 3.10.1
+      koffi:
+        specifier: 3.5.0
+        version: 3.5.0
       lowlight:
         specifier: ^3.3.0
         version: 3.3.0
@@ -407,6 +410,9 @@ importers:
 
   packages/os-integration:
     devDependencies:
+      koffi:
+        specifier: 3.5.0
+        version: 3.5.0
       transcribe-cpp:
         specifier: 0.6.0
         version: 0.6.0(patch_hash=15236e859d2a32fb2508b948b71d9a88eb17b461f113c18f0e151fd81e7ebd5a)

@@ -30,4 +30,5 @@ export {
   type KeyCatch,
   type KeyHelper,
 } from "./key-catcher";
+export { macCursors, type MacCursor } from "./mac-cursor";
 export { helperKey } from "./key-ids";

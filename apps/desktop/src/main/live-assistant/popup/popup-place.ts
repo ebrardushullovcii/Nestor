@@ -317,41 +317,52 @@ export function openedAt(
 }
 
 interface Drag {
-  bounds: Rectangle;
-  edge: LiveResizeEdge;
   origin: Point;
-  minimum: Size;
+  /** Where the window goes with the pointer this far from there. */
+  to: (dx: number, dy: number) => Rectangle;
 }
 const drags = new WeakMap<BrowserWindow, Drag>();
 
 // Both the cursor and window bounds are in Electron's screen DIPs. The
 // renderer can request a drag only for itself and never supplies coordinates.
+function drag(window: BrowserWindow, step: Drag["to"] | "move" | "end") {
+  const held = drags.get(window);
+  if (step === "end" || !window.isVisible()) drags.delete(window);
+  if (!window.isVisible()) return;
+  const cursor = screen.getCursorScreenPoint();
+  if (typeof step === "function")
+    drags.set(window, { origin: cursor, to: step });
+  else if (held)
+    putAt(window, held.to(cursor.x - held.origin.x, cursor.y - held.origin.y));
+}
+
+/** How small the page's grips can make it. Without a border Electron forgets that. */
+const minimums = new WeakMap<BrowserWindow, Size>();
+export const resizable = (window: BrowserWindow, minimum: Size) =>
+  minimums.set(window, minimum);
+
 export function resizePopup(
   window: BrowserWindow,
   action: LiveResizeEdge | "move" | "end",
 ) {
   if (process.platform !== "win32" && process.platform !== "darwin") return;
-  if (!window.isResizable()) return;
-  const drag = drags.get(window);
-  if (action === "end" || !window.isVisible()) drags.delete(window);
-  if (!window.isVisible()) return;
-  const cursor = screen.getCursorScreenPoint();
-  if (action !== "move" && action !== "end") {
-    const [width, height] = window.getMinimumSize();
-    drags.set(window, {
-      bounds: placeOf(window),
-      edge: action,
-      origin: cursor,
-      minimum: { width: width!, height: height! },
-    });
-  } else if (drag) {
-    putAt(
-      window,
-      resizedBounds(drag.bounds, drag.edge, {
-        dx: cursor.x - drag.origin.x,
-        dy: cursor.y - drag.origin.y,
-        minimum: drag.minimum,
-      }),
-    );
-  }
+  const minimum = minimums.get(window);
+  if (!minimum) return;
+  if (action === "move" || action === "end") return drag(window, action);
+  const bounds = placeOf(window);
+  drag(window, (dx, dy) => resizedBounds(bounds, action, { dx, dy, minimum }));
+}
+
+/** Not by the system: over what that drags, the page can't show a cursor. */
+export function movePopup(
+  window: BrowserWindow,
+  step: "start" | "move" | "end",
+) {
+  if (step !== "start") return drag(window, step);
+  const bounds = placeOf(window);
+  drag(window, (dx, dy) => ({
+    ...bounds,
+    x: bounds.x + dx,
+    y: bounds.y + dy,
+  }));
 }

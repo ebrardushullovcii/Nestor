@@ -365,6 +365,25 @@
   color: var(--foreground);
 }
 
+/* An empty part of a popup window that moves it. */
+[data-moves-window] {
+  cursor: grab;
+  user-select: none;
+}
+[data-moves-window]:active {
+  cursor: grabbing;
+}
+/* Hidden from screen shares, which still show the pointer: it stays an arrow, and the part itself says that it moves. */
+html[data-plain-cursor],
+html[data-plain-cursor] * {
+  cursor: default !important;
+}
+html[data-plain-cursor]
+  [data-moves-window]:hover:not(:has(:is(a, button):hover)) {
+  box-shadow: inset 0 0 0 100vmax
+    color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
 /* The page draws the window's edge or corners, so nothing may show outside those. */
 html:is([data-own-edge], [data-own-corners]),
 html:is([data-own-edge], [data-own-corners]) body {

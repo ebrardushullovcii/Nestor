@@ -100,7 +100,7 @@ function popupCommands(
       return toolbar.owns(sender) ? openWorkspace(command) : undefined;
     if ("toolbar" in command) return toolbar.command(sender, command.toolbar);
     if ("fit" in command) return bar.fit(sender, command.fit);
-    if ("drag" in command) return bar.drag(sender, command.drag);
+    if ("drag" in command) return bar.drag(sender, command);
     if ("pinId" in command) return pins.command(sender, command);
     layer.command(sender, command);
   };

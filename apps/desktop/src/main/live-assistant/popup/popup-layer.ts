@@ -5,7 +5,7 @@ import {
   type LivePopupLook,
 } from "@nestor/contracts";
 import type { BrowserWindow } from "electron";
-import { resizePopup } from "./popup-place";
+import { movePopup, resizePopup } from "./popup-place";
 
 type Settings = LiveAssistantSettings["popup"];
 
@@ -48,6 +48,7 @@ export function createPopupLayer(settings: Settings) {
     const look: LivePopupLook = {
       view: through ? "stealth" : "normal",
       textSize: settings.textSize,
+      plainCursor: settings.hideFromScreenShare,
     };
     window.webContents.send(LIVE_ASSISTANT_CHANNELS.popupView, look);
   }
@@ -66,7 +67,8 @@ export function createPopupLayer(settings: Settings) {
       const changed =
         settings.opacity !== next.opacity ||
         settings.textSize !== next.textSize ||
-        settings.stealth !== next.stealth;
+        settings.stealth !== next.stealth ||
+        settings.hideFromScreenShare !== next.hideFromScreenShare;
       settings = next;
       if (changed) windows.forEach(paint);
     },
@@ -85,7 +87,6 @@ export function createPopupLayer(settings: Settings) {
         | { workspace: true }
         | { cv: true }
         | { fit: object }
-        | { drag: string }
       >,
     ) {
       const window = windows.get(sender);
@@ -97,7 +98,9 @@ export function createPopupLayer(settings: Settings) {
         return paint(window);
       }
       if (stealth() || !window.isVisible()) return;
-      if (typeof command === "object") resizePopup(window, command.resize);
+      if (typeof command !== "object") return;
+      if ("drag" in command) movePopup(window, command.drag);
+      else resizePopup(window, command.resize);
     },
   };
 }

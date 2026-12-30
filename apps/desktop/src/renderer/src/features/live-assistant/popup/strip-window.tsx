@@ -6,7 +6,7 @@ import { isAsked } from "../chat/shown-turns";
 import { callLook, callStatus } from "../readiness/hearing";
 import { useLiveValue } from "../state/live-store";
 import { cn } from "@renderer/lib/utils";
-import { dragRegion, popupCommand, toolbarVariants } from "./popup-view";
+import { movesWindow, popupCommand, toolbarVariants } from "./popup-view";
 
 /** Moves the detached strip. */
 function ToolbarGrip() {
@@ -14,7 +14,7 @@ function ToolbarGrip() {
     <div
       aria-hidden
       className="grid h-4 w-full shrink-0 place-items-center text-muted-foreground"
-      style={dragRegion}
+      {...movesWindow}
     >
       <GripHorizontal className="size-4" />
     </div>

@@ -9,7 +9,7 @@ import { useDismiss } from "../shared/use-dismiss";
 import { useOpenSettings } from "../shared/open-settings";
 import { useLiveValue } from "../state/live-store";
 import { arrangement } from "./arrangement";
-import { dragRegion } from "./popup-view";
+import { movesWindow } from "./popup-view";
 import { useSolidPopup } from "./use-popup-view";
 
 /** Set once before a call, so it is not in the menu of the strip. */
@@ -62,7 +62,7 @@ export function SettingsPanel({
     >
       <header
         className="flex shrink-0 items-center gap-2 border-b border-(--surface-panel-border) py-2 pr-2 pl-4"
-        style={dragRegion}
+        {...movesWindow}
       >
         <h2 className="flex-1 text-(length:--text-small) font-semibold">
           Quick settings
@@ -71,7 +71,6 @@ export function SettingsPanel({
           icon={X}
           hint="Close"
           aria-label="Close quick settings"
-          style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
           onClick={close}
         />
       </header>

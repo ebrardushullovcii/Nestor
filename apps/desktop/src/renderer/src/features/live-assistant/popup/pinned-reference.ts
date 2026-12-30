@@ -108,6 +108,30 @@ function reorder(handle: HTMLButtonElement, card: HTMLElement) {
   };
 }
 
+/** Not CSS `resize`: over that corner the browser always shows its own cursor. */
+function sizeCorner(card: HTMLElement) {
+  const corner = element(
+    "div",
+    "absolute right-0 bottom-0 size-4 cursor-nwse-resize touch-none bg-[linear-gradient(135deg,transparent_60%,currentColor_60%,currentColor_65%,transparent_65%,transparent_78%,currentColor_78%,currentColor_83%,transparent_83%)] text-muted-foreground",
+    [],
+  );
+  corner.setAttribute("aria-hidden", "true");
+  let from = { x: 0, y: 0, width: 0, height: 0 };
+  corner.onpointerdown = (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    corner.setPointerCapture(event.pointerId);
+    const { offsetWidth: width, offsetHeight: height } = card;
+    from = { x: event.clientX, y: event.clientY, width, height };
+  };
+  corner.onpointermove = (event) => {
+    if (!corner.hasPointerCapture(event.pointerId)) return;
+    card.style.width = from.width + event.clientX - from.x + "px";
+    card.style.height = from.height + event.clientY - from.y + "px";
+  };
+  card.append(corner);
+}
+
 function makeCard({ id, pin }: LivePinnedNote, grouped: boolean) {
   const template = document.querySelector("template")!;
   const card = template.content.firstElementChild!.cloneNode(
@@ -120,13 +144,14 @@ function makeCard({ id, pin }: LivePinnedNote, grouped: boolean) {
     return card;
   }
   card.className =
-    "flex flex-col shrink-0 min-h-28 min-w-48 max-w-full resize overflow-hidden rounded-lg border border-(--surface-panel-border)";
+    "flex flex-col shrink-0 min-h-28 min-w-48 max-w-full relative overflow-hidden rounded-lg border border-(--surface-panel-border)";
   card
     .querySelector("section")!
     .classList.add("scroll-edge-shadow", "[--scroll-edge-inset:0.625rem]");
   const [handle, detach, close] = header.querySelectorAll("button");
   handle!.lastElementChild!.textContent = labels[pin.kind];
   reorder(handle!, card);
+  sizeCorner(card);
   const command = (action: "detach" | "close") =>
     void window.nestor.liveAssistant
       .setPopupView({ pinId: id, action })
