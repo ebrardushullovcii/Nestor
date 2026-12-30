@@ -33,4 +33,4 @@ export {
 export { createResumeCommandReads } from "./resume-commands";
 // The key a written line's claim check is stored under, for evals that read
 // which checked lines a finished draft still shows.
-export { resumeClaimContentHash } from "./resume-workspace-helpers";
+export { resumeClaimContentHash } from "./resume-claim-assessment";

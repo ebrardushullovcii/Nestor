@@ -8,7 +8,7 @@ import { fnv1a32 } from "@nestor/core";
 import {
   buildResumeDraftContentHash,
   buildResumeDraftStateHash,
-} from "./resume-workspace-helpers";
+} from "./resume-draft-revision";
 
 const updatedAt = "2026-08-09T10:00:00.000Z";
 

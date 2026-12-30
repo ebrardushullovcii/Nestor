@@ -11,7 +11,7 @@ import {
   type AgentTaskValidationIssue,
 } from "@nestor/contracts";
 import { RESUME_ROLE_TRANSLATION_GUIDANCE } from "@nestor/core";
-import { formatEntryDateRange } from "./resume-workspace-structure";
+import { formatEntryDateRange } from "./resume-entry-dates";
 
 const ENTRY_LANGUAGE_FIELDS = [
   "title",
