@@ -3,7 +3,7 @@ import {
   isInterruptedResumeImportRun,
   isResumeImportRunInProgress,
 } from "@nestor/contracts";
-import type { AssistantHostPorts } from "./ports";
+import type { AssistantHostPorts } from "./tool-contracts";
 import { assistantNeedsYouWorkload } from "./needs-you-workload";
 
 export function readAssistantWorkState(

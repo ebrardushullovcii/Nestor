@@ -3,11 +3,8 @@ export {
   type AssistantModelHandle,
   type AssistantModelResolution,
 } from "./session-host";
-export type {
-  AssistantBrowserLease,
-  AssistantBrowserPort,
-  AssistantHostPorts,
-} from "./ports";
+export type { AssistantBrowserLease, AssistantBrowserPort } from "./ports";
+export type { AssistantHostPorts } from "./tool-contracts";
 export type {
   AssistantPersonalState,
   AssistantReadCommand,

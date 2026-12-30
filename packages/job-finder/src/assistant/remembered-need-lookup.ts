@@ -1,5 +1,5 @@
 import { type NeedsYouTask, reusableAnswerCountry } from "@nestor/contracts";
-import type { AssistantHostPorts } from "./ports";
+import type { AssistantHostPorts } from "./tool-contracts";
 
 interface SavedAnswerBaseline {
   id: number;
