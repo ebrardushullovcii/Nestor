@@ -16,7 +16,7 @@ import type {
 } from "@nestor/contracts";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { FADING_DIALOG } from "../shared/fading-dialog";
 import { PopupMoveHint } from "../shared/popup-move-hint";
 
@@ -64,6 +64,12 @@ export function ShortcutGuide(props: {
                 label: "Show or hide the sidebar",
                 scope: "When you’re not typing, in a wide window",
                 combos: [shortcutKeys("CmdOrCtrl+B", platform)],
+              },
+              {
+                rowId: "back",
+                label: "Back to the previous screen",
+                scope: "When you’re not typing",
+                combos: [[platform === "darwin" ? "⌥" : "Alt", "←"]],
               },
             ],
           },

@@ -2,7 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ComponentProps } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /** An icon beside words, on their line. All of these, and every "close", have one size and one look. */
 export function QuietButton(

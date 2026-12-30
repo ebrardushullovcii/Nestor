@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { CallDot } from "./call-dot";
 import { callStatus, isDeaf, saidByStatus } from "../readiness/hearing";
 import { useHearingProblem } from "../readiness/hearing-notice";

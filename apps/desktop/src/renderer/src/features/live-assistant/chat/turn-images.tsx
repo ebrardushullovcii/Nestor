@@ -1,7 +1,7 @@
 import type { LiveImageInput } from "@nestor/contracts";
 import { useEffect, useMemo, useState } from "react";
 import { AttachmentGroup } from "@renderer/components/ui/attachment";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { PictureTile } from "../shared/attachment-tile";
 
 /**

@@ -1,12 +1,12 @@
-import type { Ref } from "react";
 import {
   waitingQuestionKey,
   type AssistantMessagePart,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
-import { InlineAnswer } from "@renderer/features/needs-you/inline-answer";
-import { reviewRole } from "@renderer/features/needs-you/reviewed-answer-error";
+import type { Ref } from "react";
+import { InlineAnswer } from "../needs-you/inline-answer";
+import { reviewRole } from "../needs-you/reviewed-answer-error";
 
 type Card = Extract<AssistantMessagePart, { type: "suggested_answers" }>;
 type Suggestion = Card["suggestions"][number];
@@ -138,69 +138,119 @@ export function SuggestedAnswerReview({
         ))}
       {scope && <p className="text-xs text-foreground-muted">{scope}</p>}
       {shared && editor}
-      {visible.map((row) => {
-        const key = waitingQuestionKey(row);
-        const reason = reasons.get(key);
-        const role = reviewRole(row);
-        const separate = edits.get(key);
-        return (
-          <div
-            key={key}
-            data-answer-review={shared ? key : undefined}
-            className="grid min-w-0 gap-1"
-          >
-            <div className="flex items-center gap-2">
-              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm">
-                {!reason && (
-                  <Checkbox
-                    aria-label={`Use answer for ${role} — ${row.prompt}`}
-                    checked={selected.has(key)}
-                    disabled={disabled}
-                    onCheckedChange={(on) => onSelect(key, on === true)}
-                  />
-                )}
-                <span className="min-w-0">{role}</span>
-              </label>
-              {shared && !reason && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={disabled}
-                  onClick={() =>
-                    onEdit(key, separate === undefined ? common : undefined)
-                  }
-                >
-                  {separate === undefined
-                    ? "Edit separately"
-                    : "Use shared answer"}
-                </Button>
-              )}
-            </div>
-            {key === failedKey && (
-              <p data-answer-error className="text-sm text-danger">
-                {shared && separate === undefined
-                  ? "Edit the shared answer, change it for this role or uncheck this role."
-                  : "Edit this answer or uncheck this role."}
-              </p>
-            )}
-            {reason ? (
-              <p className="text-sm text-foreground-muted">{reason}</p>
-            ) : separate !== undefined ? (
-              <InlineAnswer
-                review
-                ref={key === failedKey ? failedEditor : undefined}
-                long="expand"
-                question={{ ...row, prompt: `${row.prompt} — ${role}` }}
-                value={separate}
-                disabled={disabled}
-                onChange={(answer) => onEdit(key, answer)}
-              />
-            ) : null}
-          </div>
-        );
-      })}
+
+      {visible.map((row) => (
+        <AnswerRoleReview
+          key={waitingQuestionKey(row)}
+          row={row}
+          state={{
+            reasons,
+            shared,
+            common,
+            edits,
+            selected,
+            disabled,
+            failedKey,
+            failedEditor,
+            onSelect,
+            onEdit,
+          }}
+        />
+      ))}
       {!shared && editor}
     </article>
+  );
+}
+
+type AnswerRoleReviewState = Pick<
+  Parameters<typeof SuggestedAnswerReview>[0],
+  | "reasons"
+  | "edits"
+  | "selected"
+  | "disabled"
+  | "failedKey"
+  | "failedEditor"
+  | "onSelect"
+  | "onEdit"
+> & {
+  shared: boolean;
+  common: string;
+};
+
+function AnswerRoleReview({
+  row,
+  state,
+}: {
+  row: Suggestion;
+  state: AnswerRoleReviewState;
+}) {
+  const {
+    reasons,
+    shared,
+    common,
+    edits,
+    selected,
+    disabled,
+    failedKey,
+    failedEditor,
+    onSelect,
+    onEdit,
+  } = state;
+  const key = waitingQuestionKey(row);
+  const reason = reasons.get(key);
+  const role = reviewRole(row);
+  const separate = edits.get(key);
+  return (
+    <div
+      data-answer-review={shared ? key : undefined}
+      className="grid min-w-0 gap-1"
+    >
+      <div className="flex items-center gap-2">
+        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm">
+          {!reason && (
+            <Checkbox
+              aria-label={`Use answer for ${role} — ${row.prompt}`}
+              checked={selected.has(key)}
+              disabled={disabled}
+              onCheckedChange={(on) => onSelect(key, on === true)}
+            />
+          )}
+          <span className="min-w-0">{role}</span>
+        </label>
+        {shared && !reason && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={disabled}
+            onClick={() =>
+              onEdit(key, separate === undefined ? common : undefined)
+            }
+          >
+            {separate === undefined ? "Edit separately" : "Use shared answer"}
+          </Button>
+        )}
+      </div>
+      {key === failedKey && (
+        <p data-answer-error className="text-sm text-danger">
+          {shared && separate === undefined
+            ? "Edit the shared answer, change it for this role or uncheck this role."
+            : "Edit this answer or uncheck this role."}
+        </p>
+      )}
+      {reason ? (
+        <p className="text-sm text-foreground-muted">{reason}</p>
+      ) : separate !== undefined ? (
+        <InlineAnswer
+          review
+          ref={key === failedKey ? failedEditor : undefined}
+          long="expand"
+          question={{ ...row, prompt: `${row.prompt} — ${role}` }}
+          value={separate}
+          disabled={disabled}
+          onChange={(answer) => onEdit(key, answer)}
+        />
+      ) : null}
+    </div>
   );
 }

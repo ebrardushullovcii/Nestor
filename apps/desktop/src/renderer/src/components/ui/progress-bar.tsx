@@ -1,6 +1,6 @@
 import { useMemo, type CSSProperties } from 'react'
 
-import { cn } from '@renderer/lib/utils'
+import { cn } from '@renderer/lib/cn'
 
 /**
  * The empty meter has to read as a meter.

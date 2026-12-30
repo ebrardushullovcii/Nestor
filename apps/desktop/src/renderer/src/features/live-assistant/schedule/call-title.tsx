@@ -1,8 +1,6 @@
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
-/** A row of a list in a card, as in Job Finder’s Schedule. The first and last follow its corners, and so does their focus line. */
-export const LIST_ROW =
-  "min-h-14 gap-x-3 border-(--surface-panel-border)/60 px-3.5 py-2.5 first:rounded-t-[calc(var(--radius-panel)-1px)] last:rounded-b-[calc(var(--radius-panel)-1px)]";
+export { SCHEDULE_ROW_CLASS as LIST_ROW } from "@renderer/components/schedule-row";
 
 /**
  * The company and what follows it, in two lines. A name longer than a line ends

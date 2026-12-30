@@ -1,0 +1,183 @@
+import {
+  normalizeProfileSetupStep,
+  type CandidateProfile,
+  type ProfileSetupStep,
+  type ResumeImportFieldCandidateSummary,
+  type ResumeImportRun,
+  type ResumeImportProgressEvent,
+} from "@nestor/contracts";
+import type { UseFieldArrayReturn, UseFormReturn } from "react-hook-form";
+
+import {
+  type ProfileEditorValues,
+  type SearchPreferencesEditorValues,
+} from "../profile/profile-editor";
+import type {
+  ProfileBackgroundArrays,
+  ProfileFieldArrayKeyName,
+} from "../profile/profile-field-array-types";
+import { ProfileBackgroundTab } from "../profile/profile-background-tab";
+import { ProfileExperienceTab } from "../profile/profile-experience-tab";
+import { getNextProfileSetupStep } from "../profile/profile-setup-steps";
+import { ProfileSetupEssentialsStep } from "./profile-setup-essentials-step";
+import { ProfileSetupImportStep } from "./profile-setup-import-step";
+import { ProfileSetupTargetingStep } from "./profile-setup-targeting-step";
+import { ProfileSetupExtrasStep } from "./profile-setup-step-sections-extra";
+import {
+  getReviewItemFormRecordId,
+  type ProfileSetupReviewItemDisplay,
+} from "../profile/profile-setup-screen-helpers";
+
+export function ProfileSetupStepEditor(props: {
+  backgroundArrays: ProfileBackgroundArrays;
+  draftProfile: CandidateProfile;
+  experienceArray: UseFieldArrayReturn<
+    ProfileEditorValues,
+    "records.experiences",
+    ProfileFieldArrayKeyName
+  >;
+  focusedReviewItemId?: string | null;
+  focusedReviewRequestKey?: number;
+  importDisabledReason?: string | null;
+  importError?: string | null;
+  onDismissImportError?: () => void;
+  /** Set when the last import was cut off by the app closing. */
+  interruptedImportMessage?: string | null;
+  interruptedImportFileName?: string | null;
+  onRetryInterruptedImport?: () => void;
+  isImportResumePending: boolean;
+  isProfileSetupPending: boolean;
+  latestResumeImportReviewCandidates: readonly ResumeImportFieldCandidateSummary[];
+  latestResumeImportRun: ResumeImportRun | null;
+  resumeImportProgress: ResumeImportProgressEvent | null;
+  onImportResume: () => void;
+  onContinueToProfile: () => void;
+  onSaveAndGoToStep: (step: ProfileSetupStep) => void;
+  profile: CandidateProfile;
+  profileForm: UseFormReturn<ProfileEditorValues>;
+  profileSetupReviewItems: readonly ProfileSetupReviewItemDisplay[];
+  currentStep: ProfileSetupStep;
+  preferencesForm: UseFormReturn<SearchPreferencesEditorValues>;
+  registerPendingSourceFlush?: (flush: (() => Promise<void>) | null) => void;
+}) {
+  // Legacy workspaces can still carry a retired step id; the visible step is
+  // always one of the five guided-setup steps.
+  const currentStep = normalizeProfileSetupStep(props.currentStep);
+  const nextStep = getNextProfileSetupStep(currentStep);
+  switch (currentStep) {
+    case "import":
+      return (
+        <ProfileSetupImportStep
+          importDisabledReason={props.importDisabledReason ?? null}
+          importError={props.importError ?? null}
+          {...(props.onDismissImportError
+            ? { onDismissImportError: props.onDismissImportError }
+            : {})}
+          interruptedImportMessage={props.interruptedImportMessage ?? null}
+          interruptedImportFileName={props.interruptedImportFileName ?? null}
+          {...(props.onRetryInterruptedImport
+            ? { onRetryInterruptedImport: props.onRetryInterruptedImport }
+            : {})}
+          isImportResumePending={props.isImportResumePending}
+          latestResumeImportReviewCandidates={
+            props.latestResumeImportReviewCandidates
+          }
+          latestResumeImportRun={props.latestResumeImportRun}
+          resumeImportProgress={props.resumeImportProgress}
+          onContinueToProfile={props.onContinueToProfile}
+          onImportResume={props.onImportResume}
+          profile={props.profile}
+        />
+      );
+    case "essentials":
+      return <ProfileSetupEssentialsStep profileForm={props.profileForm} />;
+    case "background":
+      return <SetupWorkHistoryStep editor={props} nextStep={nextStep} />;
+    case "targeting":
+      return (
+        <ProfileSetupTargetingStep
+          preferencesForm={props.preferencesForm}
+          profileForm={props.profileForm}
+          {...(props.registerPendingSourceFlush
+            ? { registerPendingSourceFlush: props.registerPendingSourceFlush }
+            : {})}
+          suggestedWorkCountry={
+            props.draftProfile.currentCountry?.trim() ||
+            props.profile.currentCountry?.trim() ||
+            null
+          }
+        />
+      );
+    case "extras":
+      return (
+        <ProfileSetupExtrasStep
+          isProfileSetupPending={props.isProfileSetupPending}
+          backgroundArrays={props.backgroundArrays}
+          profileForm={props.profileForm}
+        />
+      );
+  }
+}
+
+function SetupWorkHistoryStep({
+  editor: props,
+  nextStep,
+}: {
+  editor: Pick<
+    Parameters<typeof ProfileSetupStepEditor>[0],
+    | "profileSetupReviewItems"
+    | "focusedReviewItemId"
+    | "focusedReviewRequestKey"
+    | "isProfileSetupPending"
+    | "experienceArray"
+    | "profileForm"
+    | "onSaveAndGoToStep"
+    | "backgroundArrays"
+  >;
+  nextStep: ProfileSetupStep | null;
+}) {
+  const focusedReviewItem = props.profileSetupReviewItems.find(
+    (item) => item.id === props.focusedReviewItemId,
+  );
+  // An unsaved suggestion is drafted under its own row id; focusing it is
+  // what shows that row for editing before it is added.
+  const focusFormRecordId = focusedReviewItem
+    ? getReviewItemFormRecordId(focusedReviewItem)
+    : null;
+  const focusExperienceRecordId =
+    focusedReviewItem?.target.domain === "experience"
+      ? focusFormRecordId
+      : null;
+  const focusEducationRecordId =
+    focusedReviewItem?.target.domain === "education" ? focusFormRecordId : null;
+  const focusRecordOpenSignal = (recordId: string | null) =>
+    recordId && props.focusedReviewRequestKey
+      ? `${recordId}:${props.focusedReviewRequestKey}`
+      : null;
+  const focusExperienceOpenSignal = focusRecordOpenSignal(
+    focusExperienceRecordId,
+  );
+  return (
+    <div className="grid gap-6">
+      <ProfileExperienceTab
+        isProfileSetupPending={props.isProfileSetupPending}
+        experienceArray={props.experienceArray}
+        focusRecordId={focusExperienceRecordId}
+        focusRecordOpenSignal={focusExperienceOpenSignal}
+        profileForm={props.profileForm}
+        // Skipping only navigates after saving the draft; readiness and
+        // review items keep reporting the missing work history honestly.
+        onContinueWithoutWorkHistory={
+          nextStep ? () => props.onSaveAndGoToStep(nextStep) : undefined
+        }
+      />
+      <ProfileBackgroundTab
+        isProfileSetupPending={props.isProfileSetupPending}
+        backgroundArrays={props.backgroundArrays}
+        focusEducationRecordId={focusEducationRecordId}
+        focusEducationOpenSignal={focusRecordOpenSignal(focusEducationRecordId)}
+        profileForm={props.profileForm}
+      />
+    </div>
+  );
+}

@@ -2,7 +2,7 @@ import * as React from "react";
 
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { glideSegmentThumb } from "@renderer/lib/motion";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /**
  * The canonical one-of-N inline switcher.

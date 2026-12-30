@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { CheckCircle2, CircleAlert, Info, X } from "lucide-react";
 
 import { animateOut } from "@renderer/lib/motion";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 import { Button } from "./button";
 import { FitText, shorterWords } from "./fit-text";

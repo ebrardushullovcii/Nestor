@@ -1,5 +1,5 @@
 import { Button } from "@renderer/components/ui/button";
-import { useModalFocusTrap } from "@renderer/features/job-finder/components/profile/use-modal-focus-trap";
+import { useModalFocusTrap } from "@renderer/features/job-finder/shared/use-modal-focus-trap";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -131,7 +131,7 @@ export function JobFinderUnsavedChangesDialog(props: {
             disabled={save === "saving"}
             onClick={stay}
             type="button"
-            variant="secondary"
+            variant="soft"
           >
             Stay on this page
           </Button>

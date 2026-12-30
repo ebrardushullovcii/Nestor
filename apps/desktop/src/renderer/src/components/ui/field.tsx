@@ -1,5 +1,5 @@
 import * as React from "react";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { Label } from "./label";
 
 function Field({ className, ...props }: React.ComponentProps<"div">) {

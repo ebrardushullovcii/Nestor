@@ -28,7 +28,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@renderer/components/ui/input-group";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { SendButton } from "../ask/send-button";
 import { AskAgain } from "../chat/answer-actions";
 import {

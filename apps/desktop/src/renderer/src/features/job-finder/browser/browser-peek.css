@@ -1,0 +1,1197 @@
+/* Launcher ------------------------------------------------------------- */
+.browser-peek-trigger {
+  /* The shared header tool (see header-tool.ts): a quiet ghost button, its
+     status in the row after the label (after the glyph when the label folds
+     away), so the status never covers the glyph. */
+  position: relative;
+  display: inline-flex;
+  height: 32px;
+  min-width: 32px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 16px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--foreground-soft);
+  font-size: var(--text-small);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.browser-peek-trigger:disabled {
+  cursor: not-allowed;
+  color: var(--disabled-foreground);
+}
+.browser-peek-trigger:hover {
+  color: var(--foreground);
+  background: var(--accent);
+}
+.browser-peek-trigger:active {
+  background: var(--secondary);
+}
+.browser-peek-trigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+/* Open, working or paused, the label stays the quiet header-tool colour
+   like its neighbours; the status dot carries the state. A full-strength
+   label read as a heavier, different tool. Needing the person, the label
+   reads at full strength and the amber `!` on the corner carries the
+   attention; the button itself stays neutral at rest (no warm fill), with
+   the ordinary hover and pressed washes (C2, X1). */
+.browser-peek-trigger.is-needs-you {
+  color: var(--foreground);
+}
+.browser-trigger-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  /* 1rem like the other header tools' icons (size-4), so larger text grows
+     it with them; 16px at the default size. */
+  width: 1rem;
+  height: 1rem;
+}
+.browser-trigger-icon .browser-glyph {
+  width: 100%;
+  height: 100%;
+}
+/* Working signals move a few times when the state begins, then rest: an
+   endless loop here made the window draw every frame (144 a second) for as
+   long as the browser worked, about 40% of a core in the GPU process. */
+.browser-peek-trigger.is-needs-you .browser-trigger-icon {
+  animation: browser-nudge 2.6s cubic-bezier(0.36, 0.07, 0.19, 0.97) 3;
+  transform-origin: 50% 100%;
+}
+/* Corner status indicator so closed ↔ ready ↔ working ↔ needs-you never
+   shifts neighbouring header tools horizontally (`D4`) and leaves no uneven
+   empty gap at rest (`S1`). */
+.browser-trigger-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-block;
+  flex-shrink: 0;
+  pointer-events: none;
+  width: 7px;
+  height: 7px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px var(--shell-header-bg);
+  font-size: 0;
+}
+.browser-peek-trigger:hover .browser-trigger-badge {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.browser-peek-trigger.is-working .browser-trigger-badge::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 1.5px solid var(--primary);
+  /* Three ripples, then a still ring that stays while the work runs. */
+  opacity: 0.45;
+  animation:
+    browser-ring-in 320ms ease-out 4.8s backwards,
+    browser-ripple 1.6s ease-out 3;
+}
+.browser-peek-trigger.is-paused .browser-trigger-badge {
+  background: var(--surface-panel);
+  box-shadow:
+    inset 0 0 0 1.5px var(--muted-foreground),
+    0 0 0 2px var(--surface-panel);
+}
+.browser-peek-trigger.is-needs-you .browser-trigger-badge {
+  /* Inside the button's 16px end padding, so neither the badge nor its ring
+     reaches the next tool (the Needs you pill when that page is open). */
+  top: 1px;
+  right: 1px;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  background: var(--warning-text);
+  color: #1a1408;
+  font-size: var(--text-tiny);
+  font-weight: 800;
+  line-height: 14px;
+  text-align: center;
+  /* The same knock-out ring as the quiet dot: the header at rest, the hover
+     wash on hover. A warm-tinted ring only blended into the amber fill the
+     button no longer has. */
+  box-shadow: 0 0 0 2px var(--shell-header-bg);
+}
+.browser-peek-trigger.is-needs-you:hover .browser-trigger-badge {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.browser-trigger-label {
+  white-space: nowrap;
+}
+/* Nothing to say: hide completely — corner positioning keeps button width
+   identical across every state with zero blank space at rest. */
+.browser-trigger-badge.is-empty,
+.browser-peek-trigger:hover .browser-trigger-badge.is-empty {
+  display: none;
+}
+
+/* Peek panel ----------------------------------------------------------- */
+.browser-peek-backdrop {
+  position: fixed;
+  /* Anchor below the top header and right of the left sidebar so both shell
+     bars stay visible and the sidebar stays clickable. Expanded mode fills
+     the whole window below. */
+  top: var(--job-finder-header-height, 3rem);
+  left: var(--job-finder-side-width, 0px);
+  right: var(--assistant-sidebar-reserved, 0px);
+  bottom: 0;
+  z-index: 110;
+  background: color-mix(in srgb, var(--background) 76%, transparent);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 16px 24px 20px;
+}
+.browser-peek {
+  width: min(1280px, 100%);
+  height: 100%;
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-panel);
+  color: var(--foreground);
+  border: 1px solid var(--surface-panel-border);
+  border-radius: var(--radius-panel);
+  padding: 8px;
+  box-shadow: var(--elevation-overlay);
+  font-size: var(--text-small);
+  overflow: hidden;
+  animation: browser-fade var(--duration-base) ease-out;
+  transition: box-shadow var(--duration-base) ease;
+}
+.browser-peek.is-needs-you {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--warning-text) 40%, transparent),
+    var(--elevation-overlay);
+}
+.browser-peek-backdrop:has(.is-expanded) {
+  top: 0;
+  left: 0;
+  right: var(--assistant-sidebar-reserved, 0px);
+  bottom: 0;
+  padding: 0;
+}
+/* In expanded mode the browser covers the full window height, so a docked
+   Assistant sidebar also extends to the top edge beside it. */
+html:has(.browser-peek-backdrop:has(.is-expanded)) [data-assistant-sidebar] {
+  top: 0 !important;
+  /* The header colour is 97% opaque; over the header it would let the
+     buttons show through, so lay it on the solid page background. */
+  background:
+    linear-gradient(var(--shell-header-bg), var(--shell-header-bg)),
+    var(--background);
+}
+/* On Windows the window's own caption buttons (8.5rem, job-finder-shell.tsx)
+   stay above the sidebar at the window's top right; its header keeps clear of
+   them so New chat, History, Search and Close stay reachable. */
+html:has(.browser-peek-backdrop:has(.is-expanded)):has([data-window-controls])
+  aside[data-assistant-sidebar]
+  > header {
+  padding-inline-end: calc(8.5rem + 0.25rem);
+}
+/* Fill the window edge to edge. The toolbar keeps clear of the native macOS
+   traffic lights, which paint above everything; the shell passes that inset
+   as --browser-chrome-inset-start and drops it in native fullscreen. */
+.browser-peek.is-expanded {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  animation: none;
+}
+.browser-peek.is-expanded .browser-toolbar {
+  padding-inline-start: var(--browser-chrome-inset-start, 2px);
+}
+/* Windows: with no Assistant docked beside it, the expanded toolbar reaches
+   the window's right edge, under its caption buttons. */
+html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
+  .browser-peek.is-expanded
+  .browser-toolbar {
+  padding-inline-end: calc(8.5rem + 2px);
+}
+.browser-peek button {
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.browser-peek button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.browser-peek button:focus-visible,
+.browser-peek input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Toolbar */
+.browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 2px 8px 2px;
+}
+.browser-nav,
+.browser-window-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.browser-nav > button,
+.browser-window-actions > button {
+  /* Named 32px toolbar tier (K1), the address field's height. */
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-button);
+  color: var(--muted-foreground);
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.browser-nav > button:hover:not(:disabled),
+.browser-window-actions > button:hover,
+.browser-window-actions > button[aria-expanded="true"] {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.browser-address {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  border-radius: var(--radius-field);
+  background: var(--background);
+  border: 1px solid var(--control-border);
+  color: var(--muted-foreground);
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+.browser-address:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent);
+}
+.browser-address.is-needs-you {
+  border-color: var(--control-border);
+}
+.browser-address-lead {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  color: var(--muted-foreground);
+}
+.browser-address input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  outline: none !important;
+  color: var(--foreground);
+  font-size: var(--text-small);
+  letter-spacing: 0.01em;
+}
+.browser-address input::placeholder {
+  /* Secondary text floor (X1, >= 4.5:1): a faded muted tone read 3.21:1. */
+  color: var(--foreground-soft);
+}
+.browser-address-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px 0 7px;
+  border-radius: var(--radius-button);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--text-tiny);
+  font-weight: 550;
+  white-space: nowrap;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.browser-address-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+.browser-address.is-working .browser-address-status-dot {
+  animation: browser-breathe 1.6s ease-in-out infinite;
+}
+.browser-address.is-needs-you .browser-address-status {
+  background: color-mix(in srgb, var(--warning-text) 16%, var(--secondary));
+}
+.browser-address.is-needs-you .browser-address-status-dot {
+  background: var(--warning-text);
+}
+.browser-address > .browser-address-go {
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 0 8px;
+  border-radius: var(--radius-button);
+  color: var(--foreground);
+  background: var(--secondary);
+  font-size: var(--text-tiny);
+  font-weight: 600;
+  white-space: nowrap;
+  animation: browser-fade var(--duration-fast) ease-out;
+}
+.browser-address > .browser-address-go:hover {
+  background: var(--primary-fill);
+  color: var(--primary-fill-foreground);
+}
+.browser-window-actions > .browser-resume {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px 0 9px;
+  margin-right: 4px;
+  border-radius: var(--radius-button);
+  background: var(--primary-fill);
+  color: var(--primary-fill-foreground);
+  font-size: var(--text-small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.browser-window-actions > .browser-resume:hover {
+  background: var(--primary-fill);
+  color: var(--primary-fill-foreground);
+  filter: brightness(1.06);
+}
+.browser-window-actions > .browser-hide {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 9px 0 7px;
+  border-radius: var(--radius-button);
+  border: 1px solid var(--control-border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.browser-window-actions > .browser-hide:hover {
+  background: var(--secondary);
+  border-color: var(--control-border-hover);
+  color: var(--foreground);
+}
+/* Tabs */
+.browser-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px 8px;
+  overflow-x: auto;
+}
+/* Hidden through the one scrollbar system (::-webkit-scrollbar): the
+   standard scrollbar-width is set nowhere in the app. */
+.browser-tabs::-webkit-scrollbar {
+  display: none;
+}
+.browser-tab {
+  display: flex;
+  align-items: center;
+  min-width: 90px;
+  /* Wide enough that two employers' tabs are told apart before the cut. */
+  max-width: 240px;
+  flex: 1;
+  height: 32px;
+  border-radius: var(--radius-button);
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--secondary) 55%, transparent);
+  transition: background-color var(--duration-fast) ease;
+}
+.browser-tab:hover {
+  background: var(--secondary);
+}
+.browser-tab.is-active {
+  background: var(--secondary);
+  color: var(--foreground);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+}
+.browser-tab button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  padding: 0 4px 0 9px;
+}
+.browser-tab button:first-child span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-tiny);
+}
+.browser-tab button:last-child {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  margin-right: 4px;
+  border-radius: var(--radius-button);
+}
+.browser-tab button:last-child:hover {
+  background: var(--accent);
+}
+.browser-add-tab {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-button);
+  color: var(--muted-foreground);
+}
+.browser-add-tab:hover:not(:disabled) {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+/* Notice */
+.browser-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  margin: 0 0 8px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-panel);
+  background: var(--secondary);
+  line-height: 1.5;
+}
+/* C2: calm neutral surface with a 2px left warning bar, keeping primary-fill
+   buttons at >= 4:1 contrast in dark mode instead of warm-amber wash fill. */
+.browser-notice.is-needs-you {
+  border-color: var(--surface-panel-border);
+  border-left: 2px solid var(--warning-text);
+  background: var(--surface-panel);
+}
+.browser-notice-text {
+  min-width: 0;
+  max-height: 6em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.browser-notice strong {
+  font-weight: 620;
+}
+.browser-notice > button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-button);
+  color: var(--muted-foreground);
+}
+.browser-notice > button:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.browser-notice-action {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: auto !important;
+  height: 32px !important;
+  padding: 0 11px;
+  border-radius: var(--radius-button) !important;
+  background: var(--primary-fill) !important;
+  color: var(--primary-fill-foreground) !important;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.browser-notice-action:hover:not(:disabled) {
+  background: var(--primary-fill-hover) !important;
+  color: var(--primary-fill-foreground) !important;
+}
+.browser-notice-action.is-primary-handback {
+  height: 32px !important;
+  padding: 0 13px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--primary-fill) 32%, transparent);
+}
+/* A walk through sign-ins: where it is, then Done and Skip side by side. */
+.browser-notice.is-walk .browser-notice-text {
+  flex: 1;
+  min-width: 0;
+}
+.browser-notice.is-walk .browser-notice-action + .browser-notice-action {
+  background: transparent !important;
+  color: var(--foreground) !important;
+  border: 1px solid var(--control-border);
+}
+
+/* Page area */
+.browser-page-viewport {
+  flex: 1;
+  min-height: 120px;
+  position: relative;
+  border-radius: var(--radius-panel);
+  /* The native page paints over this; until it does, a themed surface and a
+     quiet centered cue instead of a stark white void. */
+  background: var(--surface-well);
+  overflow: hidden;
+}
+.browser-page-cue {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--foreground-soft);
+  font-size: var(--text-small);
+  pointer-events: none;
+}
+.browser-page-viewport.is-blank {
+  background: var(--background);
+}
+/* The first load of a page: the host name, a quiet progress line and a
+   page-shaped skeleton on the paper colour, instead of a blank white box. */
+.browser-page-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  padding: 28px 32px;
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.browser-page-loading-host {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-small);
+}
+.browser-page-loading .skeleton {
+  display: block;
+  height: 10px;
+}
+/* A still of the page shown while app chrome sits where the native view paints. */
+.browser-page-snapshot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  filter: brightness(0.94) saturate(0.92);
+  user-select: none;
+  pointer-events: none;
+}
+.browser-page-viewport.is-covered {
+  background: var(--background);
+}
+.browser-welcome {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  gap: 10px;
+}
+/* The app's own language: a quiet glyph (no icon tile), the page-title
+   face, and the one filled action in pine. It used to have a near-black
+   CTA, a tiled icon and a display title no page used. */
+.browser-welcome-icon {
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  margin-bottom: 4px;
+}
+.browser-welcome h2 {
+  font-family: var(--font-display);
+  font-size: var(--text-heading-1);
+  letter-spacing: var(--tracking-page-title);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text-headline);
+}
+.browser-welcome p {
+  color: var(--foreground-soft);
+  font-size: var(--text-description);
+  max-width: 44ch;
+  line-height: 1.5;
+}
+.browser-welcome-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.browser-welcome-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--primary-fill);
+  background: var(--primary-fill);
+  color: var(--primary-fill-foreground);
+  border-radius: var(--radius-button);
+  font-size: var(--text-small);
+  font-weight: 500;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.browser-welcome-go:hover {
+  border-color: var(--primary-fill-hover);
+  background: var(--primary-fill-hover);
+}
+.browser-welcome-go:active {
+  background: var(--primary-fill-pressed);
+}
+.browser-welcome-go:focus-visible,
+.browser-welcome-secondary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.browser-welcome-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-button);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+.browser-welcome-secondary:hover {
+  background: var(--accent);
+  border-color: var(--control-border-hover);
+}
+.browser-welcome-notes {
+  display: flex;
+  gap: 18px;
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  margin-top: 22px;
+}
+.browser-welcome-notes span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.browser-welcome-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: min(760px, 100%);
+  margin-top: 14px;
+  text-align: left;
+}
+.browser-welcome-summary > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--control-border);
+  background: var(--surface-panel);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.browser-welcome-summary strong {
+  color: var(--foreground);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+/* Import picker */
+.browser-password-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+}
+.browser-password-help {
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.5;
+}
+.browser-import {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--background) 82%, transparent);
+  animation: browser-fade var(--duration-fast) ease-out;
+}
+.browser-import-card {
+  width: min(576px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  background: var(--surface-panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--elevation-overlay);
+  animation: browser-rise var(--duration-base)
+    cubic-bezier(0.2, 0.85, 0.3, 1.05);
+}
+.browser-import-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.browser-import-head h3 {
+  font-family: var(--font-headline);
+  font-size: var(--text-heading-3);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-bottom: 4px;
+}
+.browser-import-head p {
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+  line-height: 1.55;
+}
+.browser-import-head > button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-button);
+  color: var(--muted-foreground);
+}
+.browser-import-head > button:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.browser-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  max-height: 320px;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+.browser-import-source {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px 8px 8px;
+  border-radius: var(--radius-panel);
+  text-align: left;
+  color: var(--foreground);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+.browser-import-source:hover:not(:disabled) {
+  background: var(--secondary);
+  border-color: var(--control-border);
+}
+.browser-peek .browser-import-source:disabled {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--secondary) 50%, transparent);
+  opacity: 1;
+  cursor: not-allowed;
+}
+.browser-import-source:disabled .browser-brand-mark {
+  filter: grayscale(1);
+}
+.browser-import-source > svg:last-child {
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition: opacity var(--duration-fast) ease;
+}
+.browser-import-source:hover:not(:disabled) > svg:last-child {
+  opacity: 1;
+}
+.browser-import-source-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.browser-import-source-text > span {
+  font-size: var(--text-small);
+  font-weight: 560;
+}
+.browser-import-source-text > small {
+  font-size: var(--text-tiny);
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser-import-source-text > small.browser-import-source-note {
+  color: var(--foreground);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.4;
+}
+.browser-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-panel);
+  font-family: var(--font-headline);
+  font-size: var(--text-title);
+  font-weight: 700;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--brand, var(--primary)) 18%, transparent);
+  color: var(--brand, var(--primary));
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--brand, var(--primary)) 30%, transparent);
+}
+.browser-brand-mark.is-chrome {
+  --brand: #4c8df6;
+}
+.browser-brand-mark.is-chromium {
+  --brand: #5aa0e8;
+}
+.browser-brand-mark.is-arc {
+  --brand: #ff5a6e;
+}
+.browser-brand-mark.is-brave {
+  --brand: #fb6a3a;
+}
+.browser-brand-mark.is-edge {
+  --brand: #2ea1e6;
+}
+.browser-brand-mark.is-firefox {
+  --brand: #ff8a3d;
+}
+.browser-import-empty,
+.browser-import-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px;
+  border-radius: var(--radius-panel);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.browser-import-result.is-ok {
+  background: color-mix(in srgb, var(--positive) 16%, var(--secondary));
+}
+.browser-import-result > svg {
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 3px;
+}
+.browser-import-result-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.browser-import-outcome-title {
+  color: var(--muted-foreground);
+  font-size: var(--text-small);
+}
+.browser-import-outcome-title strong {
+  color: var(--foreground);
+  font-weight: 620;
+}
+.browser-import-summary {
+  color: var(--foreground);
+  font-size: var(--text-tiny);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.browser-import-verify-note {
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+}
+.browser-import-foot-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.browser-import-counts {
+  display: grid;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+}
+.browser-import-counts > p {
+  color: var(--foreground);
+  font-weight: 560;
+}
+.browser-password-import-counts {
+  padding-top: 0;
+  border-top: 0;
+}
+.browser-import-counts ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.browser-import-counts li {
+  display: grid;
+  grid-template-columns: minmax(3ch, max-content) 1fr;
+  gap: 8px;
+}
+.browser-import-counts li > span:first-child {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--foreground);
+}
+.browser-import-unavailable {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--control-border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.browser-import-unavailable h4 {
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.browser-import-unavailable p {
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.5;
+}
+.browser-import-unavailable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+.browser-import-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: var(--text-tiny);
+  line-height: 1.45;
+}
+.browser-import-google-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  justify-items: start;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-panel);
+  border: 1px solid
+    color-mix(in srgb, var(--primary) 45%, var(--control-border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--surface-panel));
+  color: var(--foreground);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.browser-import-google-step h4 {
+  font-size: var(--text-small);
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.browser-import-google-step p {
+  color: var(--muted-foreground);
+}
+.browser-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 8px;
+}
+.browser-import-google {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-button);
+  border: 1px solid var(--control-border);
+  color: var(--foreground);
+  font-weight: 600;
+  font-size: var(--text-small);
+  transition: background-color var(--duration-fast) ease;
+}
+.browser-import-google:hover {
+  background: var(--secondary);
+}
+.browser-import-google.is-lead {
+  border-color: transparent;
+  background: var(--foreground);
+  color: var(--background);
+}
+.browser-import-google.is-lead:hover {
+  background: color-mix(in srgb, var(--foreground) 88%, var(--background));
+}
+.browser-import-done.is-quiet {
+  border: 1px solid var(--control-border);
+  background: transparent;
+  color: var(--foreground);
+}
+.browser-import-done.is-quiet:hover {
+  background: var(--secondary);
+}
+.browser-import-done {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-button);
+  background: var(--foreground);
+  color: var(--background);
+  font-weight: 600;
+  font-size: var(--text-small);
+}
+
+/* Motion */
+.browser-spin {
+  animation: browser-spin 1s linear infinite;
+}
+@keyframes browser-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes browser-breathe {
+  50% {
+    opacity: 0.3;
+  }
+}
+@keyframes browser-ripple {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+@keyframes browser-ring-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes browser-nudge {
+  0%,
+  22%,
+  100% {
+    transform: translateY(0);
+  }
+  6% {
+    transform: translateY(-4px) scale(1.06);
+  }
+  12% {
+    transform: translateY(0);
+  }
+  17% {
+    transform: translateY(-2px);
+  }
+}
+@keyframes browser-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes browser-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+}
+
+@media (max-width: 1100px) {
+  .browser-peek-backdrop {
+    padding: 40px 18px 18px calc(var(--browser-peek-rail) + 18px);
+  }
+}
+@media (max-width: 900px) {
+  .browser-trigger-label {
+    display: none;
+  }
+  .browser-peek-trigger {
+    padding: 0 10px;
+  }
+  .browser-peek-backdrop {
+    padding: 40px 12px 12px calc(var(--browser-peek-rail) + 12px);
+  }
+  .browser-welcome-notes {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .browser-welcome-summary {
+    grid-template-columns: 1fr;
+  }
+  .browser-address-status {
+    max-width: 150px;
+  }
+}
+[data-kept-route="hidden"]
+  .browser-address.is-working
+  .browser-address-status-dot,
+[data-kept-route="hidden"] .browser-spin {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .browser-spin,
+  .browser-address-status-dot,
+  .browser-address.is-working .browser-address-status-dot,
+  .browser-peek-trigger.is-needs-you .browser-trigger-icon,
+  .browser-peek-trigger.is-working .browser-trigger-badge::after,
+  .browser-peek,
+  .browser-peek-backdrop,
+  .browser-import,
+  .browser-import-card {
+    animation: none;
+  }
+}

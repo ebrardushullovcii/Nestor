@@ -19,7 +19,7 @@ import { AttachmentGroup } from "@renderer/components/ui/attachment";
 import { InputGroupButton } from "@renderer/components/ui/input-group";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { useLiveValue } from "../state/live-store";
 import { shortcutHint } from "../shared/shortcut-labels";
 import { failureText } from "../shared/attempt";

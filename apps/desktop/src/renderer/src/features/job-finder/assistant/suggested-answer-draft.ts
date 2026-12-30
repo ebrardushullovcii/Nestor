@@ -3,7 +3,7 @@ import type {
   AssistantAnswerReview,
   AssistantMessagePart,
 } from "@nestor/contracts";
-import { draftField } from "../components/opening-draft";
+import { draftField } from "../job-sites/opening-draft";
 import { restoredReview, watchReview, type ReviewAddress } from "./card-review";
 
 type Card = Extract<AssistantMessagePart, { type: "suggested_answers" }>;

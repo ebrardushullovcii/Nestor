@@ -274,10 +274,10 @@
   --workspace-state-title-tracking: var(--tracking-page-title);
 
   /* Shell geometry. One navigation model at every width: the sidebar is a
-     240 px list when there is room and a 60 px icon rail below 1200 px or
+     256 px list when there is room and a 60 px icon rail below 1200 px or
      while the assistant is docked. The header is one 48 px row. */
-  --workspace-side-width: 15rem;
-  --workspace-side-width-expanded: 15rem;
+  --workspace-side-width: 16rem;
+  --workspace-side-width-expanded: 16rem;
   --workspace-side-width-rail: 3.75rem;
   --job-finder-header-height: 3rem;
 
@@ -1906,7 +1906,7 @@ body:has([data-slot="dialog"])
 /*
  * Shell layout: one navigation model at every width. The header is one
  * 48 px row; the sidebar is fixed at the left and
- * its width comes from --workspace-side-width (240 px list or 60 px rail),
+ * its width comes from --workspace-side-width (256 px list or 60 px rail),
  * which the shell sets. Pinned by scripts/check-structure.mjs.
  */
 .workspace-shell-grid {

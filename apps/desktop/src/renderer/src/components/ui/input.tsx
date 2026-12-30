@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { cn } from "../../lib/utils";
+import { cn } from "../../lib/cn";
 
 /**
  * `size` is the published control scale, not the native numeric `size`

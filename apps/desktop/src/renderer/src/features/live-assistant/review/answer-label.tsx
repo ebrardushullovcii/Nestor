@@ -4,7 +4,7 @@ import {
   type LiveReviewedAnswer,
 } from "@nestor/contracts";
 import { ArrowUp, Check, CircleHelp, Minus } from "lucide-react";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 const LOOK = {
   strong: { icon: Check, tone: "text-(--success-text)" },

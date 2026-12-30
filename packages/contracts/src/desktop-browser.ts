@@ -43,6 +43,8 @@ export const DesktopBrowserAttentionSchema = z.object({
     })
     .optional(),
   kind: z.enum(["sign_in", "challenge", "permission", "error", "user_action"]),
+  /** The native view has no usable page to display. */
+  pageUnavailable: z.literal(true).optional(),
   title: z.string(),
   detail: z.string(),
 });

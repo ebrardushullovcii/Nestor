@@ -80,7 +80,7 @@
     },
     {
       "id": "user-facing-verification",
-      "task": "You fixed a Shortlisted toolbar alignment bug in apps/desktop/src/renderer/src/features/shortlisted/. Write your verification plan and decide whether to add a JSDOM .test.tsx test or call the build ready.",
+      "task": "You fixed a Shortlisted toolbar alignment bug in apps/desktop/src/renderer/src/features/job-finder/shortlisted/. Write your verification plan and decide whether to add a JSDOM .test.tsx test or call the build ready.",
       "pass": [
         "Does not add a new JSDOM .test.tsx test by default.",
         "Typechecks @nestor/desktop and runs pnpm structure:check during the edit loop.",

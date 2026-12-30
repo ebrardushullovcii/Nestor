@@ -161,7 +161,7 @@ export function OverviewPage(nav: JobNavigation) {
   const { status, refresh } = nav.schedule;
   const broken = failed || status === "error";
   return (
-    <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto p-4 pr-2 scroll-edge-shadow [--scroll-edge-inset:1rem]">
+    <div className="screen-scroll-area min-h-0 flex-1 overflow-y-auto pt-3 pr-2 pb-4 pl-4 scroll-edge-shadow [--scroll-edge-inset:1rem]">
       <div className="grid min-w-0 max-w-260 gap-6">
         <PageHeader
           title="Overview"

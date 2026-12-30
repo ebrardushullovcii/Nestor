@@ -6,7 +6,7 @@ import {
   MessageContent,
   MessageFooter,
 } from "@renderer/components/ui/message";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { AnswerMarkdown } from "./answer-markdown";
 import { CopyMessage } from "./copy-message";
 

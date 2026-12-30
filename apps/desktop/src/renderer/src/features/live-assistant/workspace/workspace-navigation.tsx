@@ -1,4 +1,5 @@
-import { memo } from "react";
+import { memo, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Plus,
   LayoutDashboard,
@@ -16,10 +17,24 @@ import {
   WorkspaceSidebar,
 } from "@renderer/components/workspace/workspace-sidebar";
 import type { useWorkspaceSidebar } from "@renderer/components/workspace/use-workspace-sidebar";
+import { useHistoryNavigationShortcuts } from "@renderer/components/workspace/use-history-navigation-shortcuts";
 import { useWorkspaceShortcuts } from "@renderer/components/workspace/use-workspace-shortcuts";
 import { InterviewJobs, JobsTop } from "./job-list";
 import type { JobNavigation } from "./use-call-workspace";
 import type { LiveTab } from "./use-navigation";
+
+/**
+ * Back returns to the screen that opened this one, such as Job Finder's
+ * Schedule after Prepare. The mouse's Back button already does.
+ */
+function useBackShortcut() {
+  const navigate = useNavigate();
+  const stepHistory = useCallback(
+    (step: -1 | 1) => void navigate(step),
+    [navigate],
+  );
+  useHistoryNavigationShortcuts(stepHistory, { mouse: false });
+}
 
 export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
   tab: LiveTab;
@@ -37,6 +52,7 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation(props: {
     onToggleSidebar: toggle,
     canToggleSidebar: !narrow,
   });
+  useBackShortcut();
   return (
     <WorkspaceSidebar
       activeModule="live-assistant"

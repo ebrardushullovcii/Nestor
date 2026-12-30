@@ -5,11 +5,11 @@ import { useState, useEffect, useCallback, useMemo } from "react";
  */
 export const SIDEBAR_RAIL_MAX_WIDTH_PX = 1199;
 /**
- * 240px: the longest label in its selected (medium) weight beside the widest
- * scoped count, "Shortlisted" with "9,999 to review", fits on one line, so a
- * destination's name is never cut to "Shortlist…" by its count.
+ * 256px in both modules, so switching between them moves nothing. The longest
+ * destination beside its widest count ("Shortlisted", "9,999 to review") and a
+ * call's company beside its date both fit on one line.
  */
-export const SIDEBAR_EXPANDED_WIDTH = "var(--expanded-sidebar-width, 15rem)";
+export const SIDEBAR_EXPANDED_WIDTH = "16rem";
 export const SIDEBAR_RAIL_WIDTH = "3.75rem";
 
 function useIsNarrowWindow(maxWidth: number): boolean {

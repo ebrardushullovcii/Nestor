@@ -29,7 +29,7 @@ import {
   type RunTrackerCommand,
 } from "../services/tracker-commands";
 import { getRegisteredMainWindow } from "../setup/finished-work-notifier-instance";
-import { chooseSavePath } from "./resume-export-path";
+import { chooseSavePath } from "../shared/save-path";
 import { trackerCsv } from "./tracker-csv";
 
 let runner: RunTrackerCommand | null = null;

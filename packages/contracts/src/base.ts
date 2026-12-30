@@ -274,7 +274,6 @@ export const JobSourceAdapterKindSchema = z.preprocess(
   normalizeLegacyJobSourceAdapterKind,
   z.enum(jobSourceAdapterKindValues),
 );
-export type JobSourceAdapterKind = z.infer<typeof JobSourceAdapterKindSchema>;
 
 export const workModeValues = [
   "remote",
@@ -616,9 +615,6 @@ export const sourceInstructionStatusValues = [
 export const SourceInstructionStatusSchema = z.enum(
   sourceInstructionStatusValues,
 );
-export type SourceInstructionStatus = z.infer<
-  typeof SourceInstructionStatusSchema
->;
 
 export const sourceInstructionVerificationOutcomeValues = [
   "unverified",

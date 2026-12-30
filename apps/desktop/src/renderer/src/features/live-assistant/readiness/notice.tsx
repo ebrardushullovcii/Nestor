@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
 import { Alert } from "@renderer/components/ui/alert";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /** The bar at its side says how serious it is; the words stay easy to read. */
 const WEIGHT = {

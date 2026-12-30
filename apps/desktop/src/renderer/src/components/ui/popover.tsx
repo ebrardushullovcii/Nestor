@@ -1,7 +1,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /**
  * The one floating surface shell.
@@ -28,6 +28,8 @@ export const POPOVER_SURFACE_CLASS =
 
 export interface PopoverPlacement {
   readonly top: number;
+  /** Anchors the surface by its bottom edge instead, when it opens upward. */
+  readonly bottom?: number;
   readonly left: number;
   readonly width?: number;
   readonly minWidth?: number;
@@ -37,6 +39,7 @@ export interface PopoverPlacement {
 function Popover({
   children,
   className,
+  container,
   label,
   open,
   placement,
@@ -45,6 +48,8 @@ function Popover({
   ...props
 }: Omit<React.ComponentProps<"div">, "role"> & {
   label: string;
+  /** Mount inside the active dialog when its contents include this surface. */
+  container?: HTMLElement | undefined;
   open: boolean;
   placement: PopoverPlacement;
   role?: "dialog" | "group" | "listbox" | "menu";
@@ -60,7 +65,9 @@ function Popover({
       data-slot="popover"
       role={role}
       style={{
-        top: placement.top,
+        ...(placement.bottom === undefined
+          ? { top: placement.top }
+          : { bottom: placement.bottom }),
         left: placement.left,
         ...(placement.width === undefined ? {} : { width: placement.width }),
         ...(placement.minWidth === undefined
@@ -75,7 +82,7 @@ function Popover({
     >
       {children}
     </div>,
-    document.body,
+    container ?? document.body,
   );
 }
 

@@ -3048,6 +3048,44 @@ export function shouldSkipEmptySmoothnessPane(scrollSnap) {
   );
 }
 
+/** Continued progress opens over the queue (#786, D4) and returns focus on Escape. */
+async function probeNeedsAnswerProgress(page) {
+  const trigger = page.locator("[data-needs-progress-trigger]:visible");
+  if (!(await trigger.count())) return null;
+  const queue = page
+    .locator("[data-needs-workbench]:visible")
+    .or(page.getByRole("searchbox", { name: "Filter Needs you" }))
+    .first();
+  const dialog = page.getByRole("dialog", {
+    name: "Applications continued from Needs you",
+  });
+  try {
+    await trigger.focus();
+    const before = await queue.boundingBox();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "visible", timeout: 2_000 });
+    const after = await queue.boundingBox();
+    const moved = !before || !after || Math.abs(before.y - after.y) > 1;
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 2_000 });
+    const focusReturned = await trigger.evaluate((el) => el === document.activeElement);
+    return {
+      focusReturned,
+      failure: moved
+        ? "Opening continued applications moved the Needs you queue"
+        : !focusReturned
+          ? "Closing continued applications did not return focus to its button"
+          : null,
+    };
+  } catch (error) {
+    await page.keyboard.press("Escape").catch(() => {});
+    const detail = error instanceof Error ? error.message.split("\n")[0] : error;
+    return {
+      failure: `Could not open and close continued applications with the keyboard: ${detail}`,
+    };
+  }
+}
+
 /**
  * Permanent capability guard: when open Needs you tasks exist (> 0), the first
  * open task card must start inside the visible viewport (`top < vh - 40`),
@@ -3163,6 +3201,70 @@ export function evaluateActivityDrawerBottomClipping({
     };
   }
   return null;
+}
+
+async function observeShortlistedJobMenu(page) {
+  const trigger = page.locator(
+    "main [data-resume-job-menu][data-resume-export-menu]:visible",
+  );
+  const menu = page.getByRole("menu", {
+    name: "More job actions",
+    exact: true,
+  });
+  const labels = [
+    "Export PDF",
+    "Export Word (.docx)",
+    "Open the listing",
+    "Move back to Find jobs",
+  ];
+  const focused = (locator) =>
+    locator.evaluate((el) => document.activeElement === el, undefined, {
+      timeout: 3_000,
+    });
+
+  try {
+    await trigger.click({ timeout: 3_000 });
+    await menu.waitFor({ timeout: 3_000 });
+    const visible = [];
+    for (const label of labels) {
+      if (
+        await menu
+          .getByRole("menuitem", { name: label, exact: true })
+          .isVisible()
+      ) {
+        visible.push(label);
+      }
+    }
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden", timeout: 3_000 });
+    const restored = await focused(trigger);
+    await trigger.press("Enter", { timeout: 3_000 });
+    await menu.waitFor({ timeout: 3_000 });
+    await page.keyboard.press("ArrowUp");
+    const moved = await focused(
+      menu.getByRole("menuitem", {
+        name: "Move back to Find jobs",
+        exact: true,
+      }),
+    );
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden", timeout: 3_000 });
+    return {
+      pass:
+        visible.length === labels.length &&
+        restored &&
+        moved &&
+        (await focused(trigger)),
+      visible,
+      keyboardFocusRestored: restored,
+      keyboardReachedLastAction: moved,
+    };
+  } catch (error) {
+    if (await menu.isVisible().catch(() => false)) {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    return { pass: false, error: String(error) };
+  }
 }
 
 /**
@@ -9905,7 +10007,11 @@ export async function runGateB_ControlCrawler({
           ? !stillEuOpenAfter
           : !rejected && (saveClicked || controlKind === "button");
 
-        const ok = !rejected && persisted;
+        const answerProgress = await probeNeedsAnswerProgress(page);
+        const ok =
+          !rejected &&
+          persisted &&
+          (answerProgress === null || !answerProgress.failure);
         results.push(
           makeGateResult("gate_b_03_needs_you_uppercase_choice", {
             status: ok ? "PASS" : "FAIL",
@@ -9916,16 +10022,18 @@ export async function runGateB_ControlCrawler({
               saveClicked,
               rejected,
               persisted,
+              answerProgress,
               openBeforeCount: openBefore.length,
               openAfterCount: openAfter.length,
             },
             threshold:
-              'accepts uppercase NO without "not a valid answer" AND persists answer',
+              'accepts uppercase NO without "not a valid answer" AND persists answer; continued applications open without moving the Needs you queue',
             detail: rejected
               ? 'UI rejected uppercase NO choice with "not a valid answer"'
               : !persisted
                 ? "Clicked NO, but EU work authorization task remained open"
-                : `Uppercase NO choice (${controlKind}) accepted and persisted cleanly`,
+                : answerProgress?.failure ??
+                  `Uppercase NO choice (${controlKind}) accepted and persisted cleanly`,
           }),
         );
       } else {
@@ -10186,6 +10294,7 @@ export async function runGateB_ControlCrawler({
       dataDir,
     });
     const hasIframe = iframeSearch.hasIframe;
+    const jobMenu = hasIframe ? await observeShortlistedJobMenu(page) : null;
     const dbHasDrafts = !isSyntheticSeed && (iframeSearch.dbDraftCount ?? 0) > 0;
     let clickToEditStatus = hasIframe
       ? "FAIL"
@@ -10254,7 +10363,8 @@ export async function runGateB_ControlCrawler({
         const ok =
           editorCheck.editModeActive &&
           editorCheck.hasMatchingTarget &&
-          editorCheck.focusedMatches;
+          editorCheck.focusedMatches &&
+          jobMenu?.pass;
         clickToEditStatus = ok ? "PASS" : "FAIL";
         clickToEditDetail = `row[${iframeSearch.matchedRowIndex}] real-click targetId=${targetId}, editModeActive=${editorCheck.editModeActive}, hasMatchingTarget=${editorCheck.hasMatchingTarget}, detailsOpen=${editorCheck.detailsOpen}, targetDisabled=${editorCheck.targetDisabled}, box=${editorCheck.targetBox}, focusedMatches=${editorCheck.focusedMatches} (active=${editorCheck.activeTag}, log=${JSON.stringify(editorCheck.focusLog)})`;
       } else {
@@ -10276,10 +10386,13 @@ export async function runGateB_ControlCrawler({
           dbDraftCount: iframeSearch.dbDraftCount ?? null,
           dataLacksState: !hasIframe && !isSyntheticSeed && !dbHasDrafts,
           status: clickToEditStatus,
+          jobMenu,
         },
         threshold:
-          "real pointer click on [data-resume-target-id] -> Edit + focused matching target",
-        detail: clickToEditDetail,
+          "Real pointer click on [data-resume-target-id] opens Edit and focuses the target. More job actions exposes both export formats, listing and move-back by pointer and keyboard.",
+        detail: jobMenu
+          ? `${clickToEditDetail}; jobMenu=${JSON.stringify(jobMenu)}`
+          : clickToEditDetail,
       }),
     );
 
@@ -17496,9 +17609,7 @@ export async function runGateC_GeometryVisual({
                   !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
                   (el.checkVisibility?.() ?? el.offsetParent !== null),
               );
-            const historySection = main.querySelector(
-              '[aria-label="Applications continued from Needs you"]',
-            );
+            const historySection = main.querySelector("[data-answer-progress]");
             const openTaskEls = [
               ...main.querySelectorAll(
                 '[data-card-key], section[aria-label="Ready for you to send"], section[aria-label="Check uncertain sends"], section[aria-label="Waiting applications"], [data-needs-group], article',
@@ -17633,11 +17744,18 @@ export async function runGateC_GeometryVisual({
           runInv("gate_c_surface_calm_and_toolbar_budget"))
       ) {
         if (runInv("gate_c_control_geometry_and_dividers")) {
-          const saveViewBtn = page
-            .locator('main button[aria-label="Save view"]:visible')
+          const viewOptions = page
+            .getByRole("button", { name: "View options", exact: true })
             .first();
-          if ((await saveViewBtn.count().catch(() => 0)) > 0) {
-            await saveViewBtn.click({ timeout: 5_000 }).catch(() => {});
+          if ((await viewOptions.count().catch(() => 0)) > 0) {
+            await viewOptions.click({ timeout: 5_000 });
+            await page
+              .getByRole("menu", { name: "View options" })
+              .getByRole("menuitem", { name: "Save view", exact: true })
+              .click({ timeout: 5_000 });
+            await page
+              .getByRole("textbox", { name: "Name this view" })
+              .waitFor({ timeout: 5_000 });
             await waitForUiSettled(page, { frames: 2 });
             await runGeometryAndDividerAudit("Applications:SaveView");
             const cancelBtn = page
@@ -21054,6 +21172,32 @@ export async function captureFullVisualEvidence({
             viewport: `${w}x${h}`,
             fileName: `evidence-profile-sources-${w}x${h}.png`,
           });
+        }
+        await setWindowContentSize(app, page, 1280, 720);
+        const moreSiteActions = page.getByRole("button", {
+          name: "More site actions",
+          exact: true,
+        });
+        if (await moreSiteActions.isVisible()) {
+          await fastCdpClick(page, moreSiteActions);
+          try {
+            const menu = page.getByRole("menu", { name: "More site actions" });
+            await menu
+              .getByRole("menuitem", { name: "Remove", exact: true })
+              .waitFor({ state: "visible" });
+            await recordShot({
+              id: "profile-site-actions-1280x720",
+              area: "job-sites",
+              screen: "Profile",
+              state: "site-actions-menu",
+              theme: "light",
+              viewport: "1280x720",
+              fileName: "evidence-profile-site-actions-1280x720.png",
+              keepOverlay: true,
+            });
+          } finally {
+            await page.keyboard.press("Escape");
+          }
         }
       }
     }

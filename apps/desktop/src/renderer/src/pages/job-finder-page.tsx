@@ -1,16 +1,16 @@
 import { desktopPlatform } from "@renderer/components/workspace/platform";
-import { useStageCounts } from "@renderer/features/job-lists/use-stage-counts";
+import { useStageCounts } from "@renderer/features/job-finder/lists/use-stage-counts";
 import {
   useNeedsYouBlocked,
   useNeedsYouCount,
-} from "@renderer/features/needs-you/use-needs-you-count";
-import { AssistantProvider } from "../features/job-finder/assistant/assistant-provider";
-import { JobFinderShell } from "@renderer/features/job-finder/components/job-finder-shell";
+} from "@renderer/features/job-finder/shared/use-needs-you-count";
+import { AssistantProvider } from "@renderer/features/job-finder/shared/assistant-provider";
+import { JobFinderShell } from "@renderer/features/job-finder/shell/job-finder-shell";
 import {
   startLaunchReads,
   useLaunchReads,
-} from "@renderer/features/job-finder/lib/launch-reads";
-import { RouteSkeleton } from "@renderer/features/job-finder/components/route-skeleton";
+} from "@renderer/features/job-finder/shared/launch-reads";
+import { RouteSkeleton } from "@renderer/features/job-finder/lists/route-skeleton";
 import { ThemeProvider } from "@renderer/app/theme-provider";
 import {
   CalendarDays,
@@ -25,7 +25,7 @@ import type { LucideIcon } from "lucide-react";
 import { memo, startTransition, useCallback, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
+import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/setup/guided-setup-auto-open";
 import { useDismissToastsOnScreenChange } from "@renderer/components/ui/toast";
 import { readStoredAppearanceTheme } from "@renderer/lib/theme";
 import { JobFinderWindowCloseGuard } from "./job-finder-window-close-guard";

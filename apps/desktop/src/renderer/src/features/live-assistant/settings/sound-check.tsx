@@ -6,7 +6,7 @@ import type {
 } from "@nestor/contracts";
 import { useRef, useState, useEffect } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { isKeptOut, blockedMessage, PRIVACY_PAGE } from "../readiness/hearing";
 import { useLiveValue } from "../state/live-store";
 import {

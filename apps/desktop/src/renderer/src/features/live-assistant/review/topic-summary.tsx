@@ -2,7 +2,7 @@ import type { LiveSessionRecord } from "@nestor/contracts";
 import { Sparkles } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Panel } from "@renderer/components/ui/panel";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { AnswerMarkdown } from "../chat/answer-markdown";
 import { summaryTopics, type SummaryTopic } from "./split-summary";
 import { WrittenSection } from "./written-section";

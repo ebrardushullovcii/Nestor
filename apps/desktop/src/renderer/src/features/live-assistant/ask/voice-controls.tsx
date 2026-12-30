@@ -7,7 +7,7 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Button } from "@renderer/components/ui/button";
 import { InputGroupButton } from "@renderer/components/ui/input-group";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { useLiveValue } from "../state/live-store";
 import { answerRoute } from "../models/answer-route";
 import {

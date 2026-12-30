@@ -15,7 +15,7 @@ import {
 } from "@renderer/components/ui/tooltip";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { Alert, AlertDescription } from "@renderer/components/ui/alert";
 import {
   ToggleGroup,

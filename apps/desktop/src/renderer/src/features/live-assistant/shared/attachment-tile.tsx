@@ -17,7 +17,7 @@ import {
 } from "@renderer/components/ui/attachment";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { pressed } from "./pressed";
 import { useObjectUrl } from "./use-object-url";
 

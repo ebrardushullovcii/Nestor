@@ -22,7 +22,7 @@ import type {
 } from "@nestor/contracts";
 import { cva, type VariantProps } from "class-variance-authority";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { canAnswer } from "../models/answer-route";

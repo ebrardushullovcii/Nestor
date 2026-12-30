@@ -12,7 +12,7 @@ import opencode from "@renderer/assets/model-makers/opencode.svg";
 import openrouter from "@renderer/assets/model-makers/openrouter.svg";
 import qwen from "@renderer/assets/model-makers/qwen-color.svg";
 import zhipu from "@renderer/assets/model-makers/zhipu-color.svg";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /** Logos in their own colors. */
 const COLOR: Readonly<Record<string, string>> = {

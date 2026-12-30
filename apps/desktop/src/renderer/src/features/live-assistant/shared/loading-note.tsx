@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Spinner } from "@renderer/components/ui/spinner";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /** A "Loading …" line with a spinner; the text is what assistive tech reads. */
 export function LoadingNote(props: {

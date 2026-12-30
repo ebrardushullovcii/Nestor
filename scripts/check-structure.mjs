@@ -9,6 +9,7 @@ import {
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkJobFinderStructure } from "./check-job-finder-structure.mjs";
 import { checkLiveAssistantStructure } from "./check-live-assistant-structure.mjs";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
@@ -1756,6 +1757,14 @@ async function main() {
     process.exit(1);
   }
   console.log("Live Assistant structure passed.");
+
+  const jobFinderProblems = checkJobFinderStructure(rootDir);
+  if (jobFinderProblems.length > 0) {
+    console.error("Job Finder structure FAILED:");
+    for (const problem of jobFinderProblems) console.error(`  - ${problem}`);
+    process.exit(1);
+  }
+  console.log("Job Finder structure passed.");
 
   const docScriptProblems = checkDocumentedPnpmScripts({ cwd: rootDir });
   if (docScriptProblems.length > 0) {

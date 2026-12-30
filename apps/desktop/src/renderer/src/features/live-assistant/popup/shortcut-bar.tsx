@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { useLiveValue } from "../state/live-store";
 import { movesWindow, popupAttempt, popupSend } from "./popup-view";
 import { shortcutRows } from "./shortcut-rows";

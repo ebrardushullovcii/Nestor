@@ -19,7 +19,7 @@ import {
   SegmentedControl,
   type SegmentedControlOption,
 } from "@renderer/components/ui/segmented-control";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { providerRoute } from "../models/answer-route";

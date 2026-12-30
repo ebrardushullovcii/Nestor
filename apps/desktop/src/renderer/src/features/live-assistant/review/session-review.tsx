@@ -17,7 +17,7 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { formatDateTime } from "@renderer/lib/format-date";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { useAttempt, Problem } from "../shared/attempt";
 import { CALL_TAB, CALL_TABS } from "../shared/call-tabs";
 import { LoadingNote } from "../shared/loading-note";

@@ -1,5 +1,5 @@
 import { readStoredAppearanceTheme } from "@renderer/lib/theme";
-import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
+import { useLaunchReads } from "@renderer/features/job-finder/shared/launch-reads";
 import { Navigate, createHashRouter } from "react-router-dom";
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import {
@@ -23,23 +23,23 @@ import {
 // Home is in the startup bundle; the other store screens are their own
 // chunks, fetched once the window is idle or on the first visit.
 const loadFindJobsScreen = createSharedRouteLoader(async () => ({
-  default: (await import("../features/find-jobs/find-jobs-screen"))
+  default: (await import("@renderer/features/job-finder/find-jobs/find-jobs-screen"))
     .FindJobsScreen,
 }));
 const loadShortlistedScreen = createSharedRouteLoader(async () => ({
-  default: (await import("../features/shortlisted/shortlisted-screen"))
+  default: (await import("@renderer/features/job-finder/shortlisted/shortlisted-screen"))
     .ShortlistedScreen,
 }));
 const loadNeedsYouScreen = createSharedRouteLoader(async () => ({
-  default: (await import("../features/needs-you/needs-you-screen"))
+  default: (await import("@renderer/features/job-finder/needs-you/needs-you-screen"))
     .NeedsYouScreen,
 }));
 const loadApplicationsScreen = createSharedRouteLoader(async () => ({
-  default: (await import("../features/applications/applications-screen"))
+  default: (await import("@renderer/features/job-finder/applications/applications-screen"))
     .ApplicationsScreen,
 }));
 const loadScheduleScreen = createSharedRouteLoader(async () => ({
-  default: (await import("@renderer/features/schedule")).ScheduleScreen,
+  default: (await import("@renderer/features/job-finder/schedule")).ScheduleScreen,
 }));
 
 function JobFinderWorkspace() {

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { afterFirstScreen } from "../lib/after-first-screen";
-import { useAssistant } from "./assistant-provider";
+import { afterFirstScreen } from "../shared/after-first-screen";
+import { useAssistant } from "../shared/assistant-provider";
 
 const AssistantSidebar = lazy(async () => ({
   default: (await import("./assistant-sidebar")).AssistantSidebar,
