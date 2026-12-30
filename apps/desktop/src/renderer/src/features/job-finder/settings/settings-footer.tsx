@@ -49,7 +49,7 @@ export function SettingsFooter(props: {
                   onClick={saveNote.undo}
                   size="xs"
                   type="button"
-                  variant="outline"
+                  variant="soft"
                 >
                   Undo
                 </Button>
@@ -85,7 +85,7 @@ export function SettingsFooter(props: {
             onClick={() => props.onReview?.(section.anchorId)}
             size="xs"
             type="button"
-            variant="secondary"
+            variant="soft"
           >
             {sole ? "Review" : `Go to ${section.label}`}
           </Button>

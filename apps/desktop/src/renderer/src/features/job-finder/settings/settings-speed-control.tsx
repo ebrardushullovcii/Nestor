@@ -150,7 +150,7 @@ export function SettingsSpeedControl(props: SpeedSettingsProps) {
 
       {aboveStandard ? (
         <p
-          className="rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
+          className="rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
           role="note"
         >
           {effectiveLabel} uses more memory and spends your AI limits faster.

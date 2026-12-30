@@ -23,8 +23,7 @@ export function useBrowserPeekRefs() {
   const addressRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  return { viewportRef, addressRef, dialogRef, triggerRef, menuRef };
+  return { viewportRef, addressRef, dialogRef, triggerRef };
 }
 
 export type BrowserPeekRefs = ReturnType<typeof useBrowserPeekRefs>;

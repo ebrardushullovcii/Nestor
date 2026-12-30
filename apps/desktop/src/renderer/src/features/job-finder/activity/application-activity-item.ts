@@ -1,9 +1,8 @@
 import type { ActivityApplication, ActivityFeed } from "@nestor/contracts";
 import { describeApplicationStatus } from "@nestor/contracts";
-import {
-  formatWhen,
-  MODEL_WAIT_WORDS,
-} from "../application-detail/tracker-format";
+import { dayNameInSentence } from "@renderer/lib/day-names";
+import { formatTime } from "@renderer/lib/format-date";
+import { MODEL_WAIT_WORDS } from "../application-detail/tracker-format";
 
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
 
@@ -27,12 +26,13 @@ function queuedWork(
   receipt: boolean,
   receiptCheckAt?: string,
 ): ApplicationWords {
+  const now = new Date();
   const scheduled =
     receipt &&
     receiptCheckAt &&
     Number.isFinite(Date.parse(receiptCheckAt)) &&
-    Date.parse(receiptCheckAt) > Date.now()
-      ? formatWhen(receiptCheckAt)
+    Date.parse(receiptCheckAt) > now.getTime()
+      ? `${dayNameInSentence(new Date(receiptCheckAt), now)}, ${formatTime(receiptCheckAt)}`
       : null;
   if (offline)
     return {

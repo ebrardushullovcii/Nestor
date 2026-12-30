@@ -182,7 +182,7 @@ export function SettingsEmployerPacing({
             onClick={() => setLimit(null)}
             size="field"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Unlimited
           </Button>
@@ -191,7 +191,7 @@ export function SettingsEmployerPacing({
             onClick={() => setLimit(3)}
             size="field"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Use default (3)
           </Button>

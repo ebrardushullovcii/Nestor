@@ -49,12 +49,7 @@ export function SettingsAiSpendSummary(props: {
             scoring, resume writing, applying, and the assistant.
           </p>
         </div>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={loading}
-          onClick={onRefresh}
-        >
+        <Button size="sm" variant="soft" disabled={loading} onClick={onRefresh}>
           {loading ? "Refreshing…" : "Refresh"}
         </Button>
       </div>

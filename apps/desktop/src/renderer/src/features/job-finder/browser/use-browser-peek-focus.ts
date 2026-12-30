@@ -78,7 +78,7 @@ export function useBrowserPeekFocus(props: BrowserFocusState) {
     setImportPanel,
     setImportSourcesError,
   } = props;
-  const { addressRef, dialogRef, triggerRef, menuRef } = props.refs;
+  const { addressRef, dialogRef, triggerRef } = props.refs;
   const lastRouteKeyRef = useRef(props.routeKey);
   useEffect(() => {
     const previous = lastRouteKeyRef.current;
@@ -99,6 +99,14 @@ export function useBrowserPeekFocus(props: BrowserFocusState) {
     const targets = browserInertTargets(expanded);
     const previousInert = targets.map((node) => [node, node.inert] as const);
     for (const node of targets) node.inert = true;
+    return () => {
+      for (const [node, wasInert] of previousInert) node.inert = wasInert;
+      triggerRef.current?.focus();
+    };
+  }, [shown, state.presentation, triggerRef]);
+
+  useEffect(() => {
+    if (!shown) return;
     const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || !isTopmost()) return;
       if (event.key === "Escape") {
@@ -116,20 +124,19 @@ export function useBrowserPeekFocus(props: BrowserFocusState) {
       if (event.key === "Tab") keepTabInBrowser(event, dialogRef.current);
     };
     document.addEventListener("keydown", keydown);
-    return () => {
-      document.removeEventListener("keydown", keydown);
-      for (const [node, wasInert] of previousInert) node.inert = wasInert;
-      triggerRef.current?.focus();
-    };
+    return () => document.removeEventListener("keydown", keydown);
   }, [
     shown,
-    state.presentation,
-    blank,
     isTopmost,
     minimize,
-    importPanel,
     menuOpen,
+    setMenuOpen,
+    importPanel,
     passwordPanel,
+    addressRef,
+    dialogRef,
+    setImportPanel,
+    setPasswordPanel,
   ]);
   // The address bar takes focus when the person opens an empty browser, not
   // whenever the page goes blank under them (a sent form's tab closing).
@@ -144,14 +151,6 @@ export function useBrowserPeekFocus(props: BrowserFocusState) {
     wasShown.current = true;
     if (blank) addressRef.current?.focus();
   }, [shown, blank, signingIn]);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = (event: MouseEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [menuOpen]);
   useEffect(() => {
     if (!shown) {
       setMenuOpen(false);

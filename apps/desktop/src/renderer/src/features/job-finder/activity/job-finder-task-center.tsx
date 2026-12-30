@@ -9,7 +9,11 @@ import {
 } from "react";
 import { ListChecks, X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { HintTip } from "@renderer/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import {
   HEADER_TOOL_ACTIVE_CLASS,
@@ -46,6 +50,7 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
   // whether the Task Center is open, regardless of how the last toggle
   // happened (trigger click, Escape, outside press, or task navigation).
   const [isPanelOpen, setIsPanelOpen] = useState(false);
+  const [hintOpen, setHintOpen] = useState(false);
   const { feed, failed } = useActivityFeed();
   // On disconnect, receipt checks wait immediately for the connection;
   // the connection's own events re-render this, with no extra read.
@@ -117,43 +122,49 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
     // A named button that says whether its panel is open (was a native
     // <details>, whose summary read as a disclosure of page content).
     <div className="group relative z-40 shrink-0" ref={rootRef}>
-      <HintTip
-        content={
-          countLabel
-            ? `Activity · ${countLabel} in the background`
-            : "Activity · What Job Finder is doing and recently finished"
-        }
-        disabled={isPanelOpen}
-      >
-        <button
-          aria-controls={panelId}
-          aria-expanded={isPanelOpen}
-          aria-label={countLabel ? `Activity: ${countLabel}` : "Activity"}
-          className={cn(
-            HEADER_TOOL_CLASS,
-            // One width at every count: room for the corner pill past the
-            // label's "y" whether or not anything is running.
-            "cursor-pointer",
-            HEADER_TOOL_CORNER_COUNT_END_PAD_CLASS,
-            isPanelOpen && HEADER_TOOL_ACTIVE_CLASS,
-          )}
-          onClick={() => {
-            readActivityFeedNow();
-            setIsPanelOpen((open) => !open);
-          }}
-          ref={triggerRef}
-          type="button"
-        >
-          <span className={HEADER_TOOL_ICON_CLASS}>
-            <ListChecks aria-hidden="true" className="size-4 shrink-0" />
-          </span>
-          {/* One name at every width. "Tasks" read as a to-do list for the
+      <Tooltip open={hintOpen && !isPanelOpen} onOpenChange={setHintOpen}>
+        <TooltipTrigger asChild>
+          <button
+            aria-controls={panelId}
+            aria-expanded={isPanelOpen}
+            aria-label={countLabel ? `Activity: ${countLabel}` : "Activity"}
+            data-hint-trigger="true"
+            className={cn(
+              HEADER_TOOL_CLASS,
+              // One width at every count: room for the corner pill past the
+              // label's "y" whether or not anything is running.
+              "cursor-pointer",
+              HEADER_TOOL_CORNER_COUNT_END_PAD_CLASS,
+              isPanelOpen && HEADER_TOOL_ACTIVE_CLASS,
+            )}
+            onClick={() => {
+              setHintOpen(false);
+              readActivityFeedNow();
+              setIsPanelOpen((open) => !open);
+            }}
+            ref={triggerRef}
+            type="button"
+          >
+            <span className={HEADER_TOOL_ICON_CLASS}>
+              <ListChecks aria-hidden="true" className="size-4 shrink-0" />
+            </span>
+            {/* One name at every width. "Tasks" read as a to-do list for the
               person, which is what Needs you is; this panel is what Job Finder
               itself is doing, so it is named for that. */}
-          <span className={HEADER_TOOL_LABEL_CLASS}>Activity</span>
-          <HeaderToolCount count={running} placement="corner" tone="neutral" />
-        </button>
-      </HintTip>
+            <span className={HEADER_TOOL_LABEL_CLASS}>Activity</span>
+            <HeaderToolCount
+              count={running}
+              placement="corner"
+              tone="neutral"
+            />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">
+          {countLabel
+            ? `Activity · ${countLabel} in the background`
+            : "Activity · What Job Finder is doing and recently finished"}
+        </TooltipContent>
+      </Tooltip>
 
       {/* Anchored under its own trigger at every width. As a `fixed` sheet it
           resolved against the header — the header paints a backdrop filter,
@@ -198,7 +209,7 @@ function ActivityDrawer({
       // The heading stays put; only the rows scroll, inside their own
       // region with room below the last row and a soft fade at its
       // bottom edge, so a row is never sliced flat at the panel's edge (S6).
-      className="surface-popover-solid absolute right-0 top-10 flex max-h-[min(38rem,calc(100vh-8rem))] w-[min(34rem,calc(100vw-2rem))] flex-col gap-3 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-4 pt-4 shadow-(--modal-shadow) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1 motion-safe:duration-150"
+      className="absolute right-0 top-10 flex max-h-[min(38rem,calc(100vh-8rem))] w-[min(34rem,calc(100vw-2rem))] flex-col gap-3 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-card px-4 pt-4 shadow-(--modal-shadow) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1 motion-safe:duration-150"
     >
       <div className="flex shrink-0 items-start justify-between gap-3">
         <div className="grid gap-1">
@@ -240,7 +251,7 @@ function ActivityDrawer({
         </Suspense>
         {openError ? (
           <p
-            className="mt-3 flex items-baseline gap-2 rounded-md border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-2 text-(length:--text-small) leading-5 text-foreground"
+            className="mt-3 flex items-baseline gap-2 rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground"
             role="status"
           >
             <span

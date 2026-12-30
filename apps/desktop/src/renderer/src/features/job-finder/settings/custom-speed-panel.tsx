@@ -63,7 +63,7 @@ export function CustomSpeedPanel({
     SPEED_MAX_ACTIVE_BROWSER_TABS;
   return (
     <div
-      className="grid gap-3 rounded-(--radius-field) border border-(--border-subtle) bg-(--surface-panel) p-3"
+      className="grid gap-3 rounded-(--radius-field) bg-(--surface-well) p-3"
       data-testid="settings-speed-custom-panel"
       id={customPanelId}
     >
@@ -166,7 +166,7 @@ export function CustomSpeedPanel({
             onClick={resetToPreset}
             size="sm"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Reset to {SPEED_LEVELS[level].label}
           </Button>

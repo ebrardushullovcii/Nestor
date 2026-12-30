@@ -262,7 +262,12 @@ async function importCsv(app: App) {
   );
   await openBrowser(app, app.replica("workday/apply/1?stage=signin"));
   const p = await app.ctx.page;
-  await p.getByRole("button", { name: "Saved passwords", exact: true }).click();
+  await p
+    .getByRole("button", { name: "More browser actions", exact: true })
+    .click();
+  await p
+    .getByRole("menuitem", { name: "Saved passwords", exact: true })
+    .click();
   app.ctx.pick(file);
   await p
     .getByRole("button", { name: "Import password CSV…", exact: true })
@@ -437,7 +442,10 @@ export async function browserImport(app: App, r: Result) {
     r.metrics.cookieMessage = message;
     await p.getByRole("button", { name: "Done", exact: true }).click();
     await p
-      .getByRole("button", { name: "Saved passwords", exact: true })
+      .getByRole("button", { name: "More browser actions", exact: true })
+      .click();
+    await p
+      .getByRole("menuitem", { name: "Saved passwords", exact: true })
       .click();
     await p
       .getByText("Import directly from a browser", { exact: true })

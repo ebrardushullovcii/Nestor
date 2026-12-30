@@ -11,7 +11,7 @@ export function AiServicePausedLine() {
   if (!paused) return null;
   return (
     <p
-      className="rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2 text-sm text-foreground-soft"
+      className="rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-sm text-foreground-soft"
       data-ai-service-paused
       role="status"
     >

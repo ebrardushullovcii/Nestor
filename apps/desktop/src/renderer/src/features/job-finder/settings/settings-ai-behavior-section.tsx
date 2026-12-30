@@ -121,7 +121,7 @@ export function GoogleSignInBrowserAction() {
         pending={opening}
         size="sm"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         Open Google sign-in
       </Button>

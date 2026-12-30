@@ -37,7 +37,7 @@ export function AiProviderQuota({
 
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2.5"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2"
       data-testid="ai-provider-quota"
     >
       <div className="grid min-w-0 gap-0.5">
@@ -90,7 +90,7 @@ export function AiProviderQuota({
         {onCheckLiveQuota ? (
           <Button
             size="sm"
-            variant="outline"
+            variant="soft"
             disabled={testingConnection}
             pending={testingConnection}
             onClick={onCheckLiveQuota}

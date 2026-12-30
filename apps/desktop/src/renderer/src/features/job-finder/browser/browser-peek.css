@@ -142,21 +142,18 @@
 .browser-peek-backdrop {
   position: fixed;
   /* Anchor below the top header and right of the left sidebar so both shell
-     bars stay crisp, consistent, and directly clickable while peek is open
-     (no L-shaped blur seam across header vs. sidebar). Expanded mode fills
+     bars stay visible and the sidebar stays clickable. Expanded mode fills
      the whole window below. */
   top: var(--job-finder-header-height, 3rem);
   left: var(--job-finder-side-width, 0px);
   right: var(--assistant-sidebar-reserved, 0px);
   bottom: 0;
   z-index: 110;
-  background: color-mix(in srgb, var(--background) 56%, transparent);
-  backdrop-filter: blur(10px) saturate(1.15);
+  background: color-mix(in srgb, var(--background) 76%, transparent);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding: 16px 24px 20px;
-  animation: browser-fade var(--duration-base) ease-out;
 }
 .browser-peek {
   width: min(1280px, 100%);
@@ -166,15 +163,13 @@
   flex-direction: column;
   background: var(--surface-panel);
   color: var(--foreground);
-  border: 1px solid
-    color-mix(in srgb, var(--control-border) 70%, var(--foreground) 12%);
+  border: 1px solid var(--surface-panel-border);
   border-radius: var(--radius-panel);
   padding: 8px;
   box-shadow: var(--elevation-overlay);
   font-size: var(--text-small);
   overflow: hidden;
-  animation: browser-rise var(--duration-base)
-    cubic-bezier(0.2, 0.85, 0.3, 1.05);
+  animation: browser-fade var(--duration-base) ease-out;
   transition: box-shadow var(--duration-base) ease;
 }
 .browser-peek.is-needs-you {
@@ -256,8 +251,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   gap: 2px;
 }
 .browser-nav > button,
-.browser-window-actions > button,
-.browser-menu > button {
+.browser-window-actions > button {
   /* Named 32px toolbar tier (K1), the address field's height. */
   width: 32px;
   height: 32px;
@@ -271,8 +265,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
 }
 .browser-nav > button:hover:not(:disabled),
 .browser-window-actions > button:hover,
-.browser-menu > button:hover,
-.browser-menu > button[aria-expanded="true"] {
+.browser-window-actions > button[aria-expanded="true"] {
   background: var(--secondary);
   color: var(--foreground);
 }
@@ -408,56 +401,6 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   border-color: var(--control-border-hover);
   color: var(--foreground);
 }
-.browser-menu {
-  position: relative;
-}
-.browser-menu-list {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 5;
-  min-width: 260px;
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  background: var(--popover);
-  color: var(--popover-foreground);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--elevation-overlay);
-  animation: browser-fade var(--duration-fast) ease-out;
-}
-.browser-menu-list button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 8px 9px;
-  border-radius: var(--radius-button);
-  text-align: left;
-  color: var(--foreground);
-  font-size: var(--text-small);
-}
-.browser-menu-list button:hover:not(:disabled) {
-  background: var(--secondary);
-}
-.browser-menu-list button.is-danger:hover {
-  background: color-mix(in srgb, var(--destructive) 16%, transparent);
-  color: var(--destructive);
-}
-.browser-menu-separator {
-  height: 1px;
-  margin: 4px 6px;
-  background: var(--control-border);
-}
-.browser-menu-hint {
-  padding: 2px 9px 6px;
-  color: var(--muted-foreground);
-  font-size: var(--text-tiny);
-  line-height: 1.45;
-}
-
 /* Tabs */
 .browser-tabs {
   display: flex;
@@ -616,7 +559,6 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
      quiet centered cue instead of a stark white void. */
   background: var(--surface-well);
   overflow: hidden;
-  border: 1px solid var(--control-border);
 }
 .browser-page-cue {
   position: absolute;
@@ -810,7 +752,6 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   place-items: center;
   padding: 20px;
   background: color-mix(in srgb, var(--background) 82%, transparent);
-  backdrop-filter: blur(6px);
   animation: browser-fade var(--duration-fast) ease-out;
 }
 .browser-import-card {
@@ -1250,8 +1191,7 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
   .browser-peek,
   .browser-peek-backdrop,
   .browser-import,
-  .browser-import-card,
-  .browser-menu-list {
+  .browser-import-card {
     animation: none;
   }
 }

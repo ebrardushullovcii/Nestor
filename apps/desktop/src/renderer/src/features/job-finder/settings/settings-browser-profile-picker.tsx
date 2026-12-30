@@ -16,6 +16,7 @@ export function ProfilePickerRow(props: {
   profiles: readonly DetectedExternalBrowserProfile[];
   selected: DetectedExternalBrowserProfile | undefined;
   loading: boolean;
+  failed: boolean;
   onChoose: (key: string) => void;
 }) {
   const labelId = useId();
@@ -48,7 +49,9 @@ export function ProfilePickerRow(props: {
           <p className="max-w-64 text-(length:--text-small) leading-5 text-foreground-soft">
             {props.loading
               ? "Looking for browsers…"
-              : "No supported browsers found on this computer."}
+              : props.failed
+                ? "Browser list unavailable."
+                : "No supported browsers found on this computer."}
           </p>
         ) : (
           <Select
