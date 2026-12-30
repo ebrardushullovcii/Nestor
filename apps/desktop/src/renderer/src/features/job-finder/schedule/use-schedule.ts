@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { describeError } from "../application-detail/use-application";
 import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
 
-export interface ScheduleData {
+interface ScheduleData {
   /** Open entries (overdue ones included), earliest first. */
   open: ScheduleEventItem[];
   /** Entries marked done, latest first. */
@@ -19,7 +19,7 @@ export interface ScheduleData {
   totalApplications: number;
 }
 
-export interface ScheduleState {
+interface ScheduleState {
   data: ScheduleData | null;
   error: string | null;
   loading: boolean;
