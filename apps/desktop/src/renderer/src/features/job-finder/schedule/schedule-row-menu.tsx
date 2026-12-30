@@ -78,12 +78,7 @@ export function ScheduleRowMenu(
             items[(index + step + items.length) % items.length]?.focus();
           }}
           open={open}
-          placement={{
-            left: placement.left,
-            maxHeight: placement.maxHeight,
-            top: placement.top,
-            width: placement.width,
-          }}
+          placement={placement}
           ref={menuRef}
           role="menu"
         >

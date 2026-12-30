@@ -58,11 +58,6 @@ interface BoundedFloatingSurfaceInput {
   desiredHeight?: number;
   /** Distance the surface keeps from every viewport edge. */
   margin?: number;
-  /**
-   * Below this height a side is treated as unusable, so the solver flips even
-   * when the preferred side technically has a few pixels left.
-   */
-  minUsableHeight?: number;
   minWidth?: number;
   preferredWidth: number;
   /** Preferred side; the solver only leaves it when the other side is better. */
@@ -71,6 +66,12 @@ interface BoundedFloatingSurfaceInput {
 }
 
 export interface BoundedFloatingSurfacePlacement {
+  /**
+   * Set when the surface opens above its trigger: the distance from the
+   * viewport's bottom edge. Anchored here, a surface shorter than the space
+   * above still ends right over the trigger instead of at the window's top.
+   */
+  bottom?: number;
   /** Height available on the chosen side, before the surface is clamped. */
   availableHeight: number;
   left: number;
@@ -82,11 +83,6 @@ export interface BoundedFloatingSurfacePlacement {
 
 const BOUNDED_FLOATING_SURFACE_DEFAULT_GAP_PX = 4;
 const BOUNDED_FLOATING_SURFACE_DEFAULT_MARGIN_PX = 8;
-/**
- * A header row plus roughly two rows of content. Under this a surface cannot
- * show enough to be operated, so flipping is always preferable.
- */
-const BOUNDED_FLOATING_SURFACE_MIN_USABLE_HEIGHT_PX = 160;
 
 function clamp(value: number, min: number, max: number): number {
   if (max < min) {
@@ -98,8 +94,8 @@ function clamp(value: number, min: number, max: number): number {
 /**
  * Resolve one bounded, collision-aware placement.
  *
- * Vertical rule: stay on the preferred side when the desired height fits there
- * and that side is usable; otherwise take whichever side offers more room.
+ * Vertical rule: stay on the preferred side when the desired height fits there;
+ * otherwise take whichever side offers more room.
  * The returned `maxHeight` is always the space actually available on the chosen
  * side, so the caller can render an internal scroll region rather than paint
  * outside the window.
@@ -113,8 +109,6 @@ export function resolveBoundedFloatingSurfacePlacement(
 ): BoundedFloatingSurfacePlacement {
   const gap = input.gap ?? BOUNDED_FLOATING_SURFACE_DEFAULT_GAP_PX;
   const margin = input.margin ?? BOUNDED_FLOATING_SURFACE_DEFAULT_MARGIN_PX;
-  const minUsableHeight =
-    input.minUsableHeight ?? BOUNDED_FLOATING_SURFACE_MIN_USABLE_HEIGHT_PX;
   const preferredSide = input.side ?? "bottom";
 
   const availableBelow = Math.max(
@@ -129,12 +123,10 @@ export function resolveBoundedFloatingSurfacePlacement(
     preferredSide === "bottom" ? availableAbove : availableBelow;
   const desiredHeight = input.desiredHeight ?? 0;
 
-  // Stay put when the content fits and the side is usable. Only a genuinely
-  // roomier opposite side earns a flip, so the surface does not oscillate.
+  // Stay put when the content fits. Only a genuinely roomier opposite side
+  // earns a flip, so the surface does not oscillate.
   const fitsOnPreferredSide =
-    desiredHeight > 0 &&
-    preferredAvailable >= desiredHeight &&
-    preferredAvailable >= minUsableHeight;
+    desiredHeight > 0 && preferredAvailable >= desiredHeight;
   const keepsPreferredSide =
     fitsOnPreferredSide || oppositeAvailable <= preferredAvailable;
 
@@ -176,5 +168,15 @@ export function resolveBoundedFloatingSurfacePlacement(
       ? input.anchor.bottom + gap
       : Math.max(margin, input.anchor.top - gap - maxHeight);
 
-  return { availableHeight, left, maxHeight, side, top, width };
+  return {
+    availableHeight,
+    left,
+    maxHeight,
+    side,
+    top,
+    width,
+    ...(side === "top"
+      ? { bottom: input.viewport.height - input.anchor.top + gap }
+      : {}),
+  };
 }
