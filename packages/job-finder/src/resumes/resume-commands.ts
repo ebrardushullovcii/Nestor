@@ -77,7 +77,7 @@ export function assistantJobCounts({
   };
 }
 
-export function readAssistantJobs(
+function readAssistantJobs(
   store: JobStore,
   input: JobListQueryInput,
 ): JobListPage {
@@ -97,7 +97,7 @@ export function countAssistantJobs(
 }
 
 /** The same indexed status lookup as Shortlisted, bounded to this chat page. */
-export function assistantJobListPage(
+function assistantJobListPage(
   store: JobStore,
   page: JobListPage,
 ): AssistantJobListPage {
@@ -199,15 +199,17 @@ export function assistantJobListResult(
         ? `No rows on this page: the cursor is past the last of the ${jobs} ${scope}.`
         : `${jobs} ${scope}. This page has ${page.rows.length}${page.nextCursor ? "; pass nextCursor for more" : page.rows.length === page.total ? "" : ", the last page"}.${belowFloor}`;
   const approvals =
-    page.rows.length && (query.stage === "shortlisted" || query.stage === "resume")
+    page.rows.length &&
+    (query.stage === "shortlisted" || query.stage === "resume")
       ? ` Resumes approved on this page: ${data.rows.filter((row) => row.resumeStatus === "approved").length} of ${page.rows.length}.`
       : "";
   return {
     page,
-    label: `Jobs ${scope}${page.rows.length < page.total ? ` (one page: ${page.rows.length} of ${total})` : ""}`.slice(
-      0,
-      200,
-    ),
+    label:
+      `Jobs ${scope}${page.rows.length < page.total ? ` (one page: ${page.rows.length} of ${total})` : ""}`.slice(
+        0,
+        200,
+      ),
     summary: `${summary}${approvals} Its counts are unfiltered stage totals.`,
     data,
   };
@@ -219,10 +221,7 @@ export function assistantJobListResult(
  * with the job's real state so the screen and chat both hear the actual reason.
  */
 function resumeExportMissingReason(
-  {
-    job,
-    resume,
-  }: Pick<ResumeCommandOutputs["get_resume"], "job" | "resume">,
+  { job, resume }: Pick<ResumeCommandOutputs["get_resume"], "job" | "resume">,
   format: "pdf" | "docx" = "pdf",
 ): string | null {
   if (resume?.draft) return null;
@@ -374,10 +373,17 @@ export function createResumeCommandReads(
       // whatever status is picked: the `apply_now` filter's own rows.
       const applyNow = query.shortlistStatus
         ? resumes
-            .listBulkApplyReadyCompanies({ ...query, shortlistStatus: undefined })
+            .listBulkApplyReadyCompanies({
+              ...query,
+              shortlistStatus: undefined,
+            })
             .filter(
               (candidate) =>
-                !employerHoldsApply(openEmployerRows, candidate.id, candidate.company),
+                !employerHoldsApply(
+                  openEmployerRows,
+                  candidate.id,
+                  candidate.company,
+                ),
             ).length
         : unblockedBulkCount;
       return {

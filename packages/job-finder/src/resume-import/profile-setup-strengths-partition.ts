@@ -27,7 +27,7 @@ function normalizeToken(value: string): string {
  * A multi-word phrase with ordinary casing ("systems thinking", "mentoring
  * engineers") is left alone, so genuine strengths survive.
  */
-export function isNamedTechnologyStrength(
+function isNamedTechnologyStrength(
   value: string,
   skillsVocabulary: ReadonlySet<string>,
 ): boolean {
@@ -49,7 +49,7 @@ export function isNamedTechnologyStrength(
   return words.length === 1 && /[a-z][A-Z0-9]/.test(trimmed);
 }
 
-export interface StrengthsSkillsPartition {
+interface StrengthsSkillsPartition {
   skills: string[];
   strengths: string[];
 }

@@ -43,7 +43,7 @@ const Id = NonEmptyStringSchema.max(200);
  * The long editing rules from the old Profile chat, returned with the first
  * profile read in a conversation instead of sitting in every system prompt.
  */
-export const PROFILE_EDITING_RULES = [
+const PROFILE_EDITING_RULES = [
   "Profile edits are typed operations sent with edit_profile. Each operation names its kind: replace_identity_fields, replace_professional_summary_fields, replace_work_eligibility_fields, replace_profile_list_fields, remove_profile_list_entries, replace_search_preferences_fields, replace_compensation_preferences_fields, set_resume_approach, upsert_/remove_ experience, education, certification, project, link, language records, upsert_/remove_ proof_point, reorder_education_records, resolve_review_items.",
   "An update to an existing card (experience, education, certification, link, project, language) carries that card's id from read_profile; an upsert without an id creates a new card. Include only the fields that change.",
   "Use the exact fields in edit_profile's operation schema. Experience uses companyName, summary and achievements (not company, description or bullets); education uses schoolName; projects use summary and projectUrl. workModes and seniorityLevels belong in replace_search_preferences_fields, not replace_profile_list_fields. Unknown fields reject the whole request without saving anything; correct the named fields and retry.",
@@ -652,7 +652,7 @@ function paginateProfileReview(
   update();
 }
 
-export const readProfileTool = defineTool({
+const readProfileTool = defineTool({
   name: "read_profile",
   group: "profile",
   description:
@@ -837,7 +837,7 @@ export const readProfileTool = defineTool({
   },
 });
 
-export const finishProfileSetupTool = defineTool({
+const finishProfileSetupTool = defineTool({
   name: "finish_profile_setup",
   group: "profile",
   description:
@@ -908,7 +908,7 @@ export const finishProfileSetupTool = defineTool({
 });
 
 /** Top-level profile fields an operation writes, in the editor's field names. */
-export function fieldsTouchedByOperation(
+function fieldsTouchedByOperation(
   operation: ProfileCopilotPatchOperation,
 ): string[] {
   switch (operation.operation) {
@@ -1086,7 +1086,7 @@ async function recordEditChanges(
   return { parts, receiptIds, fields };
 }
 
-export const editProfileTool = defineTool({
+const editProfileTool = defineTool({
   name: "edit_profile",
   group: "profile",
   description:
@@ -1197,7 +1197,7 @@ export const editProfileTool = defineTool({
   },
 });
 
-export const undoChangeTool = defineTool({
+const undoChangeTool = defineTool({
   name: "undo_change",
   group: "profile",
   description:
@@ -1397,7 +1397,7 @@ export async function undoReceipt(
   return { receipt: next, message };
 }
 
-export const reviewImportSuggestionsTool = defineTool({
+const reviewImportSuggestionsTool = defineTool({
   name: "resolve_import_suggestion",
   group: "profile",
   description:
@@ -1428,7 +1428,7 @@ export const reviewImportSuggestionsTool = defineTool({
   },
 });
 
-export const listDocumentsTool = defineTool({
+const listDocumentsTool = defineTool({
   name: "list_documents",
   group: "files",
   description:
@@ -1474,7 +1474,7 @@ export const listDocumentsTool = defineTool({
   },
 });
 
-export const readDocumentTool = defineTool({
+const readDocumentTool = defineTool({
   name: "read_document",
   group: "files",
   description:
@@ -1525,7 +1525,7 @@ export const readDocumentTool = defineTool({
   },
 });
 
-export const importResumeTool = defineTool({
+const importResumeTool = defineTool({
   name: "import_resume",
   group: "files",
   description:

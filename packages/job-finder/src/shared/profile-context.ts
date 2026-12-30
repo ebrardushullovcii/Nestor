@@ -17,7 +17,7 @@ import type {
 import type { JobFinderRepository } from "@nestor/db";
 import type { JobFinderDocumentManager } from "./workspace-service-contracts";
 
-export interface MutableRef<T> {
+interface MutableRef<T> {
   current: T;
 }
 

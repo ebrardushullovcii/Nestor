@@ -35,7 +35,6 @@ import {
   writesResumesOnShortlist,
   type CandidateProfile,
   type ReadDiscoveryPostingPage,
-  type ResumeCommandOutputs,
   type ResumeDraft,
   type ResumeFailureAccessReason,
   type ResumeLevel,
@@ -188,8 +187,6 @@ export interface ResumeServiceDeps extends ResumeWriterDeps {
     targetPath: string,
   ) => Promise<string>;
 }
-
-export type ResumeView = ResumeCommandOutputs["get_resume"];
 
 export type ResumeService = ReturnType<typeof createResumeService>;
 

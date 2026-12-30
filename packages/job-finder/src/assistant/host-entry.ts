@@ -2,7 +2,6 @@ export {
   AssistantSessionHost,
   type AssistantModelHandle,
   type AssistantModelResolution,
-  type AssistantSessionHostOptions,
 } from "./session-host";
 export type {
   AssistantBrowserLease,

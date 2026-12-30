@@ -45,7 +45,7 @@ export const assistantToolGroupValues = [
 ] as const;
 export type AssistantToolGroup = (typeof assistantToolGroupValues)[number];
 
-export type AssistantToolErrorKind =
+type AssistantToolErrorKind =
   | "stale_revision"
   | "invalid_input"
   | "missing_information"

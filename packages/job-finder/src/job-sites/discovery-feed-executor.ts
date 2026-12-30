@@ -5,7 +5,7 @@ import {
   type JobPosting,
 } from "@nestor/contracts";
 
-export type DiscoveryFeedExecutor = (
+type DiscoveryFeedExecutor = (
   task: DiscoveryFeedTask,
   signal?: AbortSignal,
 ) => Promise<DiscoveryFeedResult>;

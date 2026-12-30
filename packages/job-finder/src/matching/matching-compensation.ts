@@ -563,16 +563,11 @@ function salaryDigitGroups(value: string): string[] {
 }
 
 /** Whether this job's own body contains every number in its salary band. */
-export function isSalaryTextStatedInBody(
+function isSalaryTextStatedInBody(
   description: string,
   salaryText: string | null | undefined,
 ): boolean {
   const body = description.replace(/[,.]/gu, "");
   const groups = salaryDigitGroups(salaryText ?? "");
   return groups.length > 0 && groups.every((digits) => body.includes(digits));
-}
-
-export interface SalaryFurnitureCandidate {
-  description: string;
-  salaryText: string | null;
 }

@@ -81,7 +81,7 @@ const SOURCE_INSTRUCTION_REVIEW_RESPONSE_SHAPE = {
   } satisfies SourceIntelligenceArtifact,
 } satisfies SourceInstructionReviewOverride;
 
-export function buildSourceInstructionFinalReviewPrompt(input: {
+function buildSourceInstructionFinalReviewPrompt(input: {
   target: JobDiscoveryTarget;
   run: SourceDebugRunRecord;
   adapterKind: JobSource;

@@ -24,15 +24,15 @@ import { toApplyLlmClient } from "../applying/agent-application-preparation";
 import { REPLY_CHECK_INTERVAL_MS } from "./reply-check-scheduler";
 import type { ReplyCheckServiceDeps } from "./reply-check-service";
 
-export const BOARD_CHECK_INTERVAL_MS = REPLY_CHECK_INTERVAL_MS;
+const BOARD_CHECK_INTERVAL_MS = REPLY_CHECK_INTERVAL_MS;
 /** Confirmed signed-out boards recheck daily unless fresh sign-in or on-board apply evidence appears. */
-export const BOARD_SIGNED_OUT_RECHECK_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+const BOARD_SIGNED_OUT_RECHECK_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 
-export interface BoardCheckServiceDeps extends ReplyCheckServiceDeps {
+interface BoardCheckServiceDeps extends ReplyCheckServiceDeps {
   isBrowserClosedByPerson?: () => boolean | Promise<boolean>;
 }
 
-export interface CheckApplicationBoardsOptions {
+interface CheckApplicationBoardsOptions {
   /** "scheduled" respects durable per-board next_check_at; "manual" checks every target board. */
   trigger?: "manual" | "scheduled";
 }

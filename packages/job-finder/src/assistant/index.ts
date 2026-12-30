@@ -2,7 +2,6 @@ export {
   AssistantSessionHost,
   type AssistantModelHandle,
   type AssistantModelResolution,
-  type AssistantSessionHostOptions,
 } from "./session-host";
 export type {
   AssistantBrowserLease,
@@ -69,5 +68,4 @@ export {
   type JobSourceProbeResult,
   type ProbeEvidence,
   type ProbeJobSourcesInput,
-  type ProbeJobSourcesUrlHandler,
 } from "./tools/job-source-probe";

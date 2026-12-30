@@ -8,14 +8,14 @@ import {
 
 import { normalizeText } from "../shared/shared";
 
-export interface ResumeIdentityValues {
+interface ResumeIdentityValues {
   fullName: string | null;
   email: string | null;
   phone: string | null;
   location: string | null;
 }
 
-export interface ResumeIdentityResolution {
+interface ResumeIdentityResolution {
   /** The one identity snapshot used by resume generation and rendering. */
   identity: ResumeIdentityValues;
   /** Profile/source contradictions that require review before rendering. */
@@ -139,7 +139,7 @@ export function isLikelyPersonName(value: string): boolean {
  * ("Owen Mercer Tampa, FL") still yields the leading name rather than being
  * rejected for the trailing location.
  */
-export function extractIdentityNameFromLine(line: string): string | null {
+function extractIdentityNameFromLine(line: string): string | null {
   const value = line.trim().replace(/\s+/g, " ");
   if (!value || value.length > 100 || /[@]|https?:\/\//i.test(value)) {
     return null;

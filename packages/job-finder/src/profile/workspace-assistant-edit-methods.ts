@@ -31,13 +31,13 @@ import {
  * inverse only where the value is still what the change produced.
  */
 
-export interface AssistantEditChange {
+interface AssistantEditChange {
   target: AssistantChangeTarget;
   targetId: string | null;
   entries: AssistantChangeEntry[];
 }
 
-export interface AssistantEditResult {
+interface AssistantEditResult {
   changes: AssistantEditChange[];
 }
 
@@ -291,7 +291,3 @@ export function createWorkspaceAssistantEditMethods(input: {
     undoAssistantSettingsChange,
   };
 }
-
-export type WorkspaceAssistantEditMethods = ReturnType<
-  typeof createWorkspaceAssistantEditMethods
->;

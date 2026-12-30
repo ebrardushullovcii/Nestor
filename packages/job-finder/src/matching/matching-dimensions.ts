@@ -6,7 +6,7 @@ import {
   type MatchDimensionsAssessment,
 } from "@nestor/contracts";
 
-import type { MatchAssessmentPostingInput } from "./match-assessment-posting-input";
+import type { MatchAssessmentPostingInput } from "@nestor/contracts";
 import type {
   LocationCompatibilityState,
   WorkModeCompatibilityState,

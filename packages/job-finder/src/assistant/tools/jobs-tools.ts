@@ -42,7 +42,7 @@ const LocationsInput = z
   })
   .strict();
 
-export const readJobLocationsTool = defineTool({
+const readJobLocationsTool = defineTool({
   name: "read_job_locations",
   group: "jobs",
   description:
@@ -151,7 +151,7 @@ async function readAllExistingSites(
   return sites;
 }
 
-export const checkSourceTool = defineTool({
+const checkSourceTool = defineTool({
   name: "check_source",
   group: "jobs",
   description:
@@ -180,7 +180,7 @@ const FRESH_WINDOW_DAYS = 30;
 const DAY_MS = 86_400_000;
 
 /** Parses an ISO date/timestamp or relative posting age ("3 days ago", "2mo") into epoch ms. */
-export function parseObservedPostedAtMs(
+function parseObservedPostedAtMs(
   raw: string | null | undefined,
   nowMs: number,
 ): number | null {
@@ -206,7 +206,7 @@ export function parseObservedPostedAtMs(
   return null;
 }
 
-export interface SourceFreshnessSummary {
+interface SourceFreshnessSummary {
   windowDays: number;
   recent7d: number;
   recent30d: number;
@@ -319,7 +319,9 @@ function sourcePreview(
             location: listing.location,
             postedAt: listing.postedAt,
             url: listing.url,
-            ...(listing.readPosting ? { readPosting: listing.readPosting } : {}),
+            ...(listing.readPosting
+              ? { readPosting: listing.readPosting }
+              : {}),
           },
         });
       }
@@ -406,7 +408,7 @@ const ProbeJobSourcesInputSchema = z
   })
   .strict();
 
-export const probeJobSourcesTool = defineTool({
+const probeJobSourcesTool = defineTool({
   name: "probe_job_sources",
   group: "jobs",
   description:
@@ -559,8 +561,14 @@ export const probeJobSourcesTool = defineTool({
             },
             i,
           ) => {
-            const { jobs, links, controls, coverage, freshness, readFreshUnsaved } =
-              views[i]!;
+            const {
+              jobs,
+              links,
+              controls,
+              coverage,
+              freshness,
+              readFreshUnsaved,
+            } = views[i]!;
             return {
               ...result,
               coverage,
@@ -623,7 +631,7 @@ const BatchManageJobSourcesToolInputSchema =
       }
     });
 
-export const batchManageJobSourcesTool = defineTool({
+const batchManageJobSourcesTool = defineTool({
   name: "batch_manage_job_sources",
   group: "jobs",
   description:

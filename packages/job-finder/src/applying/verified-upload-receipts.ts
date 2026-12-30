@@ -60,7 +60,7 @@ export function resolveSendResume(
   return { version: selected, file: selected };
 }
 
-export interface AttachmentArtifactSummary {
+interface AttachmentArtifactSummary {
   assetId: string;
   fileName: string;
   sha256: string;
@@ -81,9 +81,7 @@ export function originOfUrl(
   }
 }
 
-export function sanitizePageUrl(
-  url: string | null | undefined,
-): string | undefined {
+function sanitizePageUrl(url: string | null | undefined): string | undefined {
   if (!url) return undefined;
   try {
     const parsed = new URL(url);

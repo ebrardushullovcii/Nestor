@@ -22,7 +22,7 @@ import type { SavedJob, SavedJobDiscoveryProvenance } from "@nestor/contracts";
  * hand-off, and so is an in-board quick apply.
  */
 
-export type SightingRoute = "employer_form" | "handoff" | "unknown";
+type SightingRoute = "employer_form" | "handoff" | "unknown";
 
 type SightingInput = Pick<
   SavedJobDiscoveryProvenance,
@@ -178,7 +178,7 @@ function compareDiscovery(left: SightingInput, right: SightingInput): number {
 }
 
 /** Sightings that carry their own listing link, oldest first. */
-export function listJobSightings<T extends SightingInput>(
+function listJobSightings<T extends SightingInput>(
   provenance: readonly T[],
 ): T[] {
   return provenance

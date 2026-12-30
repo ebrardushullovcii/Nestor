@@ -13,7 +13,7 @@ const BACKGROUND_FIT_MAX_BACKOFF_MS = 60_000;
 const APPLY_DEFER_RECHECK_MS = 2_000;
 const DEFAULT_RESUME_DELAY_MS = 300;
 
-export interface AiProviderRateLimit {
+interface AiProviderRateLimit {
   retryAfterMs: number | null;
   message: string;
 }
@@ -55,7 +55,7 @@ export function getAiProviderRateLimit(
   return null;
 }
 
-export function computeBackgroundFitBackoffMs(
+function computeBackgroundFitBackoffMs(
   hit: AiProviderRateLimit,
   attempt: number,
 ): number {
@@ -96,7 +96,7 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export interface FitApplyCoordinatorDeps {
+interface FitApplyCoordinatorDeps {
   store: JobStore;
   lifetimeSignal: AbortSignal;
   isApplyActive?: () => boolean;

@@ -125,7 +125,7 @@ function reportFitLimit(
  * instead of asking about it a second time, and counts the person's request
  * limit over all of their requests.
  */
-export interface FitRequests {
+interface FitRequests {
   signal: AbortSignal;
   /** Profile edits hold dispatch across both search and background queues. */
   paused: Promise<void> | null;

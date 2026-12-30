@@ -26,36 +26,6 @@ export function createBullet(
   };
 }
 
-export function toSectionKind(label: string): ResumeDraftSection["kind"] {
-  const normalized = normalizeText(label);
-
-  if (/\bskill(s)?\b/.test(normalized)) {
-    return "skills";
-  }
-
-  if (/\bproject(s)?\b/.test(normalized)) {
-    return "projects";
-  }
-
-  if (normalized.includes("keyword")) {
-    return "keywords";
-  }
-
-  if (normalized.includes("certification")) {
-    return "certifications";
-  }
-
-  if (normalized.includes("education")) {
-    return "education";
-  }
-
-  if (normalized.includes("summary")) {
-    return "summary";
-  }
-
-  return "experience";
-}
-
 export function createSection(input: {
   id: string;
   kind: ResumeDraftSection["kind"];

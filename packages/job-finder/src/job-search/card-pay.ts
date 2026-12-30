@@ -5,14 +5,14 @@
  * advertises the same figures, so a changed salary gets a fresh detail read.
  */
 
-export interface PayCurrency {
+interface PayCurrency {
   /** Symbol family (`$` covers USD, CAD, AUD, ...). */
   family: string;
   /** ISO code when the text names one. */
   code: string | null;
 }
 
-export interface PayAmount {
+interface PayAmount {
   value: number;
   currency: PayCurrency | null;
   period: string | null;

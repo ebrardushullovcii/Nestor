@@ -92,9 +92,7 @@ function scrubBrokenInstructionRouteExamples(value: string): string {
  * Deduplicates near-duplicate instruction lines (differing only in casing,
  * whitespace, or punctuation) while keeping the model's original wording.
  */
-export function deduplicateInstructionLines(
-  values: readonly string[],
-): string[] {
+function deduplicateInstructionLines(values: readonly string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
 

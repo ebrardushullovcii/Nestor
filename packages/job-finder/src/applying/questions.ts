@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import {
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
-  questionPrompt,
-  type ApplyFormControl,
 } from "@nestor/browser-agent";
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
 import { explicitApplicationCountry } from "@nestor/browser-agent";
@@ -11,7 +9,6 @@ import {
   inferAdministrativeAreaCountry,
   resolveStatedLocationPlace,
 } from "../shared/location-normalization";
-import type { ApplicationStore } from "@nestor/db/applications";
 import type {
   ApplicationAttemptQuestion,
   RequestNeedsYouInput,
@@ -60,47 +57,8 @@ const geographic = new Set([
   "relocation",
 ]);
 
-/** A page value is only a draft for the person to confirm, never evidence. */
-export function pageAnswerSuggestion(
-  prompt: string,
-  controls: readonly ApplyFormControl[],
-): { answer: string; control: ApplyFormControl } | null {
-  const matching = controls.filter(
-    (control) => control.visible && questionPrompt(control) === prompt,
-  );
-  const selected = matching.every((control) => control.kind === "radio")
-    ? matching.filter((control) => control.checked)
-    : matching;
-  const control = selected.length === 1 ? selected[0] : undefined;
-  if (
-    !control ||
-    !control.answered ||
-    // No sign-in or code field becomes a stored draft.
-    (control.credentialRole ?? null) !== null ||
-    /password|passcode|one[- ]time|verification code|\botp\b|\bpin\b/iu.test(
-      questionPrompt(control),
-    ) ||
-    control.invalid ||
-    control.kind === "file" ||
-    control.kind === "other" ||
-    (control.kind === "checkbox" && control.answerControlType !== "boolean")
-  )
-    return null;
-  const answer =
-    control.kind === "radio"
-      ? control.label || control.value
-      : control.kind === "checkbox"
-        ? control.checked
-          ? "Yes"
-          : "No"
-        : control.selectedItems
-          ? control.selectedItems.join(", ")
-          : control.selectedOptionLabel || control.value;
-  return answer.trim() && answer.length <= 20000 ? { answer, control } : null;
-}
-
 /** A semantic question and its answer format, scoped to the actual role's place. */
-export function describeLegacyFormQuestion(
+function describeLegacyFormQuestion(
   question: FormQuestion,
   job: { id: number; location: string },
 ): {
@@ -232,65 +190,6 @@ export function describeFormQuestion(
     key: `question:${digest(`${normalize(question.prompt)}|${legacy.input}|${legacy.options.map(normalize).sort().join("|")}|${context}`)}`,
     reusePrompt: false,
   };
-}
-
-/** Old rows suggest a confirmation only when their original country is provable. */
-export function legacyEligibilityDraft(
-  memory: Pick<
-    ApplicationStore["needsYou"],
-    "listAnswers" | "savedAnswer" | "answerApplications"
-  >,
-  question: FormQuestion,
-  job: { id: number; location: string },
-  profile: Pick<CandidateProfile, "workEligibility">,
-  origin: string,
-): { answer: string; legacyAnswerId: number } | null {
-  const context = eligibilityQuestionContext(question, job, profile);
-  if (!context?.country || context.jobId !== null) return null;
-  const known = describeFormQuestion(question, job, profile);
-  const candidates: Array<{ answer: string; legacyAnswerId: number }> = [];
-  let after = 0;
-  do {
-    const page = memory.listAnswers({ after, limit: 200 });
-    for (const row of page.rows) {
-      if (
-        row.needsConfirmation ||
-        row.key === known.key ||
-        (row.scope.siteOrigin && row.scope.siteOrigin !== origin) ||
-        normalize(row.prompt) !== normalize(question.prompt) ||
-        row.input !== known.input
-      )
-        continue;
-      const countries = new Set<string>();
-      if (row.scope.country) countries.add(row.scope.country);
-      const named = explicitApplicationCountry(row.prompt);
-      if (named) countries.add(named);
-      const originalJobs = [...memory.answerApplications(row.id), job];
-      for (const original of originalJobs) {
-        const originalJob = {
-          id: "jobId" in original ? original.jobId : original.id,
-          location: original.location,
-        };
-        if (describeLegacyFormQuestion(question, originalJob).key !== row.key)
-          continue;
-        const country = resolveListingCountry(original.location);
-        if (country) countries.add(country);
-      }
-      if (countries.size !== 1 || !countries.has(context.country)) continue;
-      const saved = memory.savedAnswer(row.id);
-      if (!saved) continue;
-      const answer = known.options.length
-        ? known.options.find(
-            (option) => normalize(option) === normalize(saved.answer),
-          )
-        : saved.answer;
-      if (answer) candidates.push({ answer, legacyAnswerId: row.id });
-    }
-    after = page.nextCursor ?? 0;
-  } while (after);
-  return new Set(candidates.map((candidate) => candidate.answer)).size === 1
-    ? (candidates[0] ?? null)
-    : null;
 }
 
 export { describeSavedFormAnswer } from "./saved-form-answer";

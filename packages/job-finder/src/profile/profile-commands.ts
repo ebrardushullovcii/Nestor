@@ -19,7 +19,7 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import type { z } from "zod";
-export type ProfileCommandHandlers = {
+type ProfileCommandHandlers = {
   [K in ProfileCommandName]: (
     input: z.output<(typeof PROFILE_COMMANDS)[K]["input"]>,
   ) => ProfileCommandOutputs[K];

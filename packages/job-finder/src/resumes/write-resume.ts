@@ -58,7 +58,7 @@ export interface ResumeWriterDeps {
   >;
 }
 
-export const TAILORING_MODE_BY_LEVEL: Record<
+const TAILORING_MODE_BY_LEVEL: Record<
   Exclude<ResumeLevel, "original">,
   TailoringMode
 > = { light: "conservative", tailored: "balanced", aggressive: "aggressive" };

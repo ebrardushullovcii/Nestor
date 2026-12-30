@@ -299,42 +299,6 @@ export function isTruncatedLocationFragment(
 }
 
 /**
- * How many distinct places one stored location value names.
- *
- * "Chicago, IL" is one place written the way people write places; splitting it
- * on the comma produced "2 locations" beside a panel reading "Chicago · IL".
- * A comma between a settlement and its region is part of one name; only an
- * explicit list separator — a slash, a pipe, a semicolon, or the word "or" —
- * starts a second place.
- */
-export function splitListingLocations(
-  value: string | null | undefined,
-): string[] {
-  const trimmed = (value ?? "").trim();
-  if (!trimmed) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const places: string[] = [];
-  for (const part of trimmed.split(/\s*(?:[;/|]|\bor\b)\s*/iu)) {
-    const place = part
-      .replace(/\s+/gu, " ")
-      .trim()
-      .replace(/[,;·]+$/u, "");
-    if (!place) {
-      continue;
-    }
-    const key = comparable(place);
-    if (!key || seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    places.push(place);
-  }
-  return places;
-}
-
-/**
  * Collapses a location value that repeats the same token.
  *
  * "Anywhere, Anywhere, Anywhere" is one place stated three times, and a

@@ -68,7 +68,7 @@ function formatRetryWait(ms: number): string {
  * any query parameter added or modified by the redirect is excluded from the
  * key while parameters preserved from `requestedUrl` remain distinct.
  */
-export function indexUrlKey(url: string, requestedUrl?: string): string {
+function indexUrlKey(url: string, requestedUrl?: string): string {
   const parsed = URL.parse(url);
   if (!parsed) return url;
   parsed.hash = "";
@@ -698,7 +698,11 @@ export function createSearchPipeline(input: {
   const acquireSourceReadSlot = () =>
     new Promise<void>((resolve, reject) => {
       if (signal.aborted) {
-        reject(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new DOMException("Aborted", "AbortError"),
+        );
         return;
       }
       if (activeSourceReads < maxConcurrentSourceReads) {
@@ -709,7 +713,11 @@ export function createSearchPipeline(input: {
       const onAbort = () => {
         const index = waitingSourceReads.indexOf(grant);
         if (index >= 0) waitingSourceReads.splice(index, 1);
-        reject(signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError"));
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new DOMException("Aborted", "AbortError"),
+        );
       };
       const grant = () => {
         signal.removeEventListener("abort", onAbort);
@@ -1818,8 +1826,8 @@ export function createSearchPipeline(input: {
             const job = deps.store.getJobForFit(jobId);
             return Boolean(
               job &&
-                job.stage === "found" &&
-                !job.stageNote?.startsWith("Closed:"),
+              job.stage === "found" &&
+              !job.stageNote?.startsWith("Closed:"),
             );
           });
           if (toFit.length) input.fits.enqueue(toFit);

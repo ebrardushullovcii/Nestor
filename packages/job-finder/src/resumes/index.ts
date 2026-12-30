@@ -1,9 +1,7 @@
 export {
   ASSISTANT_JOB_COMMANDS,
   ASSISTANT_RESUME_COMMANDS,
-  assistantJobListPage,
   assistantJobCounts,
-  readAssistantJobs,
   assistantJobListResult,
   countAssistantJobs,
   createResumeCommandRunner,
@@ -31,8 +29,6 @@ export {
   buildResumeDocxParts,
   escapeXml,
   stripInvalidXmlChars,
-  type ResumeDocxPartPath,
-  type ResumeDocxParts,
 } from "./resume-docx";
 export { createResumeCommandReads } from "./resume-commands";
 // The key a written line's claim check is stored under, for evals that read

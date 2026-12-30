@@ -154,7 +154,7 @@ export type RunJobCommand = <K extends JobCommandName>(
   input: unknown,
 ) => Promise<JobCommandOutputs[K]>;
 
-export class UnknownJobCommandError extends Error {
+class UnknownJobCommandError extends Error {
   constructor(name: string) {
     super(`There is no job command named ${name}.`);
   }

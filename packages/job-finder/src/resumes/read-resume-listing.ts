@@ -90,7 +90,7 @@ export class PostingUnreadableError extends Error {
 }
 
 /** Live posting verification failed transiently (network/browser error, not a model verdict). */
-export class PostingVerificationTransientError extends Error {
+class PostingVerificationTransientError extends Error {
   override name = "PostingVerificationTransientError";
 
   constructor(message: string, options?: { cause?: unknown }) {

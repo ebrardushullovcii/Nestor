@@ -2,14 +2,10 @@ import {
   followPrimaryContacts,
   normalizePublicLinkUrl,
 } from "@nestor/contracts";
-import type {
-  ResumeProfileExtraction,
-  TailoredResumeDraft,
-} from "@nestor/ai-providers";
+import type { ResumeProfileExtraction } from "@nestor/ai-providers";
 import {
   CandidateProfileSchema,
   type CandidateProfile,
-  type SavedJob,
 } from "@nestor/contracts";
 import {
   areEquivalentEducationRecords,
@@ -47,42 +43,6 @@ const KNOWN_COUNTRY_LIKE_LOCATION_PARTS = new Set([
   "india",
   "singapore",
 ]);
-
-export function buildTailoredResumeText(
-  profile: CandidateProfile,
-  job: SavedJob,
-  previewSections: Array<{ heading: string; lines: string[] }>,
-): string {
-  const sections = previewSections
-    .map(
-      (section) => `${section.heading}
-${section.lines.join("\n")}`,
-    )
-    .join("\n\n");
-
-  return `${profile.fullName ?? ""}\n${profile.headline ?? ""}\n${profile.currentLocation ?? ""}\n\nTarget Role: ${job.title} at ${job.company}\n\n${sections}\n`;
-}
-
-export function buildPreviewSectionsFromDraft(draft: TailoredResumeDraft) {
-  return [
-    {
-      heading: "Summary",
-      lines: [draft.summary],
-    },
-    {
-      heading: "Experience Highlights",
-      lines: [...draft.experienceHighlights],
-    },
-    {
-      heading: "Core Skills",
-      lines: [...draft.coreSkills],
-    },
-    {
-      heading: "Targeted Keywords",
-      lines: [...draft.targetedKeywords],
-    },
-  ].filter((section) => section.lines.length > 0);
-}
 
 export function normalizeProfileBeforeSave(
   currentProfile: CandidateProfile,
@@ -134,7 +94,7 @@ export function buildExtractionId(
  * old id) and the resume's original reading of it used to get the same id,
  * and the Profile editor could no longer tell the two cards apart.
  */
-export function uniqueRecordId(
+function uniqueRecordId(
   records: ReadonlyArray<{ id: string }>,
   id: string,
 ): string {
@@ -174,7 +134,7 @@ function keepMostCompleteInPlace<TRecord>(
   return kept;
 }
 
-export function normalizeRecordKey(
+function normalizeRecordKey(
   parts: ReadonlyArray<string | null | undefined>,
 ): string {
   return parts
@@ -218,9 +178,7 @@ function mergeWorkModes(
   return [...new Set([...(existing ?? []), ...(incoming ?? [])])];
 }
 
-export function toValidUrlOrNull(
-  value: string | null | undefined,
-): string | null {
+function toValidUrlOrNull(value: string | null | undefined): string | null {
   if (!value) {
     return null;
   }

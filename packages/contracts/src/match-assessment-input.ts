@@ -33,7 +33,7 @@ export type MatchAssessmentPostingInput = Pick<
   (typeof MATCH_ASSESSMENT_POSTING_INPUT_FIELDS)[number]
 >;
 
-export function createMatchAssessmentPostingInput(
+function createMatchAssessmentPostingInput(
   posting: MatchAssessmentPostingInput,
 ): MatchAssessmentPostingInput {
   return {
@@ -76,7 +76,7 @@ function stableSerialize(value: unknown): string {
     .join(",")}}`;
 }
 
-export function createMatchAssessmentInputFingerprint(
+function createMatchAssessmentInputFingerprint(
   prefix: string,
   value: unknown,
 ): string {

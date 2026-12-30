@@ -27,7 +27,7 @@ export interface CurrentApplicationSubmissionPolicyFacts {
 }
 
 /** Exact immutable execution binding handed to the submission executor. */
-export interface AuthorizedApplicationSubmission {
+interface AuthorizedApplicationSubmission {
   status: "authorized";
   mode: ApplicationAutomationMode;
   preflightId: string;
@@ -61,7 +61,7 @@ export type SyntheticSubmissionAuthorityRepository = Pick<
   | "recoverArmedSubmissionAttempts"
 >;
 
-export interface SyntheticSubmissionObservation {
+interface SyntheticSubmissionObservation {
   origin: string;
   formObservation: SubmissionObservationIdentity;
   resumeSha256: Sha256Hex;
@@ -77,7 +77,7 @@ export interface SyntheticSubmissionObservation {
  * hands implementation will consume. Its result is deliberately small so
  * malformed or unverifiable reports fail closed in the orchestrator.
  */
-export interface SyntheticSubmissionExecutorInput {
+interface SyntheticSubmissionExecutorInput {
   authorization: AuthorizedApplicationSubmission;
   preflight: SubmissionPreflightRecord;
   now: string;
@@ -126,24 +126,21 @@ export interface RunSyntheticApplicationSubmissionInput {
   executor: SyntheticSubmissionExecutor;
 }
 
-export const syntheticSubmissionOrchestratorBlockReasons = [
-  "preflight_conflict",
-  "authority_missing",
-  "preflight_missing",
-  "preflight_changed",
-  "origin_not_allowed",
-  "idempotency_missing",
-  "idempotency_lineage_mismatch",
-  "execution_grant_missing",
-  "execution_grant_stale",
-  "immediate_recheck_failed",
-  "arm_rejected",
-  "outcome_commit_failed",
-] as const;
-export type SyntheticSubmissionOrchestratorBlockReason =
-  (typeof syntheticSubmissionOrchestratorBlockReasons)[number];
+type SyntheticSubmissionOrchestratorBlockReason =
+  | "preflight_conflict"
+  | "authority_missing"
+  | "preflight_missing"
+  | "preflight_changed"
+  | "origin_not_allowed"
+  | "idempotency_missing"
+  | "idempotency_lineage_mismatch"
+  | "execution_grant_missing"
+  | "execution_grant_stale"
+  | "immediate_recheck_failed"
+  | "arm_rejected"
+  | "outcome_commit_failed";
 
-export type SyntheticSubmissionBlockedResult = {
+type SyntheticSubmissionBlockedResult = {
   status: "blocked";
   reason: SyntheticSubmissionOrchestratorBlockReason;
   detail: string;
@@ -153,21 +150,21 @@ export type SyntheticSubmissionBlockedResult = {
   executionGrant: SubmissionExecutionGrant | null;
 };
 
-export type SyntheticSubmissionRecordedNotSubmittedResult = {
+type SyntheticSubmissionRecordedNotSubmittedResult = {
   status: "recorded_not_submitted";
   authorization: AuthorizedApplicationSubmission;
   outcome: SubmissionOutcomeRecord;
   executionGrant: SubmissionExecutionGrant | null;
 };
 
-export type SyntheticSubmissionSubmittedResult = {
+type SyntheticSubmissionSubmittedResult = {
   status: "submitted";
   authorization: AuthorizedApplicationSubmission;
   outcome: SubmissionOutcomeRecord;
   executionGrant: SubmissionExecutionGrant | null;
 };
 
-export type SyntheticSubmissionUncertainResult = {
+type SyntheticSubmissionUncertainResult = {
   status: "outcome_uncertain";
   authorization: AuthorizedApplicationSubmission;
   outcome: SubmissionOutcomeRecord;
@@ -180,7 +177,7 @@ export type SyntheticSubmissionUncertainResult = {
     | "outcome_commit_failed";
 };
 
-export type SyntheticSubmissionRecoveryNeededResult = {
+type SyntheticSubmissionRecoveryNeededResult = {
   status: "recovery_needed";
   authorization: AuthorizedApplicationSubmission | null;
   outcome: SubmissionOutcomeRecord | null;
@@ -620,21 +617,4 @@ export async function runSyntheticApplicationSubmission(
       });
     },
   );
-}
-export function recoverSyntheticApplicationSubmissions(
-  repository: SyntheticSubmissionAuthorityRepository,
-  now: string,
-): Promise<
-  | { status: "recovered"; outcomes: readonly SubmissionOutcomeRecord[] }
-  | { status: "recovery_needed"; outcomes: readonly []; detail: string }
-> {
-  return repository
-    .recoverArmedSubmissionAttempts({ now })
-    .then((outcomes) => ({ status: "recovered" as const, outcomes }))
-    .catch(() => ({
-      status: "recovery_needed" as const,
-      outcomes: [] as const,
-      detail:
-        "Durable recovery was rejected or unavailable; armed attempts remain recovery-needed and must not be retried.",
-    }));
 }

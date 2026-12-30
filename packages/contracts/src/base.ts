@@ -471,9 +471,6 @@ export const discoveryTitleTriageOutcomeValues = [
 export const DiscoveryTitleTriageOutcomeSchema = z.enum(
   discoveryTitleTriageOutcomeValues,
 );
-export type DiscoveryTitleTriageOutcome = z.infer<
-  typeof DiscoveryTitleTriageOutcomeSchema
->;
 
 export const sourceIntelligenceProviderKeyValues = [
   "linkedin",

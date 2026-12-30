@@ -1,9 +1,5 @@
 import type { AssistantPersonalState } from "./store-reads";
-import type {
-  ProfileCopilotPatchOperation,
-  ResumeDraft,
-  ResumeDraftPatch,
-} from "@nestor/contracts";
+import type { ProfileCopilotPatchOperation } from "@nestor/contracts";
 import { plainFieldName } from "./prompt";
 
 const hiddenFields = new Set([
@@ -169,51 +165,5 @@ export function profileProposalPreview(
       .map((key) => plainFieldName(key).toLowerCase())
       .join(", ")}`.slice(0, 400),
     detail: fieldsPreview(targets[operation.operation], value),
-  };
-}
-
-export function resumeProposalPreview(
-  patch: Pick<ResumeDraftPatch, "operation" | "targetSectionId"> &
-    Partial<ResumeDraftPatch>,
-  draft: ResumeDraft,
-) {
-  const section = draft.sections.find(
-    (row) => row.id === patch.targetSectionId,
-  );
-  const entry = section?.entries.find((row) => row.id === patch.targetEntryId);
-  const bullet = (entry?.bullets ?? section?.bullets)?.find(
-    (row) => row.id === patch.targetBulletId,
-  );
-  const place = entry?.title ?? section?.label ?? "resume";
-  const labels: Record<ResumeDraftPatch["operation"], string> = {
-    replace_section_text: "Rewrite",
-    replace_section_bullets: "Replace achievements under",
-    replace_entry_summary: "Rewrite the summary under",
-    replace_entry_date_range: "Restore the date wording under",
-    insert_bullet: "Add an achievement under",
-    update_bullet: "Rewrite an achievement under",
-    remove_bullet: "Remove an achievement under",
-    move_bullet: "Reorder achievements under",
-    move_entry: "Reorder",
-    toggle_include: patch.newIncluded ? "Include" : "Exclude",
-    set_lock: patch.newLocked ? "Lock" : "Unlock",
-    reset_entry_order: "Reset the order under",
-  };
-  const before =
-    patch.operation === "replace_section_text"
-      ? section?.text
-      : patch.operation === "replace_entry_summary"
-        ? entry?.summary
-        : patch.operation === "replace_entry_date_range"
-          ? entry?.dateRange
-          : bullet?.text;
-  return {
-    label: `${labels[patch.operation]} ${place}`.slice(0, 400),
-    detail:
-      patch.operation === "replace_section_bullets"
-        ? `Current: ${text(section?.bullets.map((row) => row.text))}\nProposed: ${text(patch.newBullets?.map((row) => row.text))}`
-        : patch.newText != null || patch.operation === "remove_bullet"
-          ? `Current: ${text(before)}\nProposed: ${patch.operation === "remove_bullet" ? "Remove this achievement" : text(patch.newText)}`
-          : null,
   };
 }

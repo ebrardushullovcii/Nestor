@@ -70,7 +70,7 @@ export function splitImportedRole(
   };
 }
 
-export function isImportedLocationLine(value: string): boolean {
+function isImportedLocationLine(value: string): boolean {
   return (
     !roleWordPattern.test(value) &&
     /^(?:remote|hybrid|on-?site|[\p{L}][\p{L}\s.'’-]+(?:,\s*[\p{L}][\p{L}\s.'’-]+){1,2})$/iu.test(

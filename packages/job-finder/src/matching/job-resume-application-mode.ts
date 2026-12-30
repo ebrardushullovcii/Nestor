@@ -4,7 +4,7 @@ import type {
   SavedJob,
 } from "@nestor/contracts";
 
-export const DEFAULT_RESUME_APPLICATION_MODE: ResumeApplicationMode =
+const DEFAULT_RESUME_APPLICATION_MODE: ResumeApplicationMode =
   "tailored_per_job";
 
 export function resolveJobResumeApplicationMode(

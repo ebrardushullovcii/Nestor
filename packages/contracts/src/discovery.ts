@@ -766,7 +766,7 @@ export type TitleFamilyMatch = z.infer<typeof TitleFamilyMatchSchema>;
  * The fingerprints record what the verdict was made from, so a later change
  * to the profile or the listing can be judged again.
  */
-export const FitJudgmentSchema = z.object({
+const FitJudgmentSchema = z.object({
   source: z.enum(["batch", "full"]),
   judgedAt: IsoDateTimeSchema,
   contextFingerprint: NonEmptyStringSchema.nullable().default(null),
@@ -789,7 +789,6 @@ export const FitJudgmentSchema = z.object({
   /** The listing's own words for that, as the model quoted them. */
   listingClosedEvidence: NonEmptyStringSchema.max(240).nullable().default(null),
 });
-export type FitJudgment = z.infer<typeof FitJudgmentSchema>;
 
 export const MatchAssessmentSchema = z.object({
   scorerVersion: z.number().int().positive().default(1),
@@ -1973,14 +1972,13 @@ export const ReviewQueueItemSchema = z.object({
 });
 export type ReviewQueueItem = z.infer<typeof ReviewQueueItemSchema>;
 
-export const ApplicationEventSchema = z.object({
+const ApplicationEventSchema = z.object({
   id: NonEmptyStringSchema,
   at: IsoDateTimeSchema,
   title: NonEmptyStringSchema,
   detail: NonEmptyStringSchema,
   emphasis: ApplicationEventEmphasisSchema,
 });
-export type ApplicationEvent = z.infer<typeof ApplicationEventSchema>;
 
 export const applicationQuestionKindValues = [
   "work_authorization",

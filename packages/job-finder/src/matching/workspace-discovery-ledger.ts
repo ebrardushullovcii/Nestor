@@ -4,11 +4,7 @@ import {
   readPreparedDiscoveryFingerprints,
   DISCOVERY_FINGERPRINT_FIELDS,
   type DiscoveryListingFingerprints,
-  type DiscoveryTitleTriageOutcome,
-  type JobDiscoveryCollectionMethod,
   type JobPosting,
-  type SavedJob,
-  type SavedJobDiscoveryProvenance,
 } from "@nestor/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { fnv1a64 } from "@nestor/core";
@@ -157,39 +153,4 @@ export function createDiscoveryListingFingerprints(
   };
   memoFingerprints(posting, fingerprints);
   return fingerprints;
-}
-
-export function createDiscoveryProvenance(input: {
-  targetId: string;
-  sourceLabel?: string;
-  adapterKind: SavedJob["provenance"][number]["adapterKind"];
-  resolvedAdapterKind: SavedJob["provenance"][number]["resolvedAdapterKind"];
-  startingUrl: string;
-  discoveredAt: string;
-  collectionMethod: JobDiscoveryCollectionMethod;
-  providerKey: SavedJob["providerKey"];
-  providerBoardToken: SavedJob["providerBoardToken"];
-  titleTriageOutcome: DiscoveryTitleTriageOutcome;
-  /** This source's own listing link and the application link it carried. */
-  listingUrl?: string | null;
-  applicationUrl?: string | null;
-  sourceJobId?: string | null;
-  applyPath?: SavedJobDiscoveryProvenance["applyPath"];
-}): SavedJobDiscoveryProvenance {
-  return {
-    listingUrl: input.listingUrl ?? null,
-    applicationUrl: input.applicationUrl ?? null,
-    sourceJobId: input.sourceJobId ?? null,
-    applyPath: input.applyPath ?? null,
-    targetId: input.targetId,
-    ...(input.sourceLabel ? { sourceLabel: input.sourceLabel } : {}),
-    adapterKind: input.adapterKind,
-    resolvedAdapterKind: input.resolvedAdapterKind,
-    startingUrl: input.startingUrl,
-    discoveredAt: input.discoveredAt,
-    collectionMethod: input.collectionMethod,
-    providerKey: input.providerKey,
-    providerBoardToken: input.providerBoardToken,
-    titleTriageOutcome: input.titleTriageOutcome,
-  };
 }

@@ -18,10 +18,10 @@ import type { ProfileContext } from "../shared/profile-context";
 import { hasDocumentIdentityHold } from "./resume-identity";
 import { createUniqueId } from "../shared/shared";
 
-export const RESUME_ANALYSIS_PROMPT_VERSION = "resume-analysis-prompts-v8";
-export const RESUME_ANALYSIS_SCHEMA_VERSION = "resume-analysis-schema-v1";
-export const RESUME_ANALYSIS_POLICY_VERSION = "resume-analysis-policy-v2";
-export const RESUME_VISION_RENDER_VERSION = "resume-vision-render-v1";
+const RESUME_ANALYSIS_PROMPT_VERSION = "resume-analysis-prompts-v8";
+const RESUME_ANALYSIS_SCHEMA_VERSION = "resume-analysis-schema-v1";
+const RESUME_ANALYSIS_POLICY_VERSION = "resume-analysis-policy-v2";
+const RESUME_VISION_RENDER_VERSION = "resume-vision-render-v1";
 
 function stableSerialize(value: unknown): string {
   if (Array.isArray(value)) {
@@ -129,7 +129,7 @@ export function buildResumeAnalysisCacheIdentity(input: {
   });
 }
 
-export function resumeAnalysisCacheIdentitiesMatch(
+function resumeAnalysisCacheIdentitiesMatch(
   left: ResumeAnalysisCacheIdentity | null | undefined,
   right: ResumeAnalysisCacheIdentity | null | undefined,
 ): boolean {
@@ -143,7 +143,7 @@ export function resumeAnalysisCacheIdentitiesMatch(
  * prompt/schema/policy versions) without requiring the profile/preferences
  * context to be identical to before the first import.
  */
-export function resumeAnalysisSourceIdentitiesMatch(
+function resumeAnalysisSourceIdentitiesMatch(
   left: ResumeAnalysisCacheIdentity | null | undefined,
   right: ResumeAnalysisCacheIdentity | null | undefined,
 ): boolean {
@@ -164,7 +164,7 @@ export function resumeAnalysisSourceIdentitiesMatch(
   );
 }
 
-export interface CompatibleResumeAnalysisCacheEntry {
+interface CompatibleResumeAnalysisCacheEntry {
   run: ResumeImportRun;
   bundle: ResumeDocumentBundle;
   candidates: readonly ResumeImportFieldCandidate[];

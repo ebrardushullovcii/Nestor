@@ -1,13 +1,6 @@
 import { isProvisionalMatchAssessment } from "../../matching/discovery-ordering";
 import { getFitEvidenceDepth } from "../../matching/discovery-result-bands";
-import type {
-  ApplicationRecord,
-  ApplicationCrmInterview,
-  AssistantMessagePart,
-  DiscoveryJobView,
-  ReviewQueueItem,
-  SavedJob,
-} from "@nestor/contracts";
+import type { DiscoveryJobView, SavedJob } from "@nestor/contracts";
 
 /**
  * Compact shapes for the model and the rows the person sees. Every read is
@@ -19,8 +12,6 @@ export const JOB_ROUTE = (jobId: string) =>
   `/job-finder/discovery?jobId=${encodeURIComponent(jobId)}`;
 export const SHORTLIST_ROUTE = (jobId: string) =>
   `/job-finder/review-queue?jobId=${encodeURIComponent(jobId)}`;
-export const APPLICATION_ROUTE = (recordId: string) =>
-  `/job-finder/applications?applicationRecordId=${encodeURIComponent(recordId)}`;
 
 /**
  * The fit a job may claim, worded the way the Find jobs list words it: a
@@ -45,7 +36,7 @@ export function fitLabel(job: SavedJob | DiscoveryJobView): string {
  * stores "drafting" before any resume is asked for, so the raw word made the
  * model report a resume "being drafted" when Shortlisted says "Needs a resume".
  */
-export function assistantJobStatus(status: SavedJob["status"]): string {
+function assistantJobStatus(status: SavedJob["status"]): string {
   return status === "drafting" ? "shortlisted_needs_resume" : status;
 }
 
@@ -108,111 +99,8 @@ export function jobEvidence(job: SavedJob | DiscoveryJobView) {
   };
 }
 
-export function compactShortlistItem(item: ReviewQueueItem) {
-  return {
-    jobId: item.jobId,
-    title: item.title,
-    company: item.company,
-    location: item.location,
-    score: item.matchScore,
-    resume: item.resumeReview.status,
-    resumeMode: item.resumeApplicationMode,
-    resumeLevel: item.resumeTailoringMode ?? null,
-    linesToDecide: item.resumeLinesToDecide ?? 0,
-    assetStatus: item.assetStatus,
-  };
-}
-
-export function compactApplication(record: ApplicationRecord) {
-  return {
-    id: record.id,
-    jobId: record.jobId,
-    title: record.title,
-    company: record.company,
-    status: record.status,
-    lastAttempt: record.lastAttemptState,
-    next: record.nextActionLabel,
-    last: record.lastActionLabel,
-    blocker: record.latestBlocker?.summary ?? null,
-    mode: record.automationMode,
-    updatedAt: record.lastUpdatedAt,
-  };
-}
-
-export function jobRowsPart(input: {
-  jobs: readonly (SavedJob | DiscoveryJobView)[];
-  title: string | null;
-  resultSetId: string | null;
-  totalCount?: number;
-}): AssistantMessagePart {
-  return {
-    type: "records",
-    kind: "jobs",
-    title: input.title,
-    resultSetId: input.resultSetId,
-    totalCount: input.totalCount ?? input.jobs.length,
-    rows: input.jobs.slice(0, 25).map((job) => ({
-      id: job.id,
-      title: job.title.slice(0, 300),
-      subtitle: `${job.company} · ${job.location}`.slice(0, 300),
-      status: fitLabel(job),
-      route:
-        job.status === "discovered"
-          ? JOB_ROUTE(job.id)
-          : SHORTLIST_ROUTE(job.id),
-    })),
-  };
-}
-
-export function applicationRowsPart(input: {
-  records: readonly ApplicationRecord[];
-  title: string | null;
-  resultSetId?: string | null;
-}): AssistantMessagePart {
-  return {
-    type: "records",
-    kind: "applications",
-    title: input.title,
-    resultSetId: input.resultSetId ?? null,
-    totalCount: input.records.length,
-    rows: input.records.slice(0, 25).map((record) => ({
-      id: record.id,
-      title: record.title.slice(0, 300),
-      subtitle: record.company.slice(0, 300),
-      status: record.nextActionLabel ?? record.lastActionLabel,
-      route: APPLICATION_ROUTE(record.id),
-    })),
-  };
-}
-
 export function plural(count: number, noun: string, pluralNoun = `${noun}s`) {
   return `${count} ${count === 1 ? noun : pluralNoun}`;
-}
-
-/**
- * Background work is paused only by the person (Browser, the daily run, Safeguards or
- * asking the assistant). Work that would run in the background waits for
- * them instead of lifting their brake on its own.
- */
-export function pausedByPersonMessage(
-  activityControl:
-    | {
-        paused?: boolean | null;
-        pausedAt?: string | null;
-        reason?: string | null;
-      }
-    | null
-    | undefined,
-  what: string,
-): string | null {
-  if (!activityControl?.paused) return null;
-  const since = activityControl.pausedAt
-    ? ` since ${activityControl.pausedAt.slice(0, 16).replace("T", " ")} UTC`
-    : "";
-  const reason = activityControl.reason
-    ? ` (reason: ${activityControl.reason})`
-    : "";
-  return `Nothing started: the person paused background work${since}${reason}, so ${what} cannot run. Do not resume it yourself. Tell them it is paused and ask whether to resume it and go ahead. Resume with pause_activity only if their message already says to go ahead even though it is paused, and say that you resumed it.`;
 }
 
 /** A UTC instant displayed in its saved zone; invalid zones never relabel UTC. */
@@ -234,14 +122,4 @@ export function localDateTime(at: string, timeZone: string | null) {
   } catch {
     return `${format("UTC")} (saved time zone unavailable)`;
   }
-}
-
-export function interviewForModel(interview: ApplicationCrmInterview) {
-  return {
-    ...interview,
-    localTime: localDateTime(interview.startsAt, interview.timeZone),
-    localEndTime: interview.endsAt
-      ? localDateTime(interview.endsAt, interview.timeZone)
-      : null,
-  };
 }

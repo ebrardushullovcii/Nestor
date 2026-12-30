@@ -136,12 +136,6 @@ function isOptionalProofCandidate(
   );
 }
 
-export function countBlockingResumeImportCandidates(
-  candidates: readonly ResumeImportFieldCandidate[],
-): number {
-  return candidates.filter(isBlockingReviewCandidate).length;
-}
-
 export function hasBlockingResumeImportCandidates(
   candidates: readonly ResumeImportFieldCandidate[],
 ): boolean {

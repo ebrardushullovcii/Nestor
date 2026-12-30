@@ -86,7 +86,7 @@ const sha256Of = (bytes: Uint8Array | string) =>
   createHash("sha256").update(bytes).digest("hex");
 
 /** The same included words given to the file renderer, in reading order. */
-export function applicationResumeText(document: ResumeRenderDocument): string {
+function applicationResumeText(document: ResumeRenderDocument): string {
   return [
     document.fullName,
     document.headline,
@@ -115,9 +115,7 @@ export function applicationResumeText(document: ResumeRenderDocument): string {
 }
 
 /** Skill tokens listed in the rendered resume's skills sections, deduplicated in order. */
-export function applicationResumeSkills(
-  document: ResumeRenderDocument,
-): string[] {
+function applicationResumeSkills(document: ResumeRenderDocument): string[] {
   const seen = new Set<string>();
   const skills: string[] = [];
   const addLine = (raw: string | null | undefined) => {

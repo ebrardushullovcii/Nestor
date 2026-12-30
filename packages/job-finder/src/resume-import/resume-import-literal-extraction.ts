@@ -548,9 +548,7 @@ function readFormStyleSponsorship(line: string): boolean | null {
  * inferred from where the person lives or wants to work. Negated, pending or
  * ambiguous statements yield nothing, so setup asks the person.
  */
-export function extractExplicitWorkEligibility(
-  documentBundle: ResumeDocumentBundle,
-): {
+function extractExplicitWorkEligibility(documentBundle: ResumeDocumentBundle): {
   authorizedWorkCountries: {
     values: string[];
     evidence: string[];

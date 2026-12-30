@@ -3,18 +3,14 @@ import type { z, ZodTypeAny } from "zod";
 import type { AssistantWorkspaceCommands } from "./workspace-commands";
 import type { AssistantToolGroup } from "./tool-kit";
 
-export type JobFinderActionSafety =
-  | "read"
-  | "local"
-  | "confirm"
-  | "application";
-export interface JobFinderActionContext {
+type JobFinderActionSafety = "read" | "local" | "confirm" | "application";
+interface JobFinderActionContext {
   service: AssistantWorkspaceCommands;
   /** Desktop-owned operations, shared with the existing IPC handlers. */
   host?: (actionId: string, input: unknown) => Promise<unknown>;
 }
 
-export interface RegisteredJobFinderAction<R = unknown> {
+interface RegisteredJobFinderAction<R = unknown> {
   input: z.ZodType<unknown>;
   group: AssistantToolGroup;
   safety: JobFinderActionSafety;

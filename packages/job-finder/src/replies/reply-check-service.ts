@@ -22,7 +22,7 @@ import { createTrackerStore, type JobStore } from "@nestor/db/job-store";
 import { toApplyLlmClient } from "../applying/agent-application-preparation";
 
 /** `ai_usage.purpose` for every model call a reply check makes. */
-export const REPLY_CHECK_USAGE_PURPOSE = "reply_check";
+const REPLY_CHECK_USAGE_PURPOSE = "reply_check";
 
 export interface CheckRepliesOptions {
   /** Who invoked this check: user/assistant ("manual") or the scheduler ("scheduled"). */

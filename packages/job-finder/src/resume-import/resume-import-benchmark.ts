@@ -37,7 +37,7 @@ type ResumeImportBenchmarkHarness = {
   visionArtifact?: ResumeImportVisionArtifact | null;
 };
 
-export type ResumeImportBenchmarkHarnessFactory = (
+type ResumeImportBenchmarkHarnessFactory = (
   benchmarkCase: ResumeImportBenchmarkCase,
   request: ResumeImportBenchmarkRequest,
 ) => Promise<ResumeImportBenchmarkHarness>;
@@ -771,7 +771,7 @@ function scoreUnresolvedRate(
   return safeDivide(unresolved.length, candidates.length);
 }
 
-export function buildCaseResult(input: {
+function buildCaseResult(input: {
   benchmarkCase: ResumeImportBenchmarkCase;
   parserStrategy: string;
   profile: CandidateProfile;
@@ -893,7 +893,7 @@ export function buildCaseResult(input: {
   };
 }
 
-export function aggregateBenchmarkMetrics(
+function aggregateBenchmarkMetrics(
   results: readonly ResumeImportBenchmarkCaseResult[],
 ): ResumeImportBenchmarkMetrics {
   return {

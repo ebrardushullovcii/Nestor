@@ -108,7 +108,7 @@ export type AssistantModelResolution =
   | { kind: "ready"; handle: AssistantModelHandle }
   | { kind: "unavailable"; detail: string };
 
-export interface AssistantSessionHostOptions {
+interface AssistantSessionHostOptions {
   repository: AssistantRepository;
   service: AssistantWorkspaceCommands;
   ports: AssistantHostPorts;
@@ -186,7 +186,7 @@ function runWatchKey(
 const EVENT_KEEP_LAST = 2_000;
 
 /** A change card's title: the first sentence, kept short. */
-export function shortChangeTitle(summary: string): string {
+function shortChangeTitle(summary: string): string {
   const first = summary.split(/(?<=[.!?])\s/u)[0]?.trim() ?? summary;
   return first.length > 90 ? `${first.slice(0, 87).trimEnd()}…` : first;
 }

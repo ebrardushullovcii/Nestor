@@ -10,7 +10,7 @@ import {
 const deferredVisionWarningPattern =
   /^Visual scan is still running(?: after text import completed;|\.)/;
 
-export const interruptedVisionMessage =
+const interruptedVisionMessage =
   "Visual scan stopped when the app closed. Your text import is ready; choose Refresh from resume to retry the visual scan.";
 
 export function recoverInterruptedDeferredVisionRun(input: {
@@ -52,7 +52,7 @@ export function recoverInterruptedDeferredVisionRun(input: {
   });
 }
 
-export const interruptedTextImportMessage = RESUME_IMPORT_INTERRUPTED_MESSAGE;
+const interruptedTextImportMessage = RESUME_IMPORT_INTERRUPTED_MESSAGE;
 
 const inProgressImportStatuses = new Set<ResumeImportRun["status"]>([
   "queued",

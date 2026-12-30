@@ -39,7 +39,7 @@ function isClosedDiscoveryJob(job: DiscoveryBandJob): boolean {
  * number the app has just refused to print would hide it for a reason the app
  * says it cannot assess.
  */
-export const DISCOVERY_CLEAR_MISMATCH_SCORE_FLOOR = 35;
+const DISCOVERY_CLEAR_MISMATCH_SCORE_FLOOR = 35;
 
 /**
  * Above the mismatch floor but still clearly behind the leading results.
@@ -48,12 +48,12 @@ export const DISCOVERY_CLEAR_MISMATCH_SCORE_FLOOR = 35;
  * app considers a 36% role from another profession comparable. They keep
  * their place in the ranked list under an explicit divider instead.
  */
-export const DISCOVERY_WEAKER_MATCH_SCORE_FLOOR = 50;
+const DISCOVERY_WEAKER_MATCH_SCORE_FLOOR = 50;
 
-export const FIT_NOT_JUDGED_REASON =
+const FIT_NOT_JUDGED_REASON =
   "The AI judges each job against your profile and goals after a search. Choose Judge fit to do this one now.";
 
-export interface FitEvidenceDepth {
+interface FitEvidenceDepth {
   /** The model has not judged this job yet (ADR 0041). */
   isNotJudged: boolean;
   /** One-line explanation for a job without a verdict. */
@@ -120,7 +120,7 @@ export function getFitEvidenceDepth(
  * No percentage may be printed as a headline for this row, and no band may
  * be earned or lost because of one.
  */
-export function isMatchScoreWithheld(
+function isMatchScoreWithheld(
   job: Pick<SavedJob, "discoveryMethod"> & {
     matchAssessment: JobListMatchAssessment;
   },
@@ -140,11 +140,7 @@ export function isMatchScoreWithheld(
   return isProvisional || getFitEvidenceDepth(job.matchAssessment).isNotJudged;
 }
 
-export type DiscoveryResultGroupId =
-  | "matches"
-  | "unchecked"
-  | "weaker"
-  | "mismatches";
+type DiscoveryResultGroupId = "matches" | "unchecked" | "weaker" | "mismatches";
 
 /**
  * The listing is in a place the person asked for and its title sits in the
@@ -217,23 +213,4 @@ export function getDiscoveryResultGroup(
   return job.matchAssessment.score < DISCOVERY_WEAKER_MATCH_SCORE_FLOOR
     ? "weaker"
     : "matches";
-}
-
-/**
- * The rows the app is willing to recommend opening: checked evidence *and* a
- * score it is prepared to print. Nothing else earns this band.
- */
-export function isDiscoveryWorthOpeningResult(job: DiscoveryBandJob): boolean {
-  return getDiscoveryResultGroup(job) === "matches";
-}
-
-/** How many results are in the leading band — the honest headline number. */
-export function countDiscoveryStrongMatches(jobs: readonly SavedJob[]): number {
-  let count = 0;
-  for (const job of jobs) {
-    if (isDiscoveryWorthOpeningResult(job)) {
-      count += 1;
-    }
-  }
-  return count;
 }

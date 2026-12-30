@@ -82,7 +82,7 @@ function searchMatchesDailySettings(
   );
 }
 
-export function parseDailyRunTimeLocal(timeLocal: DailyRunTimeLocal): {
+function parseDailyRunTimeLocal(timeLocal: DailyRunTimeLocal): {
   hours: number;
   minutes: number;
 } {
@@ -112,7 +112,7 @@ export function startOfLocalDayMs(nowMs: number): number {
  * Next local wall-clock occurrence strictly after `nowMs` (DST-safe via
  * local `Date(y, m, d, hh, mm, 0, 0)` construction).
  */
-export function computeNextDailySlotMs(
+function computeNextDailySlotMs(
   nowMs: number,
   timeLocal: DailyRunTimeLocal = DEFAULT_DAILY_RUN_TIME_LOCAL,
 ): number {
@@ -151,7 +151,7 @@ export interface DailyRunPowerSaveBlocker {
   release(id: number): void;
 }
 
-export interface DailyRunSearchPort {
+interface DailyRunSearchPort {
   start(settings: JobSearchSettings): Promise<JobSearchStatus>;
   refreshDailyFits(signal: AbortSignal): Promise<string>;
   stop(): void;
@@ -159,7 +159,7 @@ export interface DailyRunSearchPort {
   onStatus?(listener: (status: JobSearchStatus) => void): () => void;
 }
 
-export interface DailyRunSchedulerDeps {
+interface DailyRunSchedulerDeps {
   store: JobStore;
   dailyRunStore?: DailyRunStore;
   applications?: ApplicationStore;

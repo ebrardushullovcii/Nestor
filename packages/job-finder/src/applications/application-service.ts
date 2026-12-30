@@ -352,7 +352,7 @@ const WATCH_CLOSE_MS = 2_000;
 const WATCH_CLOSE_FOR_MS = 120_000;
 const APPLICATION_FACTS_QUIET_MS = 10_000;
 /** How long after an uncertain send its mailbox-enabled receipt check runs. */
-export const LATE_RECEIPT_CHECK_DELAY_MS = 20 * 60_000;
+const LATE_RECEIPT_CHECK_DELAY_MS = 20 * 60_000;
 
 export { applicationIdentity };
 
@@ -393,7 +393,7 @@ function traceVerificationOutcome(
   }
 }
 
-export interface PriorSiteSendOutcome {
+interface PriorSiteSendOutcome {
   outcome: SubmissionOutcomeRecord["outcome"];
   attemptedAt: string;
   evidence: string[];
@@ -1073,7 +1073,7 @@ function matchesApplicationAttemptLineage(
  * it now (from this attempt or any prior attempt): a confirmed send, or else
  * the latest unsettled uncertain one. Null when no active send is recorded.
  */
-export async function recordedSend(
+async function recordedSend(
   ledger: SendLedger,
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
   currentAttemptOnly = false,
@@ -1106,7 +1106,7 @@ export async function recordedSend(
  * attempt (ADR 0079 Mechanic #4). A handoff (including blocked) stays
  * open unless this exact attempt has a confirmed receipt.
  */
-export async function followRecordedSends(
+async function followRecordedSends(
   applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger"> &
     Partial<Pick<ApplicationStore, "scheduleReceiptCheck">>,
   ledger: SendLedger,
@@ -1172,7 +1172,7 @@ export const PERSON_SEND_INSTRUCTION =
  * The model inspects the employer page/portal and signed-in mailbox (e.g. Gmail
  * in a second tab) and settles the existing sendCallId without re-submitting.
  */
-export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
+const UNCERTAIN_SEND_CHECK_INSTRUCTION =
   "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Check the retained application page if open and the employer's portal or applied list. If that leaves delivery unclear, check for this posting in the person's signed-in mailbox in a separate tab (Gmail at https://mail.google.com/mail/u/0/). Call record_send_investigation on each source before leaving it. Use inconclusive when a page loads but delivery status is unclear, unavailable only when you cannot access the source. Never record mailbox queries, subjects, message text or verification codes. Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
 
 /**
@@ -1181,7 +1181,7 @@ export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
  * subject and text the link carries are the model's to apply with, from the
  * person's mail in a second tab or however it judges best.
  */
-export function applyLinkInstruction(
+function applyLinkInstruction(
   job: Pick<JobDetail, "url" | "applyUrl">,
 ): string | null {
   if (!job.applyUrl || isWebPageUrl(job.applyUrl)) return null;
@@ -1224,7 +1224,7 @@ export function applyLinkInstruction(
  * evidence for this posting, supplied as apply facts (ADR 0079) so the model
  * sees known location/eligibility context alongside the raw listing.
  */
-export function jobFitFactsInstruction(
+function jobFitFactsInstruction(
   job: Pick<JobDetail, "fitScore" | "fitSummary" | "fitShort" | "facts"> & {
     fit?: JobDetail["fit"];
   },

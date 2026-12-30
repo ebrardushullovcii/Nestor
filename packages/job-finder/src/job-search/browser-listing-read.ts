@@ -72,7 +72,7 @@ export interface BrowserListingReadContext {
     | Promise<BrowserAgentPermissions>;
 }
 
-export interface BrowserListingReadDeps {
+interface BrowserListingReadDeps {
   browserRuntime: Pick<BrowserSessionRuntime, "runAgentDiscovery">;
   aiClient: JobFinderAiClient;
 }
@@ -206,7 +206,7 @@ export type PostingReader = (
 >;
 
 /** Recorded prior application snapshot for one posting, supplied as facts to the reader model. */
-export interface PriorPostingApplicationFact {
+interface PriorPostingApplicationFact {
   state: string;
   postingClosed: boolean;
   disposition: string | null;

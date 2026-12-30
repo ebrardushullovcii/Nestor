@@ -1,11 +1,11 @@
 import { expect, test } from "vitest";
 import { ResumeDraftBulletSchema } from "@nestor/contracts";
 import { createSeed } from "../test-fixtures";
-import { seedResumeDraft } from "../resumes/resume-workspace-structure";
+import { seedResumeDraft } from "./resume-workspace-structure";
 import {
   areNearDuplicateResumeLines,
   validateResumeDraft,
-} from "../resumes/resume-workspace-helpers";
+} from "./resume-workspace-helpers";
 import { normalizeText } from "../shared/shared";
 
 test("indexed duplicate warnings agree with the original pairwise rule", () => {

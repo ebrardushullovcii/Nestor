@@ -34,7 +34,7 @@ export const PREPARE_ONLY_AUTHORITY: ApplyAuthority = {
   allowedOrigins: [],
 };
 
-export interface ApplyAuthorityResolution {
+interface ApplyAuthorityResolution {
   authority: ApplyAuthority;
   /**
    * Why a saved authority did not apply to this application, in plain words.

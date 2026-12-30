@@ -208,7 +208,3 @@ export function compactSourceInstructionReviewPhaseContexts(input: {
     }),
   };
 }
-
-export function createSharedAgentContextBudgetFailureReason(): string {
-  return NORMALIZED_CONTEXT_EXHAUSTED_REASON;
-}

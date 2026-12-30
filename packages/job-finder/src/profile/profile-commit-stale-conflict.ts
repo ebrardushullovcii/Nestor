@@ -1,5 +1,4 @@
-import type { CandidateProfile } from "@nestor/contracts";
-import type { JobFinderRepository, ProfileCommitOutcome } from "@nestor/db";
+import type { JobFinderRepository } from "@nestor/db";
 
 /**
  * Surfaces a profile compare-and-swap conflict that survived one deterministic
@@ -7,7 +6,7 @@ import type { JobFinderRepository, ProfileCommitOutcome } from "@nestor/db";
  * flow was computing; the user should retry instead of the app silently
  * overwriting either change.
  */
-export class ProfileCommitStaleError extends Error {
+class ProfileCommitStaleError extends Error {
   constructor() {
     super(
       "Your profile changed while this update was being prepared, and again before it could be retried. Review the latest profile changes, then repeat the request so nothing is overwritten.",
@@ -18,48 +17,11 @@ export class ProfileCommitStaleError extends Error {
 
 const MAX_PROFILE_COMMIT_ATTEMPTS = 2;
 
-export type AppliedProfileCommit = Extract<
-  ProfileCommitOutcome,
-  { status: "applied" }
->;
-
-/**
- * Commits a deterministic profile merge through the repository CAS boundary.
- * On a stale outcome it retries exactly once: `createUpdater` is invoked again
- * so the merge recomputes over the freshest persisted profile without redoing
- * any model work. A second stale outcome raises ProfileCommitStaleError
- * instead of overwriting concurrent edits.
- */
-export async function commitMergedProfileUpdateWithStaleRetry(
-  repository: Pick<
-    JobFinderRepository,
-    "getProfileWithRevision" | "commitProfileUpdate"
-  >,
-  createUpdater: () => (current: CandidateProfile) => CandidateProfile,
-): Promise<AppliedProfileCommit> {
-  const baseline = await repository.getProfileWithRevision();
-  let outcome = await repository.commitProfileUpdate(createUpdater(), {
-    expectedRevision: baseline.revision,
-  });
-
-  if (outcome.status === "stale") {
-    outcome = await repository.commitProfileUpdate(createUpdater(), {
-      expectedRevision: outcome.revision,
-    });
-  }
-
-  if (outcome.status === "stale") {
-    throw new ProfileCommitStaleError();
-  }
-
-  return outcome;
-}
-
 export type CommitProfileCopilotStateInput = Parameters<
   JobFinderRepository["commitProfileCopilotState"]
 >[0];
 
-export type AppliedProfileCopilotCommit = Extract<
+type AppliedProfileCopilotCommit = Extract<
   Awaited<ReturnType<JobFinderRepository["commitProfileCopilotState"]>>,
   { status: "applied" }
 >;

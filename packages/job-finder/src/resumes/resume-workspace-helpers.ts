@@ -12,28 +12,21 @@ import {
   type TailoredResumeDraft,
 } from "@nestor/ai-providers";
 import {
-  ResumeAssistantMessageSchema,
   ResumeDraftRevisionSchema,
-  ResumeExportArtifactSchema,
   ResumeCoverageComparisonSchema,
   ResumeValidationResultSchema,
   applyResumeIssueApprovals,
-  type ResumeProposalApprovalBlocker,
   isGeneratedResumeClaimOrigin as isGeneratedResumeClaimOriginContract,
   type CandidateProfile,
-  type ResumeAssistantMessage,
   type ResumeClaimAssessment,
   type ResumeCoverageComparison,
   type ResumeDraft,
   type ResumeDraftBullet,
   type ResumeDraftSourceRef,
-  type ResumeDraftPatch,
   type ResumeDraftRevision,
   type ResumeDraftRevisionActor,
   type ResumeDraftRevisionMutationKind,
-  type ResumeExportArtifact,
   type ResumeResearchArtifact,
-  type ResumeTemplateDefinition,
   type ResumeValidationIssue,
   type ResumeValidationResult,
   type SavedJob,
@@ -63,12 +56,6 @@ import {
   resolveResumeIdentity,
   resumeIdentityMismatchMessage,
 } from "../resume-import/resume-identity";
-
-export interface ResumeWorkspaceResearchContext {
-  companyNotes: readonly string[];
-  domainVocabulary: readonly string[];
-  priorityThemes: readonly string[];
-}
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -131,19 +118,6 @@ export function seedResumeDraft(input: {
   tailoredAsset?: TailoredAsset | null;
 }): ResumeDraft {
   return seedStructuredResumeDraft(input);
-}
-
-export function resolveResumeTemplateLabel(input: {
-  templateId: ResumeDraft["templateId"];
-  templates?: readonly ResumeTemplateDefinition[] | undefined;
-  fallbackLabel?: string | null;
-}): string {
-  return (
-    input.templates?.find((template) => template.id === input.templateId)
-      ?.label ??
-    input.fallbackLabel ??
-    input.templateId
-  );
 }
 
 /**
@@ -258,7 +232,7 @@ interface ResumeClaimCandidateEvidence {
   profileRecordId: string | null;
 }
 
-export interface ResumeClaimDescriptor {
+interface ResumeClaimDescriptor {
   field: ResumeClaimAssessment["field"];
   sectionId: string;
   entryId: string | null;
@@ -267,7 +241,7 @@ export interface ResumeClaimDescriptor {
   origin: ResumeDraft["sections"][number]["origin"];
 }
 
-export function buildResumeClaimDescriptors(
+function buildResumeClaimDescriptors(
   draft: ResumeDraft,
 ): ResumeClaimDescriptor[] {
   return draft.sections
@@ -431,7 +405,7 @@ function splitCandidateEvidence(
     .filter((part) => tokenize(part).length >= minimumTokenCount);
 }
 
-export function buildResumeClaimEvidenceBank(
+function buildResumeClaimEvidenceBank(
   profile: CandidateProfile | undefined,
 ): ResumeClaimCandidateEvidence[] {
   if (!profile) {
@@ -647,7 +621,7 @@ function createVerbatimSupportCheck(
  * imported word for word, or a skill already on their profile. These need no
  * fact check. Built once per draft.
  */
-export function buildPersonsOwnResumeClaimMatcher(input: {
+function buildPersonsOwnResumeClaimMatcher(input: {
   draft: ResumeDraft;
   profile: CandidateProfile | undefined;
 }): (
@@ -1265,7 +1239,7 @@ function compareResumeTextSets(
   );
 }
 
-export function buildResumeCoverageComparison(input: {
+function buildResumeCoverageComparison(input: {
   profile: CandidateProfile;
   draft: ResumeDraft;
   pageCount?: number | null;
@@ -1688,15 +1662,6 @@ export function buildWorkHistoryReviewSuggestions(input: {
   });
 }
 
-export function isWorkHistoryOmissionReviewSuggestion(
-  suggestion: Pick<WorkHistoryReviewSuggestion, "kind" | "action">,
-): boolean {
-  return (
-    (suggestion.kind === "weak_fit" || suggestion.kind === "gap_coverage") &&
-    suggestion.action === "consider_showing"
-  );
-}
-
 /**
  * Exact-match lookup of the stored acknowledgment that satisfies a projected
  * work-history review suggestion. Every identity field must match the current
@@ -1720,22 +1685,6 @@ export function matchWorkHistoryReviewAcknowledgment(input: {
         acknowledgment.action === input.suggestion.action &&
         acknowledgment.messageContentHash === fnv1a32(input.suggestion.message),
     ) ?? null
-  );
-}
-
-export function listUnresolvedWorkHistoryOmissionSuggestions(input: {
-  draftId: string;
-  suggestions: readonly WorkHistoryReviewSuggestion[];
-  acknowledgments: readonly WorkHistoryReviewAcknowledgment[];
-}): WorkHistoryReviewSuggestion[] {
-  return input.suggestions.filter(
-    (suggestion) =>
-      isWorkHistoryOmissionReviewSuggestion(suggestion) &&
-      !matchWorkHistoryReviewAcknowledgment({
-        draftId: input.draftId,
-        suggestion,
-        acknowledgments: input.acknowledgments,
-      }),
   );
 }
 
@@ -1772,119 +1721,5 @@ export function buildResumeDraftRevision(input: {
     reason: input.reason ?? null,
   });
 }
-export function buildResumeExportArtifact(input: {
-  draft: ResumeDraft;
-  job: SavedJob;
-  filePath: string;
-  format?: ResumeExportArtifact["format"];
-  exportedAt: string;
-  pageCount?: number | null;
-  sha256?: string | null;
-  isApproved?: boolean;
-}): ResumeExportArtifact {
-  return ResumeExportArtifactSchema.parse({
-    id: createUniqueId(`resume_export_${input.job.id}`),
-    draftId: input.draft.id,
-    jobId: input.job.id,
-    format: input.format ?? "pdf",
-    filePath: input.filePath,
-    sha256: input.sha256 ?? null,
-    pageCount: input.pageCount ?? null,
-    templateId: input.draft.templateId,
-    exportedAt: input.exportedAt,
-    isApproved: input.isApproved ?? false,
-  });
-}
-
-export const TAILORED_RESUME_ASSET_LABEL = "Tailored Resume";
-
-/**
- * What a document whose listing text was never captured is actually called.
- *
- * Nothing could be tailored for it, so the draft keeps the person's own
- * wording. The preview panel already said so while the shortlisted row, the
- * documents list and the exported file still read "Tailored Resume": the name
- * is derived from the same state everywhere now.
- */
-export const UNTAILORABLE_RESUME_ASSET_LABEL = "Your original resume";
-
-export function resolveTailoredAssetLabel(input: {
-  existingLabel?: string | null;
-  generationMethod: "ai_assisted" | "deterministic";
-  generationReason?: string | null;
-}): string {
-  const isUntailorable =
-    input.generationMethod === "deterministic" &&
-    (input.generationReason === "listing_text_missing" ||
-      input.generationReason === "listing_text_not_distinguishing");
-
-  if (isUntailorable) {
-    return UNTAILORABLE_RESUME_ASSET_LABEL;
-  }
-
-  const existingLabel = input.existingLabel?.trim();
-  // A draft that has since been written against real listing text stops being
-  // the person's untouched resume, so the carried-forward name goes back.
-  if (!existingLabel || existingLabel === UNTAILORABLE_RESUME_ASSET_LABEL) {
-    return TAILORED_RESUME_ASSET_LABEL;
-  }
-
-  return existingLabel;
-}
 
 export { buildResumeRenderDocument } from "./resume-workspace-structure";
-
-export function buildUnavailableAssistantReply(
-  jobId: string,
-): ResumeAssistantMessage {
-  return ResumeAssistantMessageSchema.parse({
-    id: createUniqueId(`resume_message_assistant_${jobId}`),
-    jobId,
-    role: "assistant",
-    content:
-      "Resume assistant editing is not available in this workspace yet. Save manual edits or regenerate the draft instead.",
-    patches: [],
-    createdAt: new Date().toISOString(),
-  });
-}
-
-export function buildAssistantReplyMessage(input: {
-  jobId: string;
-  content: string;
-  patches: readonly ResumeDraftPatch[];
-  approvalBlockers?: readonly ResumeProposalApprovalBlocker[];
-  baseDraftUpdatedAt?: string | null;
-  proposalError?: string | null;
-  executionAttribution?: ResumeAssistantMessage["executionAttribution"];
-  createdAt?: string;
-}): ResumeAssistantMessage {
-  return ResumeAssistantMessageSchema.parse({
-    id: createUniqueId(`resume_message_assistant_${input.jobId}`),
-    jobId: input.jobId,
-    role: "assistant",
-    content: input.content,
-    patches: [...input.patches],
-    approvalBlockers: [...(input.approvalBlockers ?? [])],
-    proposalStatus: input.patches.length > 0 ? "pending" : "none",
-    baseDraftUpdatedAt: input.baseDraftUpdatedAt ?? null,
-    proposalError: input.proposalError ?? null,
-    executionAttribution: input.executionAttribution ?? null,
-    createdAt: input.createdAt ?? new Date().toISOString(),
-  });
-}
-
-export function collectResearchContext(
-  research: readonly ResumeResearchArtifact[],
-): ResumeWorkspaceResearchContext {
-  return {
-    companyNotes: research
-      .map((artifact) => artifact.companyNotes)
-      .filter((value): value is string => Boolean(value)),
-    domainVocabulary: uniqueStrings(
-      research.flatMap((artifact) => artifact.domainVocabulary),
-    ),
-    priorityThemes: uniqueStrings(
-      research.flatMap((artifact) => artifact.priorityThemes),
-    ),
-  };
-}

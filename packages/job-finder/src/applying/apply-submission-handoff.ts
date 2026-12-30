@@ -66,7 +66,7 @@ export function decideApplySubmissionHandoff(input: {
   };
 }
 
-export interface ApplySubmissionFacts {
+interface ApplySubmissionFacts {
   repository: SyntheticSubmissionAuthorityRepository;
   browserRuntime: ApplicationSubmissionBrowserRuntime;
   source: Parameters<
@@ -269,7 +269,7 @@ export function enforceResolvedApplyAuthorityResult(
 }
 
 /** The stable name for one application's single submission attempt. */
-export function applySubmissionIdempotencyKey(lineage: {
+function applySubmissionIdempotencyKey(lineage: {
   runId: string;
   jobId: string;
   resultId: string;
@@ -277,7 +277,7 @@ export function applySubmissionIdempotencyKey(lineage: {
   return `submission_${lineage.runId}_${lineage.jobId}_${lineage.resultId}`;
 }
 
-export function applySubmissionPreflightId(lineage: {
+function applySubmissionPreflightId(lineage: {
   runId: string;
   jobId: string;
   resultId: string;

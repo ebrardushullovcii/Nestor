@@ -47,7 +47,7 @@ const monthNumbers: Map<string, number> = new Map([
   ["december", 11],
 ] as const);
 
-export interface ParsedResumeEntryDateRange {
+interface ParsedResumeEntryDateRange {
   endBeforeStart: boolean;
   endMonth: number | null;
   hasFutureDate: boolean;
@@ -320,7 +320,7 @@ export function parseResumeEntryDateRange(
   };
 }
 
-export function sectionSupportsDeterministicEntryOrdering(
+function sectionSupportsDeterministicEntryOrdering(
   section: Pick<ResumeDraftSection, "entries" | "kind">,
 ): boolean {
   return orderedSectionKinds.has(section.kind) && section.entries.length > 0;

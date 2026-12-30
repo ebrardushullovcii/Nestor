@@ -1127,7 +1127,7 @@ function describeSourceCheckPhaseActivity(phase: SourceDebugPhase): string {
  * on the attempt for engineers; the source row gets a sentence that says
  * where the check was, why it stopped, what it managed, and what to do next.
  */
-export function describeSourceCheckStop(input: {
+function describeSourceCheckStop(input: {
   mode:
     | "stalled"
     | "timed_out_with_partial_evidence"

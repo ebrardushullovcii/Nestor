@@ -11,7 +11,7 @@ import {
   type MatchAssessmentOutputChangeCode,
 } from "@nestor/contracts";
 
-export type MatchAssessmentChangeAuditInput = {
+type MatchAssessmentChangeAuditInput = {
   previous: MatchAssessment;
   current: MatchAssessment;
   previousRank?: number | null;

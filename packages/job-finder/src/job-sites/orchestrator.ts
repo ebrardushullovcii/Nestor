@@ -1,9 +1,9 @@
-export interface SequentialArtifactPhaseResult<TArtifact> {
+interface SequentialArtifactPhaseResult<TArtifact> {
   artifact?: TArtifact | null;
   stop?: boolean;
 }
 
-export interface SequentialArtifactOrchestratorHooks<TPhase, TArtifact> {
+interface SequentialArtifactOrchestratorHooks<TPhase, TArtifact> {
   phases: readonly TPhase[];
   beforePhase?: (
     phase: TPhase,

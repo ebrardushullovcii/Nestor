@@ -16,9 +16,7 @@ import {
   type ProfileCopilotPatchGroup,
   type ProfileRevision,
   type ProfileSetupState,
-  type ProfileCopilotPatchOperation,
   type ResumeApplicationMode,
-  type ResumeApproach,
   type TailoringMode,
 } from "@nestor/contracts";
 
@@ -103,58 +101,6 @@ function findUniqueProfileCopilotPatchGroup(
 }
 
 /**
- * A tailoring strength inside a preferences change is the resume level,
- * which Settings owns together with Original. The model often repeats the
- * saved strength beside an unrelated edit ("add Staff Designer" plus
- * `tailoringMode: balanced`); applied as written, that moved a person off
- * Original with no word on the card. An unchanged strength is dropped. A
- * changed one becomes the explicit `set_resume_approach`, so its card names
- * the level and it waits for review. An explicit level in the same group wins.
- */
-export function routeTailoringModeThroughResumeApproach(
-  operations: readonly ProfileCopilotPatchOperation[],
-  savedTailoringMode: TailoringMode,
-): ProfileCopilotPatchOperation[] {
-  const hasExplicitLevel = operations.some(
-    (operation) => operation.operation === "set_resume_approach",
-  );
-  const routed: ProfileCopilotPatchOperation[] = [];
-  let requestedStrength: TailoringMode | null = null;
-  for (const operation of operations) {
-    if (
-      operation.operation !== "replace_search_preferences_fields" ||
-      operation.value.tailoringMode === undefined
-    ) {
-      routed.push(operation);
-      continue;
-    }
-    const { tailoringMode, ...otherFields } = operation.value;
-    if (tailoringMode !== savedTailoringMode) {
-      requestedStrength = tailoringMode;
-    }
-    if (
-      Object.values(otherFields).some((fieldValue) => fieldValue !== undefined)
-    ) {
-      routed.push({ ...operation, value: otherFields });
-    }
-  }
-  if (requestedStrength && !hasExplicitLevel) {
-    routed.push({ operation: "set_resume_approach", value: requestedStrength });
-  }
-  return routed;
-}
-
-/** The resume level Settings shows, from its two stored halves. */
-export function resolveSavedResumeApproach(input: {
-  resumeApplicationMode: ResumeApplicationMode | null | undefined;
-  tailoringMode: JobSearchPreferences["tailoringMode"];
-}): ResumeApproach {
-  return input.resumeApplicationMode === "original_resume"
-    ? "original_resume"
-    : input.tailoringMode;
-}
-
-/**
  * The Settings half of the resume level a patch group leaves behind, or null
  * when it leaves `settings.resumeApplicationMode` alone. A tailoring strength
  * chosen while the person is on Original moves them off it: asking for Light
@@ -164,7 +110,7 @@ export function resolveSavedResumeApproach(input: {
  * replies drop it before they are stored, and this covers cards saved
  * earlier.
  */
-export function resolveResumeApplicationModeAfterPatchGroup(
+function resolveResumeApplicationModeAfterPatchGroup(
   patchGroup: Pick<ProfileCopilotPatchGroup, "operations">,
   current: ResumeApplicationMode,
   savedTailoringMode: TailoringMode,
@@ -340,7 +286,7 @@ type RecordPatch<TRecord extends { id: string }> = {
  * 2015 internship. Only a list that already runs newest first is reordered,
  * and only the new card moves.
  */
-export function placeNewExperiencesByDate<
+function placeNewExperiencesByDate<
   TRecord extends { id: string; startDate?: string | null },
 >(before: readonly TRecord[], after: readonly TRecord[]): TRecord[] {
   const beforeIds = new Set(before.map((entry) => entry.id));
@@ -464,9 +410,6 @@ export interface AppliedProfilePatchGroup {
     after: ResumeApplicationMode;
   } | null;
 }
-
-export const PROFILE_ASSISTANT_UNAVAILABLE_MESSAGE =
-  "The Assistant's AI provider is unavailable right now, so nothing was changed. Your question is kept; ask it again in a moment.";
 
 export function createWorkspaceProfileCopilotMethods(input: {
   ctx: ProfileContext;

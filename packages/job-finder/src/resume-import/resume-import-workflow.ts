@@ -179,18 +179,18 @@ function normalizeInlineText(value: unknown): string {
  * race, the current profile is kept and every candidate that would have been
  * applied automatically is instead held for the user's review.
  */
-export const RESUME_IMPORT_SUPERSEDED_MESSAGE =
+const RESUME_IMPORT_SUPERSEDED_MESSAGE =
   "Your profile changed while this resume import was finishing. Your edits were kept, and the imported details are waiting for your review instead of being applied automatically.";
 /**
  * The deferred visual-scan stage finalizes after the text stage already
  * applied its fields. Losing that later race must never rewrite the applied
  * run as failed; it only means the visual refinements were not applied.
  */
-export const RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE =
+const RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE =
   "Your profile changed while the visual resume scan was finishing. The imported text details stayed applied; visual-scan refinements were not applied automatically.";
 export const NO_USABLE_RESUME_MESSAGE =
   "No resume details were found in this file. Choose another file.";
-export const RESUME_IMPORT_AI_UNAVAILABLE_MESSAGE =
+const RESUME_IMPORT_AI_UNAVAILABLE_MESSAGE =
   "The AI connection failed, so your resume could not be read. Your file is saved. Try again when the connection is back, or continue manually.";
 const RESUME_IMPORT_HELD_FOR_REVIEW_REASON = "profile_changed_before_apply";
 
@@ -234,7 +234,7 @@ function holdChangedImportPreferences(
  * the user-facing record of that, and every one of them starts with the shared
  * marker below so a renderer can find them without re-deriving the wording.
  */
-export const RESUME_IMPORT_STAGE_FALLBACK_MESSAGE_PREFIX =
+const RESUME_IMPORT_STAGE_FALLBACK_MESSAGE_PREFIX =
   "Job Finder could not use the AI model for";
 
 const RESUME_IMPORT_STAGE_FALLBACK_SUBJECTS: Record<
@@ -274,7 +274,7 @@ export function describeResumeImportStageFallback(input: {
  * that differed only in which part of the resume they named read as three
  * separate problems.
  */
-export function describeWholeResumeImportFallback(input: {
+function describeWholeResumeImportFallback(input: {
   kind: ResumeImportStageFallbackKind;
   reason?: string | null;
 }): string {
@@ -668,7 +668,7 @@ type PromiseSnapshot<T> =
       value: T;
     };
 
-export const RESUME_IMPORT_CANCELLED_MESSAGE =
+const RESUME_IMPORT_CANCELLED_MESSAGE =
   "Import stopped. Your file is saved; continue manually or try it again later.";
 
 function throwIfImportStopped(signal?: AbortSignal): void {
@@ -1882,9 +1882,7 @@ const VISION_IMAGE_GENERATION_WARNING_PATTERN =
  * or reading-order-uncertain documents. Skip it when local text extraction
  * already produced complete, high-confidence text across every page.
  */
-export function shouldRunResumeVisionAnalysis(
-  bundle: ResumeDocumentBundle,
-): boolean {
+function shouldRunResumeVisionAnalysis(bundle: ResumeDocumentBundle): boolean {
   const fullText = bundle.fullText?.trim() ?? "";
   if (fullText.length < CLEAN_TEXT_VISION_MIN_CHARS) {
     return true;

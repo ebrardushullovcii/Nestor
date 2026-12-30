@@ -37,7 +37,7 @@ export interface KnownJobUrlLookupWithDetails extends KnownJobUrlLookup {
   lookupKnownPostings?: KnownPostingDetailsLookup;
 }
 
-export type BrowserReadSkipReason =
+type BrowserReadSkipReason =
   | "locked_stage_or_application"
   | "unchanged_v3_evidence"
   | "unchanged_browser_card";
@@ -53,11 +53,11 @@ export function markBrowserExtractedCard<T extends ListingCard>(card: T): T {
   return card;
 }
 
-export function isBrowserExtractedCard(card: ListingCard): boolean {
+function isBrowserExtractedCard(card: ListingCard): boolean {
   return Boolean(card.browserExtracted);
 }
 
-export interface SkippedBrowserRead {
+interface SkippedBrowserRead {
   card: ListingCard;
   jobId: number;
   foundBy: string | null;
@@ -153,7 +153,8 @@ function hasPostingIdentifierSegment(segment: string): boolean {
   if (UUID_SEGMENT.test(segment)) return true;
   if (/^\d+$/u.test(segment)) return true;
   if (/^[a-z0-9][a-z0-9_-]*$/iu.test(segment) && /\d/u.test(segment)) {
-    if (/^(?:v\d{1,2}|step[_-]?\d+|page[_-]?\d+)$/iu.test(segment)) return false;
+    if (/^(?:v\d{1,2}|step[_-]?\d+|page[_-]?\d+)$/iu.test(segment))
+      return false;
     return true;
   }
   return false;
@@ -749,7 +750,9 @@ function parseLocation(raw: string): ParsedLocation {
     if (tuple.length === 0) return;
     const rawLast = tuple.at(-1)!;
     const lastFullCountry = canonicalCountryName(rawLast);
-    const lastIsoCountry = lastFullCountry ? null : ISO2_TO_COUNTRY.get(rawLast) ?? null;
+    const lastIsoCountry = lastFullCountry
+      ? null
+      : (ISO2_TO_COUNTRY.get(rawLast) ?? null);
     const country = lastFullCountry ?? lastIsoCountry;
     const parts = country ? [...tuple.slice(0, -1), country] : tuple;
     const dedupeKey = `${parts.join("|")}#${rawLast}`;
@@ -1094,7 +1097,9 @@ function extractCardTextWorkModes(
       }
       const trailMatch = TRAILING_WORK_MODE_RE.exec(seg);
       if (trailMatch) {
-        const remainder = seg.slice(0, seg.length - trailMatch[0].length).trim();
+        const remainder = seg
+          .slice(0, seg.length - trailMatch[0].length)
+          .trim();
         if (isKnownPlaceRemainder(remainder, storedLocation.places)) {
           recordWorkModeToken(trailMatch[0], lineState);
         }
@@ -1204,9 +1209,7 @@ function findJobIdByKnownUrl(
 ): { job_id: number } | undefined {
   const direct =
     (findByKey.get(`url:${normalizedUrl}`) as { job_id: number } | undefined) ??
-    (findByKey.get(`alias:${normalizedUrl}`) as
-      | { job_id: number }
-      | undefined);
+    (findByKey.get(`alias:${normalizedUrl}`) as { job_id: number } | undefined);
   if (direct || normalizedUrl.startsWith("www.")) return direct;
   const wwwUrl = `www.${normalizedUrl}`;
   return (

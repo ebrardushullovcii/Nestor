@@ -7,14 +7,13 @@ import type {
   CandidateProfile,
   JobFinderResumePreview,
   JobFinderSettings,
-  ResumeResearchArtifact,
   ResumeTemplateDefinition,
   ResumeTemplateId,
   SavedJob,
   ResumeRenderDocument,
 } from "@nestor/contracts";
 
-export interface RenderedResumeArtifact {
+interface RenderedResumeArtifact {
   fileName: string | null;
   storagePath: string | null;
   sha256?: string | null;
@@ -114,18 +113,7 @@ export type RenderedLetterArtifact =
     }
   | { ok: false; reason: string };
 
-export interface ResumeResearchAdapterInput {
-  job: SavedJob;
-  profile: CandidateProfile;
-}
-
-export interface ResumeResearchAdapter {
-  fetchResearchPages(
-    input: ResumeResearchAdapterInput,
-  ): Promise<readonly ResumeResearchArtifact[]>;
-}
-
-export interface ResolvedApplicationCandidateAsset {
+interface ResolvedApplicationCandidateAsset {
   asset: CandidateAsset;
   loadVerifiedBytes: () => Promise<Uint8Array>;
 }

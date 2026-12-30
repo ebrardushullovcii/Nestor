@@ -74,85 +74,6 @@ function getLatestApprovedExport<TExport extends ApplyResumeExportReference>(
     : current;
 }
 
-export function resolveLatestApprovedExportForJob<
-  TExport extends ApplyResumeExportReference,
->(jobId: string, exports: readonly TExport[]): TExport | null {
-  let latest: TExport | null = null;
-
-  for (const artifact of exports) {
-    if (artifact.jobId !== jobId || !artifact.isApproved) {
-      continue;
-    }
-
-    latest = getLatestApprovedExport(latest, artifact);
-  }
-
-  return latest;
-}
-
-/** Align apply gates with Shortlisted readiness: prefer draft.approvedExportId when still valid, else latest isApproved export. */
-export function resolveApprovedResumeExportForApply<
-  TExport extends ApplyResumeExportReference,
->(input: {
-  draft: Pick<
-    ResumeDraft,
-    "jobId" | "status" | "approvedAt" | "approvedExportId"
-  > | null;
-  exports: readonly TExport[];
-  asset?: Pick<TailoredAsset, "storagePath"> | null;
-}): TExport | null {
-  if (
-    !input.draft ||
-    input.draft.status !== "approved" ||
-    !input.draft.approvedAt
-  ) {
-    return null;
-  }
-
-  const latestApproved = resolveLatestApprovedExportForJob(
-    input.draft.jobId,
-    input.exports,
-  );
-
-  if (input.draft.approvedExportId) {
-    const linkedExport = input.exports.find(
-      (entry) => entry.id === input.draft!.approvedExportId,
-    );
-    if (linkedExport) {
-      if (
-        linkedExport.isApproved ||
-        (input.asset?.storagePath &&
-          input.asset.storagePath === linkedExport.filePath)
-      ) {
-        return linkedExport;
-      }
-    }
-  }
-
-  return latestApproved;
-}
-
-export function isApprovedTailoredResumeReadyForApply(input: {
-  draft: ResumeDraft | null;
-  exports: readonly ResumeExportArtifact[];
-  asset: TailoredAsset | null;
-}): { ready: boolean; approvedExport: ResumeExportArtifact | null } {
-  const approvedExport = resolveApprovedResumeExportForApply({
-    draft: input.draft,
-    exports: input.exports,
-    asset: input.asset,
-  });
-  const ready = Boolean(
-    approvedExport &&
-    input.asset &&
-    input.asset.status === "ready" &&
-    input.asset.storagePath &&
-    input.asset.storagePath === approvedExport.filePath,
-  );
-
-  return { ready, approvedExport };
-}
-
 function buildResumeReviewState(
   draft: ResumeDraft | null,
   approvedExport: ResumeExportArtifact | null,
@@ -337,16 +258,6 @@ export function buildDiscoveryJobs(savedJobs: readonly SavedJob[]): SavedJob[] {
 
 function isVisibleDiscoveryJob(job: SavedJob): boolean {
   return discoveryVisibleStatuses.has(job.status);
-}
-
-/**
- * The saved jobs Find jobs lists, unordered and unchanged. For a caller that
- * ranks its own views of them (the workspace read does).
- */
-export function selectVisibleDiscoveryJobs(
-  savedJobs: readonly SavedJob[],
-): SavedJob[] {
-  return savedJobs.filter(isVisibleDiscoveryJob);
 }
 
 function orderDiscoveryJobs(savedJobs: readonly SavedJob[]): SavedJob[] {

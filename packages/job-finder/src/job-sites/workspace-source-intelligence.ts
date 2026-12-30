@@ -360,7 +360,7 @@ function matchesSourceCapabilityHostname(
   );
 }
 
-export type ReusableRouteKind =
+type ReusableRouteKind =
   SourceIntelligenceArtifact["collection"]["startingRoutes"][number]["kind"];
 
 const LISTING_ROUTE_KEYWORDS = [
@@ -1008,7 +1008,7 @@ export function canonicalizeRouteForReuse(
   return parsed.toString();
 }
 
-export function shouldKeepRouteForReuse(input: {
+function shouldKeepRouteForReuse(input: {
   url: string;
   kind: ReturnType<typeof inferRouteKind>;
   targetStartingUrl: string;
@@ -1188,7 +1188,7 @@ function stemSimplePlural(word: string): string {
   return word;
 }
 
-export function extractGuidanceNoteLabel(line: string): string | null {
+function extractGuidanceNoteLabel(line: string): string | null {
   const match = GUIDANCE_NOTE_LABEL_PREFIX_PATTERN.exec(line.trim());
   return match ? match[1]!.toLowerCase() : null;
 }

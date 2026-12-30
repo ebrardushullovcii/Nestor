@@ -31,7 +31,7 @@ import {
 
 const Id = NonEmptyStringSchema.max(200);
 
-export const getWorkspaceSummaryTool = defineTool({
+const getWorkspaceSummaryTool = defineTool({
   name: "get_workspace_summary",
   group: "workspace",
   description:
@@ -110,7 +110,7 @@ function pagePosition(cursor: number, count: number, total: number): string {
   return `items ${cursor + 1}–${cursor + count} of ${total}`;
 }
 
-export const readResultTool = defineTool({
+const readResultTool = defineTool({
   name: "read_result",
   group: "workspace",
   description:
@@ -195,7 +195,7 @@ export const readResultTool = defineTool({
   },
 });
 
-export const searchConversationTool = defineTool({
+const searchConversationTool = defineTool({
   name: "search_conversation",
   group: "workspace",
   description:
@@ -232,7 +232,7 @@ const PlanInput = z.object({
     .max(20),
 });
 
-export const updatePlanTool = defineTool({
+const updatePlanTool = defineTool({
   name: "update_plan",
   group: "workspace",
   description:
@@ -313,7 +313,7 @@ const AskPersonItemSchema = z.object({
   needsYouRequestId: Id.optional(),
 });
 
-export const askPersonTool = defineTool({
+const askPersonTool = defineTool({
   name: "ask_person",
   group: "workspace",
   description:
@@ -342,7 +342,10 @@ export const askPersonTool = defineTool({
       questions: z.array(AskPersonItemSchema).max(8).optional(),
     })
     .superRefine((value, ctx) => {
-      if (!value.question && (!value.questions || value.questions.length === 0)) {
+      if (
+        !value.question &&
+        (!value.questions || value.questions.length === 0)
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["question"],
@@ -402,7 +405,7 @@ export const askPersonTool = defineTool({
  * by itself when the work ends or needs the person. Following never starts,
  * changes or stops anything, and Stop in the chat leaves the work running.
  */
-export const followWorkTool = defineTool({
+const followWorkTool = defineTool({
   name: "follow_work",
   group: "workspace",
   description:
@@ -544,7 +547,7 @@ export const followWorkTool = defineTool({
   },
 });
 
-export const reportProgressTool = defineTool({
+const reportProgressTool = defineTool({
   name: "report_progress",
   group: "workspace",
   description:
@@ -559,7 +562,7 @@ export const reportProgressTool = defineTool({
   },
 });
 
-export const reportMissingCapabilityTool = defineTool({
+const reportMissingCapabilityTool = defineTool({
   name: "report_missing_capability",
   group: "workspace",
   description:
@@ -602,16 +605,14 @@ const JOB_STAGE_SCREEN: Record<JobStage, string> = {
   applied: "Applications",
 };
 
-export const openInAppTool = defineTool({
+const openInAppTool = defineTool({
   name: "open_in_app",
   group: "workspace",
   description:
     "Opens a record when asked to see it or what was sent (applications: jobId). Status and count questions are answered from reads, in place. For a question about where to find a field in the current section, describe where it is without reopening the section. Always call on explicit destination requests even if the send-time snapshot matches. Omit view, applicationView and needsView unless asked to change filters, layout or selection.",
   parameters: json.object({
     screen: json.enumOf(Object.keys(APP_ROUTES)),
-    jobId: json.number(
-      "Stored job id (opens its resume when resume is true).",
-    ),
+    jobId: json.number("Stored job id (opens its resume when resume is true)."),
     applicationView: json.looseObject(
       "Applications view: statuses, text, tag, due, quietForDays, sort (recent/applied/next), selectedIds (<=50), all (selectedIds=exceptions), layout (list/board), density (compact/comfortable), columns (status/since/applied/next/tags).",
     ),

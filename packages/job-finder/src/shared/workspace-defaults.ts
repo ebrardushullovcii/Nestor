@@ -14,18 +14,11 @@ export const PROFILE_PLACEHOLDER_SUMMARY = PROFILE_SETUP_PLACEHOLDER_SUMMARY;
 
 // Agent discovery defaults
 export const DEFAULT_ROLE = "software engineer";
-export const DEFAULT_TARGET_JOB_COUNT = 100;
-export const DEFAULT_MAX_TARGET_ROLES = 4;
-export const DEFAULT_DISCOVERY_HISTORY_LIMIT = 5;
 export const LEGACY_DEFAULT_TARGET_STARTING_URL =
   "https://www.linkedin.com/jobs/search/";
 export const SOURCE_DEBUG_PROMPT_PROFILE_VERSION = "source-debug-v1";
 export const SOURCE_DEBUG_TOOLSET_VERSION = "browser-tools-v1";
 export const SOURCE_DEBUG_APP_SCHEMA_VERSION = "job-finder-source-debug-v1";
-export const SOURCE_DEBUG_RECENT_HISTORY_LIMIT = 5;
-export const LEGACY_DEFAULT_TARGET_ID = "target_linkedin_default";
-export const LEGACY_DEFAULT_TARGET_LABEL = "LinkedIn Jobs";
-export const GENERIC_DEFAULT_TARGET_LABEL = "Primary target";
 export const SOURCE_DEBUG_PHASES: SourceDebugPhase[] = [
   "access_auth_probe",
   "site_structure_mapping",

@@ -11,7 +11,7 @@ import { fnv1a32 } from "@nestor/core";
  * action, and the FNV-1a hash of the canonical message) for
  * `matchWorkHistoryReviewAcknowledgment` to keep satisfying it.
  */
-export interface WorkHistoryReviewSuggestionIdentity {
+interface WorkHistoryReviewSuggestionIdentity {
   id: string;
   profileRecordId: string;
   kind: WorkHistoryReviewSuggestionKind;

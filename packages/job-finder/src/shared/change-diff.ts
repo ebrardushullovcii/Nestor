@@ -79,7 +79,7 @@ function isIdKeyedList(values: readonly unknown[]): boolean {
   return ids.every((id) => id !== null) && new Set(ids).size === ids.length;
 }
 
-export interface DiffOptions {
+interface DiffOptions {
   /** Keys never compared or undone, at any depth (timestamps, hashes). */
   ignoreKeys?: readonly string[];
   /** Words for a path in the person's terms; null falls back to the key. */
@@ -265,7 +265,7 @@ function updateAt(
   return copy;
 }
 
-export interface UndoResult<T> {
+interface UndoResult<T> {
   next: T;
   undone: ChangeEntry[];
   /** Entries left in place because the value changed again since. */

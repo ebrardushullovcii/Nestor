@@ -33,7 +33,7 @@ function toComparableName(value: string): string {
  * hirer. Empty values and repeated titles become the absence placeholder every
  * screen already knows to hide, so the Companies list stays useful.
  */
-export function resolveListingEmployer(
+function resolveListingEmployer(
   company: string | null | undefined,
   title: string,
 ): string {
@@ -64,9 +64,7 @@ const LOCATION_ABSENCE_LABEL = "Location not stated";
  * screen says the location was not stated instead of printing half a sentence
  * where a city belongs.
  */
-export function resolveListingLocation(
-  location: string | null | undefined,
-): string {
+function resolveListingLocation(location: string | null | undefined): string {
   const normalized = stripPictographGlyphs(
     normalizeListingText(location ?? ""),
   ).trim();

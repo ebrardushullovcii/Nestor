@@ -735,7 +735,7 @@ function readAliasDateText(
  * read twice (once with the year, once without) became two cards, and
  * neither carried the date.
  */
-export function splitCertificationNameYear(name: string | null): {
+function splitCertificationNameYear(name: string | null): {
   name: string | null;
   year: string | null;
 } {
@@ -1095,7 +1095,7 @@ function normalizeRecordCandidateForReconciliation(
   });
 }
 
-export const FOLDED_INTO_RECORD_REASON = "folded_into_record_candidate";
+const FOLDED_INTO_RECORD_REASON = "folded_into_record_candidate";
 
 /** Keys that name the thing a record is about, per section. */
 const LOOSE_RECORD_IDENTITY_KEYS: Readonly<Record<string, readonly string[]>> =
@@ -3246,7 +3246,7 @@ function resolveRedundantFreshStartNamePartCandidates(
 }
 
 export const DUPLICATE_LINK_REASON = "duplicate_link_candidate";
-export const EMPTY_VALUE_REASON = "empty_value_candidate";
+const EMPTY_VALUE_REASON = "empty_value_candidate";
 
 /**
  * A suggestion with nothing in it: no value, an empty string or list, or a
@@ -3254,7 +3254,7 @@ export const EMPTY_VALUE_REASON = "empty_value_candidate";
  * answer for this way (`employmentTypes: null`, "omitted"). Kept for review it
  * became an empty card whose Confirm saved nothing.
  */
-export function isEmptyCandidateValue(value: unknown): boolean {
+function isEmptyCandidateValue(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (typeof value === "string") return value.trim().length === 0;
   if (typeof value === "number" || typeof value === "boolean") return false;

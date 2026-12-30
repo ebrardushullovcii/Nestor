@@ -25,7 +25,7 @@ function instructionIdOf(grantId: string): string {
   return at < 0 ? grantId : grantId.slice(0, at);
 }
 
-export const recordInstructionTool = defineTool({
+const recordInstructionTool = defineTool({
   name: "record_instruction",
   group: "applications",
   description:
@@ -182,7 +182,7 @@ export const recordInstructionTool = defineTool({
   },
 });
 
-export const updateInstructionTool = defineTool({
+const updateInstructionTool = defineTool({
   name: "update_instruction",
   group: "applications",
   description:
@@ -259,7 +259,7 @@ export const updateInstructionTool = defineTool({
   },
 });
 
-export const listInstructionsTool = defineTool({
+const listInstructionsTool = defineTool({
   name: "list_instructions",
   group: "applications",
   description:

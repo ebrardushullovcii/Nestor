@@ -91,7 +91,7 @@ export function getAssistantSearchReadiness(
   };
 }
 
-export function resumeLevelLabel(level: ResumeLevel): string {
+function resumeLevelLabel(level: ResumeLevel): string {
   return {
     original: "Original",
     light: "Light",
@@ -109,7 +109,7 @@ export function defaultResumeLevelLabel(
   return resumeLevelLabel(resolveProfileResumeLevel(snapshot));
 }
 
-export function buildProfileDigest(
+function buildProfileDigest(
   snapshot: Pick<
     AssistantPersonalState,
     "profile" | "searchPreferences" | "settings"
@@ -209,7 +209,7 @@ const JOB_FILTER_KEYS = Object.keys(JobFilterSchema.shape);
  * the screen sends the filter rather than thousands of ids. The ids it sends
  * as ticked are then only the loaded rows; the filter is the whole choice.
  */
-export function screenSelectAll(
+function screenSelectAll(
   list: NonNullable<AssistantContextReference["list"]>,
 ): { selection: JobSelection | null } | null {
   const summary = list.filterSummary;
@@ -425,7 +425,10 @@ export function buildContextBlock(input: {
     lines.push(
       `Reversible changes (undo_change receiptId, newest first): ${input.recentReceipts
         .slice(0, 4)
-        .map((receipt) => `${receipt.id} ("${receipt.summary}", ${receipt.status})`)
+        .map(
+          (receipt) =>
+            `${receipt.id} ("${receipt.summary}", ${receipt.status})`,
+        )
         .join("; ")}`,
     );
   }

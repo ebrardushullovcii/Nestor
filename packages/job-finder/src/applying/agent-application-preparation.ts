@@ -94,7 +94,7 @@ import {
  * back into the application record that gets persisted.
  */
 
-export interface AgentApplicationPreparationInput {
+interface AgentApplicationPreparationInput {
   companion?: Parameters<typeof runApplyAgent>[0]["companion"];
   /**
    * The open application page, with its safety mechanics. Playwright's `Page`
@@ -211,7 +211,7 @@ export interface AgentApplicationPreparationInput {
   now?: () => Date;
 }
 
-export function toApplyDocuments(
+function toApplyDocuments(
   executionInput: ApplyPreparationInput,
   original?: ApplyDocument,
 ): ApplyDocument[] {
@@ -580,7 +580,7 @@ function originOf(url: string): string | null {
   }
 }
 
-export function resolveApplicationPreparationTarget(input: {
+function resolveApplicationPreparationTarget(input: {
   executionInput: ApplyPreparationInput;
   currentUrl?: string;
 }): { targetUrl: string; isContinuation: boolean } {
@@ -1071,27 +1071,6 @@ export async function runAgentApplicationPreparation(
 }
 
 /**
- * What the person would call the site this application is on.
- *
- * The name they chose for the source when they added it, when there is one;
- * otherwise the site's own address, without the "www." nobody says out loud.
- */
-export function resolveApplySiteLabel(input: {
-  targetLabel: string | null;
-  applicationUrl: string;
-}): string {
-  const chosen = input.targetLabel?.trim();
-  if (chosen) {
-    return chosen;
-  }
-  try {
-    return new URL(input.applicationUrl).hostname.replace(/^www\./iu, "");
-  } catch {
-    return "this site";
-  }
-}
-
-/**
  * Adapts the product's AI client to the shape the apply loop expects.
  *
  * Returns null when this build has no model available. That is an outage, not
@@ -1134,7 +1113,7 @@ export function toApplyLlmClient(
 }
 
 /** The conversation key for one person's applications. */
-export function applyingConversationKey(profile: { id: string }): string {
+function applyingConversationKey(profile: { id: string }): string {
   return `applying:${profile.id}`;
 }
 

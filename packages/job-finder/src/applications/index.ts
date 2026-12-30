@@ -29,8 +29,6 @@ export {
   settleAllUnsettledApplicationSends,
 } from "./uncertain-send-settlement";
 export {
-  PREPARED_APPLICATION_SNAPSHOT_CHECKPOINT_ID,
-  PreparedApplicationSnapshotSchema,
   buildPreparedApplicationSnapshot,
   buildPreparedSnapshotSendInstruction,
   embedPreparedApplicationSnapshotCheckpoint,
@@ -39,9 +37,7 @@ export {
   stripPreparedSnapshotCheckpoints,
   toFormReplayPreparedSnapshot,
   verifyPreparedResumeArtifact,
-  type PreparedApplicationSnapshot,
   type PreparedTabLivenessProbe,
-  type VerifiedResumeArtifactCheck,
 } from "../applying/prepared-application-snapshot";
 // The job's own letter in Shortlisted, by the writer Apply's letters use.
 export { writeJobCoverLetter } from "../applying/agent-application-preparation";

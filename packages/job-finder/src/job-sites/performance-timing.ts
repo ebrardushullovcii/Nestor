@@ -1,11 +1,11 @@
 type TimestampInput = string | number | Date;
 
-export interface TimelineEvent<TKey extends string> {
+interface TimelineEvent<TKey extends string> {
   timestamp: TimestampInput;
   key: TKey;
 }
 
-export interface TimelineSummary<TKey extends string> {
+interface TimelineSummary<TKey extends string> {
   totalDurationMs: number;
   firstEventMs: number | null;
   longestGapMs: number;

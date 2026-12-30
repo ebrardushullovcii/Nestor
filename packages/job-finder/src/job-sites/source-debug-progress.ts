@@ -44,7 +44,7 @@ function normalizeProgressUrl(value: string | null | undefined): string | null {
   }
 }
 
-export interface SourceDebugOpenFailureCopy {
+interface SourceDebugOpenFailureCopy {
   summary: string;
   technicalDetails: string;
 }

@@ -12,7 +12,7 @@ import type { CoverLetterPreference } from "@nestor/contracts";
  * the resume that went with it, as the exact bytes that were sent.
  */
 
-export interface ApplicationLetterRenderRequest {
+interface ApplicationLetterRenderRequest {
   text: string;
   /** The type the form insisted on, or null when it did not care. */
   fileType: "pdf" | "docx" | "txt" | null;
@@ -21,7 +21,7 @@ export interface ApplicationLetterRenderRequest {
   applicationId: string;
 }
 
-export type ApplicationLetterRenderResult =
+type ApplicationLetterRenderResult =
   | {
       ok: true;
       fileName: string;

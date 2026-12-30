@@ -107,7 +107,7 @@ export function stampGeneratedBulletContentHash(
  * section-level bullets and entry bullets, without touching any other
  * metadata.
  */
-export function stampGeneratedSectionBulletHashes(
+function stampGeneratedSectionBulletHashes(
   sections: readonly ResumeDraftSection[],
 ): ResumeDraftSection[] {
   return sections.map((section) => ({
@@ -157,7 +157,7 @@ function stripWorkArrangementQualifiers(value: string): string {
   return current;
 }
 
-export function looksLikeCleanRoleTitle(title: string): boolean {
+function looksLikeCleanRoleTitle(title: string): boolean {
   const trimmed = title.trim();
   const words = trimmed.split(/\s+/u).filter(Boolean);
   return (
@@ -553,7 +553,7 @@ export type {
   ResumeRenderSectionEntry,
 } from "@nestor/contracts";
 
-export interface ResumeRenderOptions {
+interface ResumeRenderOptions {
   includePreviewAnchors?: boolean;
 }
 

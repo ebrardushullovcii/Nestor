@@ -94,7 +94,7 @@ export interface JobSourceProbeResult extends ProbeEvidence {
   existingUrls: string[];
 }
 
-export interface ProbedSourceFacts {
+interface ProbedSourceFacts {
   canonicalUrl: string;
   detectedProvider: string | null;
   sampleJobCount: number | null;
@@ -302,7 +302,7 @@ async function readPageText(
   }
 }
 
-export function detectAntiBotResponse(
+function detectAntiBotResponse(
   statusCode: number,
   headers: Headers,
   body: string,
@@ -462,7 +462,7 @@ function collectJsonLdJobPostings(
 }
 
 /** Extracts factual schema.org JobPosting items from HTML JSON-LD blocks when present. */
-export function extractJsonLdJobSamples(html: string, pageUrl?: string) {
+function extractJsonLdJobSamples(html: string, pageUrl?: string) {
   const postings: SourceJob[] = [];
   const scriptPattern =
     /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script\s*>/giu;
@@ -616,7 +616,7 @@ function researchReader(
   };
 }
 
-export type ProbeJobSourcesUrlHandler = (input: {
+type ProbeJobSourcesUrlHandler = (input: {
   rawUrl: string;
   canonicalUrl: string;
   signal?: AbortSignal | undefined;

@@ -13,10 +13,6 @@ export * from "./resume-import/resume-import-benchmark";
 export type {
   CandidateAssetResolver,
   JobFinderDocumentManager,
-  RenderedResumeArtifact,
-  ResolvedApplicationCandidateAsset,
-  ResumeResearchAdapter,
-  ResumeResearchAdapterInput,
 } from "./shared/workspace-service-contracts";
 export type {
   ResumeRenderDocument,

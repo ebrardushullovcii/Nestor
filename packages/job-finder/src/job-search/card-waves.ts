@@ -2,7 +2,7 @@ import type { ListingCard } from "@nestor/contracts";
 import { abortable } from "./async";
 import { reportSelfLimitHit } from "@nestor/core";
 
-export interface CardWaveQueue {
+interface CardWaveQueue {
   push(cards: readonly ListingCard[]): void;
   counts(): [string, number][];
   take(sourceId: string, size: number): ListingCard[];

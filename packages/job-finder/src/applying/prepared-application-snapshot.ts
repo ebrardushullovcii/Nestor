@@ -26,7 +26,7 @@ import { resolveSendResume } from "./verified-upload-receipts";
  * Storing this inside existing `execution_json` preserves snapshot durability
  * across restarts with zero DB schema or contract edits.
  */
-export const PREPARED_APPLICATION_SNAPSHOT_CHECKPOINT_ID =
+const PREPARED_APPLICATION_SNAPSHOT_CHECKPOINT_ID =
   "prepared_application_snapshot_v1";
 
 const SECRET_QUESTION_PATTERN =
@@ -58,7 +58,7 @@ const PreparedSnapshotAttachmentSchema = z.object({
   savedSha256: z.string().optional(),
 });
 
-export const PreparedApplicationSnapshotSchema = z.object({
+const PreparedApplicationSnapshotSchema = z.object({
   version: z.literal(1),
   jobUrl: z.string().min(1),
   formUrl: z.string().nullable(),
@@ -71,7 +71,7 @@ export const PreparedApplicationSnapshotSchema = z.object({
   preparedAt: z.string().min(1),
 });
 
-export type PreparedApplicationSnapshot = z.infer<
+type PreparedApplicationSnapshot = z.infer<
   typeof PreparedApplicationSnapshotSchema
 >;
 
@@ -80,7 +80,7 @@ export interface PreparedTabLivenessProbe {
   reason: string;
 }
 
-export interface VerifiedResumeArtifactCheck {
+interface VerifiedResumeArtifactCheck {
   ok: boolean;
   sha256?: string;
   reason?: string;

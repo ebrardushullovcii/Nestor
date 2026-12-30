@@ -1,10 +1,7 @@
-import {
-  type NeedsYouTask,
-  reusableAnswerCountry,
-} from "@nestor/contracts";
+import { type NeedsYouTask, reusableAnswerCountry } from "@nestor/contracts";
 import type { AssistantHostPorts } from "./ports";
 
-export interface SavedAnswerBaseline {
+interface SavedAnswerBaseline {
   id: number;
   updatedAt: string;
   answer: string;
