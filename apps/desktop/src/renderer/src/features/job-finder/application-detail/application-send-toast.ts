@@ -57,7 +57,10 @@ function postSendToast(
 /** Apply's own record of one job's application, kept current as Apply works. */
 export function useApplicationWork(jobId: number | null) {
   const { dismissToast } = useToast();
-  const [details, setDetails] = useState<ApplicationDetails | null>(null);
+  const [result, setResult] = useState<{
+    jobId: number;
+    details: ApplicationDetails | null;
+  } | null>(null);
   const latest = useRef(jobId);
   latest.current = jobId;
   const dirtyWhileHidden = useRef(false);
@@ -72,20 +75,30 @@ export function useApplicationWork(jobId: number | null) {
     dirtyWhileHidden.current = false;
     if (id === null) return;
     const read = ++asked.current;
-    const [row] = await window.nestor.jobFinder.applicationsForJobs({
-      jobIds: [id],
-    });
-    const next = row
-      ? await window.nestor.jobFinder.getApplicationDetails({ id: row.id })
-      : null;
-    if (latest.current !== id || read < shown.current) return;
-    shown.current = read;
-    setDetails(next);
+    try {
+      const [row] = await window.nestor.jobFinder.applicationsForJobs({
+        jobIds: [id],
+      });
+      const details = row
+        ? await window.nestor.jobFinder.getApplicationDetails({ id: row.id })
+        : null;
+      if (latest.current !== id || read < shown.current) return;
+      shown.current = read;
+      setResult({ jobId: id, details });
+    } catch {
+      // The tracker can still show its own record if Apply's read fails.
+      // Keep any Apply record already drawn for this job during a refresh.
+      if (latest.current !== id || read !== asked.current) return;
+      shown.current = read;
+      setResult((current) =>
+        current?.jobId === id ? current : { jobId: id, details: null },
+      );
+    }
   }, []);
 
   useEffect(() => {
-    setDetails(null);
-    void load().catch(() => undefined);
+    setResult(null);
+    void load();
   }, [jobId, load]);
 
   useEffect(
@@ -108,14 +121,20 @@ export function useApplicationWork(jobId: number | null) {
         activeSendToastScope = null;
       }
     }
-    onShownChange.current = () => void load().catch(() => undefined);
-    if (dirtyWhileHidden.current) void load().catch(() => undefined);
+    onShownChange.current = () => void load();
+    if (dirtyWhileHidden.current) void load();
     return () => {
       onShownChange.current = null;
     };
   }, [dismissToast, jobId, load]);
 
-  return details?.application.jobId === jobId ? details : null;
+  return {
+    loaded: result?.jobId === jobId,
+    details:
+      result?.details?.application.jobId === jobId
+        ? (result?.details ?? null)
+        : null,
+  };
 }
 
 export function useViewedApplication({

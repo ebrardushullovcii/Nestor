@@ -41,7 +41,7 @@ export function ApplicationDraftDisclosures({
               onClick={() => void refill()}
               pending={busy === "refill"}
               size="toolbar"
-              variant="outline"
+              variant="soft"
             >
               <Sparkles aria-hidden />
               Refill for review
@@ -65,7 +65,7 @@ export function ApplicationDraftDisclosures({
               onClick={() => void reopen()}
               pending={busy === "reopen"}
               size="toolbar"
-              variant="outline"
+              variant="soft"
             >
               <RotateCcw aria-hidden />
               Reopen for checking
@@ -109,7 +109,7 @@ export function ApplicationMoreActions({
           onClick={() => void settle(true)}
           pending={busy === "sent"}
           size="toolbar"
-          variant="outline"
+          variant="soft"
         >
           <Check aria-hidden />
           It went through
@@ -120,7 +120,7 @@ export function ApplicationMoreActions({
         onClick={() => void settle(false)}
         pending={busy === "not_sent"}
         size="toolbar"
-        variant="outline"
+        variant="soft"
       >
         <X aria-hidden />
         It didn’t go through

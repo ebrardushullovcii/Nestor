@@ -122,7 +122,7 @@ export function PendingReceiptCheck({
           </Button>
           <Button
             size="toolbar"
-            variant="outline"
+            variant="soft"
             onClick={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
           >
             Open AI settings

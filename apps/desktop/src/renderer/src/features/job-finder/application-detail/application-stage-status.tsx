@@ -100,7 +100,7 @@ export function StageStatus(props: StageStatusProps) {
                 : "Log interview status and optional notes"
             }
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             {roundButtonLabel}
           </Button>
@@ -113,7 +113,7 @@ export function StageStatus(props: StageStatusProps) {
             size="toolbar"
             title="Close as No reply (receipts and history are preserved)"
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             Mark no reply
           </Button>
@@ -126,7 +126,7 @@ export function StageStatus(props: StageStatusProps) {
             size="toolbar"
             title="Archive out of the active queue (receipts and history are preserved)"
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             <Archive aria-hidden />
             Archive

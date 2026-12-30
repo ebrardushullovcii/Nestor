@@ -55,7 +55,7 @@ export function ApplicationBulkActions({
           }}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           <ArchiveRestore aria-hidden />
           Restore
@@ -76,7 +76,7 @@ export function ApplicationBulkActions({
           size="toolbar"
           title="Close selected applications as No reply (receipts kept)"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           Mark no reply
         </Button>
@@ -96,7 +96,7 @@ export function ApplicationBulkActions({
           size="toolbar"
           title="Archive inactive or closed applications (receipts and history are preserved)"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           <Archive aria-hidden />
           Archive

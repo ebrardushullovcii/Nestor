@@ -57,7 +57,7 @@ export function useBoardCheckNoticeRow(
     icon: <ListChecks aria-hidden className="size-3.5 shrink-0 text-primary" />,
     message: `${count === 1 ? "1 new update" : `${count} new updates`} from job boards`,
     actions: (
-      <Button variant="outline" size="xs" onClick={onReview}>
+      <Button variant="ghost" size="xs" onClick={onReview}>
         Review board changes
       </Button>
     ),

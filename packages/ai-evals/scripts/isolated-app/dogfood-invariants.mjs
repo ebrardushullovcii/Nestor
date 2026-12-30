@@ -17633,11 +17633,18 @@ export async function runGateC_GeometryVisual({
           runInv("gate_c_surface_calm_and_toolbar_budget"))
       ) {
         if (runInv("gate_c_control_geometry_and_dividers")) {
-          const saveViewBtn = page
-            .locator('main button[aria-label="Save view"]:visible')
+          const viewOptions = page
+            .getByRole("button", { name: "View options", exact: true })
             .first();
-          if ((await saveViewBtn.count().catch(() => 0)) > 0) {
-            await saveViewBtn.click({ timeout: 5_000 }).catch(() => {});
+          if ((await viewOptions.count().catch(() => 0)) > 0) {
+            await viewOptions.click({ timeout: 5_000 });
+            await page
+              .getByRole("menu", { name: "View options" })
+              .getByRole("menuitem", { name: "Save view", exact: true })
+              .click({ timeout: 5_000 });
+            await page
+              .getByRole("textbox", { name: "Name this view" })
+              .waitFor({ timeout: 5_000 });
             await waitForUiSettled(page, { frames: 2 });
             await runGeometryAndDividerAudit("Applications:SaveView");
             const cancelBtn = page

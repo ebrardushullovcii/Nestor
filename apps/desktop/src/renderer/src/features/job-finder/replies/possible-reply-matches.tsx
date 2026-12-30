@@ -18,7 +18,7 @@ function SettledPossibleMatch({ entry }: { entry: SettledMatch }) {
   return (
     <li
       key={entry.match.id}
-      className="flex flex-col items-center justify-center gap-2 rounded-(--radius-field) border border-dashed border-(--surface-panel-border) bg-(--surface-panel) px-4 py-4 text-center text-foreground-soft break-words"
+      className="flex flex-col items-center justify-center gap-2 rounded-(--radius-field) bg-(--surface-well) px-4 py-4 text-center text-foreground-soft break-words"
       data-settled-match={entry.action}
       style={
         entry.minHeight ? { minHeight: `${entry.minHeight}px` } : undefined
@@ -101,7 +101,7 @@ function ActivePossibleMatch({
     <li
       key={match.id}
       ref={(node) => onRegisterCard(match.id, node)}
-      className="grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3 break-words"
+      className="grid gap-2 p-3 break-words"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="font-medium">
@@ -150,7 +150,7 @@ function ActivePossibleMatch({
                 aria-label={`Assign ${name} to ${company}, ${title}`}
                 disabled={busy}
                 size="compact"
-                variant="outline"
+                variant="ghost"
                 onClick={() => onSettle(match, jobId)}
               >
                 Assign
@@ -261,7 +261,7 @@ export function PossibleMatches({
           {error}
         </p>
       ) : null}
-      <ol className="grid gap-3 empty:hidden">
+      <ol className="grid divide-y divide-(--surface-panel-border) empty:hidden">
         {entries.map((entry, index) =>
           entry.kind === "settled" ? (
             <SettledPossibleMatch entry={entry} key={entry.match.id} />

@@ -103,10 +103,10 @@ export const ApplicationRow = memo(function ApplicationRow(
           </span>
           <span
             className="line-clamp-2 text-(length:--text-small) leading-5 text-foreground-soft"
-            title={tags ? `${row.title} · ${tags}` : row.title}
+            title={tags ? `${row.title} (${tags})` : row.title}
           >
             {row.title}
-            {tags ? ` · ${tags}` : ""}
+            {tags ? ` (${tags})` : ""}
           </span>
         </span>
         <ApplicationRowStage
@@ -142,7 +142,7 @@ export const ApplicationRow = memo(function ApplicationRow(
             size="toolbar"
             title="Close as No reply (receipts and history are preserved)"
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             Mark no reply
           </Button>
@@ -169,9 +169,7 @@ function ApplicationRowStage({
 }) {
   return stage ? (
     <span className="grid min-w-0 justify-items-start gap-0.5 text-(length:--text-small) leading-5">
-      {shows("status") ? (
-        <TrackerBadge className="whitespace-nowrap" status={status} />
-      ) : null}
+      {shows("status") ? <TrackerBadge status={status} /> : null}
       {narrowNext ? (
         <span
           className={cn(

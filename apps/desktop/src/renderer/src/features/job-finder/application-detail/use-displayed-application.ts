@@ -1,4 +1,7 @@
-import { type TrackedApplication } from "@nestor/contracts";
+import {
+  type ApplicationDetails,
+  type TrackedApplication,
+} from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useDetailSwitchMotion } from "@renderer/lib/motion";
 import { useApplicationWork } from "./application-work";
@@ -12,17 +15,17 @@ export function useDisplayedApplication({
 }) {
   const { application, error: readError, reload } = useApplication(props.jobId);
   const liveWork = useApplicationWork(props.jobId);
-  // Moving to another application keeps the last one drawn (inert, and
-  // marked busy) while the next one is read, usually within a frame, so the
-  // pane never blinks to a placeholder between two applications. A read
-  // still going after the placeholder's own wait (120 ms) shows the new
-  // one's title over the placeholder instead, so a slow read never leaves
-  // the previous application up as if it were the one picked. A read that
-  // fails, or no application picked, never shows the previous one.
-  const shownRef = useRef<TrackedApplication | null>(null);
+  // Hold the last complete pane while both reads settle. The Apply record
+  // decides whether the header or the submission section owns the resume
+  // and listing controls, so the new detail needs both before it first paints.
+  const shownRef = useRef<{
+    application: TrackedApplication;
+    work: ApplicationDetails | null;
+  } | null>(null);
   const current =
-    application && application.job.id === props.jobId ? application : null;
-  if (current) shownRef.current = current;
+    application?.job.id === props.jobId && liveWork.loaded ? application : null;
+  if (current)
+    shownRef.current = { application: current, work: liveWork.details };
   if (props.jobId === null || (readError && !current)) shownRef.current = null;
   const reading = current === null && props.jobId !== null && !readError;
   const [heldTooLong, setHeldTooLong] = useState<number | null>(null);
@@ -35,14 +38,17 @@ export function useDisplayedApplication({
     };
   }, [reading, props.jobId]);
   const holdOver = reading && heldTooLong === props.jobId;
-  const shown = current ?? (holdOver ? null : shownRef.current);
+  const snapshot = holdOver ? null : shownRef.current;
+  const shown = snapshot?.application ?? null;
   const stale = shown !== null && shown !== current;
-  // Its record, read for the same job only: one read for the next job can
-  // land before that job's application does.
-  const work =
-    liveWork && liveWork.application.jobId === shown?.job.id ? liveWork : null;
-
-  return { shown, readError, reload, holdOver, work, stale };
+  return {
+    shown,
+    readError,
+    reload,
+    holdOver,
+    work: snapshot?.work ?? null,
+    stale,
+  };
 }
 
 export function useApplicationDetailMotion({

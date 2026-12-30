@@ -2,9 +2,12 @@ import type { useApplicationsReplyTracking } from "./use-applications-reply-trac
 
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Download, ListChecks, Loader2, MailCheck } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { NO_SELECTION, SELECTING, plural } from "../lists";
+import { ActionMenu } from "../shared/action-menu";
+import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
 import { ReplyTracking } from "../replies/reply-tracking";
 import { NO_FILTER } from "./application-list-filter";
 import type {
@@ -39,6 +42,8 @@ export function ApplicationsHeaderActions({
   } = replies;
   const { activeId, setSelection, setActiveId, setSheetOpen } = selectionState;
   const { dueCount, hasSentApplications } = counts;
+  const [actionsOpen, setActionsOpen] = useState(false);
+  useEffectWhileKeptRouteShown(() => () => setActionsOpen(false), []);
   return (
     <>
       {dueCount > 0 && !filter.due ? (
@@ -48,24 +53,23 @@ export function ApplicationsHeaderActions({
           size="toolbar"
           title={`Follow up on ${plural(dueCount, "application")}`}
           // With an application open, its own action leads.
-          variant={activeId === null ? "primary" : "outline"}
+          variant={activeId === null ? "primary" : "soft"}
         >
           <span className="truncate">
             Follow up on {plural(dueCount, "application")}
           </span>
         </Button>
       ) : null}
-      <div className="inline-flex items-center">
+      <div className="inline-flex items-center gap-1">
         {hasSentApplications ? (
           <HintTip content="Check mailbox for employer replies">
             <Button
-              className="rounded-r-none"
               aria-busy={replyCheck.isRunning || undefined}
               data-check-replies
               disabled={replyCheck.isRunning}
               onClick={() => void replyCheck.checkReplies()}
               size="toolbar"
-              variant="outline"
+              variant="ghost"
             >
               {replyCheck.isRunning ? (
                 <Loader2 aria-hidden className="animate-spin" />
@@ -103,16 +107,21 @@ export function ApplicationsHeaderActions({
           }}
         />
       </div>
-      <Button
-        onClick={() => void exportCsv()}
-        size="toolbar"
-        title="Export CSV"
-        variant="outline"
-      >
-        <Download aria-hidden />
-        {/* Labeled at every width, like its neighbours. */}
-        Export
-      </Button>
+      <ActionMenu
+        label="Application actions"
+        onOpenChange={setActionsOpen}
+        open={actionsOpen}
+        title="Application actions"
+        actions={[
+          {
+            label: "Export",
+            icon: Download,
+            title: "Export CSV",
+            onSelect: () => void exportCsv(),
+            restoreFocus: true,
+          },
+        ]}
+      />
       {prefs.layout === "board" ? (
         // Bulk work across stages happens in the list: Select on
         // the board opens the list in select mode, filters kept.

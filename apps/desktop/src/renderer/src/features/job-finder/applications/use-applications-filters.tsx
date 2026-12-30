@@ -63,7 +63,7 @@ export function useApplicationsFilters(
     typeof useApplicationsListInteractions
   >["visibleGroups"],
 ) {
-  const { prefs, setPrefs, filter, setFilter } = view;
+  const { prefs, filter, setFilter } = view;
   const { list, groupId, counts, stageCounts, archivedCount, total } = model;
   const { activityCounts, naming } = chrome;
   const { searchInput } = applicationSearchInput({ setFilter, filter });
@@ -99,8 +99,6 @@ export function useApplicationsFilters(
     <ApplicationsListToolbar
       naming={naming}
       searchInput={searchInput}
-      prefs={prefs}
-      setPrefs={setPrefs}
       setFilter={setFilter}
       filter={filter}
       filterTools={filterTools}

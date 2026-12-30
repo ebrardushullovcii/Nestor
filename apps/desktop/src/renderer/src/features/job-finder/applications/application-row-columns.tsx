@@ -56,9 +56,8 @@ export function ApplicationColumnHeaders(props: {
  * card of its own), with the columns the person chose.
  */
 /**
- * The status column fits the longest status chip ("Sent? Check the site",
- * "Filling in the form") whole, at every width: the company and title
- * truncate first, a chip never does.
+ * Common status labels fit on one line. A longer interview or assessment
+ * status can wrap in its own column.
  */
 export function applicationRowGridClassName(stage: boolean, timing: boolean) {
   return cn(

@@ -1,9 +1,4 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
-import {
-  FILTER_CHIP_ACTIVE_CLASS,
-  FILTER_CHIP_CLASS,
-  FILTER_CHIP_XS_CLASS,
-} from "@renderer/components/ui/chip";
 import { CountFigure } from "../lists";
 import { cn } from "@renderer/lib/cn";
 
@@ -31,10 +26,13 @@ export function FilterChip(props: {
         }
         data-stage-count={props.stageCount}
         className={cn(
-          props.toolbar ? FILTER_CHIP_CLASS : FILTER_CHIP_XS_CLASS,
-          !props.toolbar &&
-            "@max-[62rem]/filters:gap-1 @max-[62rem]/filters:px-1.5",
-          props.active && FILTER_CHIP_ACTIVE_CLASS,
+          "inline-flex shrink-0 items-center gap-1.5 rounded-(--radius-small) px-2.5 text-(length:--text-small) leading-5 font-medium whitespace-nowrap outline-none hover:bg-accent hover:text-foreground focus-visible:z-10 focus-ring",
+          props.toolbar
+            ? "h-8"
+            : "h-6 @max-[62rem]/filters:gap-1 @max-[62rem]/filters:px-1.5",
+          props.active
+            ? "text-foreground shadow-[inset_0_-2px_var(--row-selected-bar)]"
+            : "text-foreground-soft",
         )}
         onClick={props.onClick}
         type="button"

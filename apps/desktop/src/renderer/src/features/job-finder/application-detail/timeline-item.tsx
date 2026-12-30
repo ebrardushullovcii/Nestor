@@ -1,6 +1,5 @@
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { useToast } from "@renderer/components/ui/toast";
-import { cn } from "@renderer/lib/cn";
 import { formatDay } from "./tracker-format";
 import type { TimelineItemProps } from "./timeline-item-props";
 import { useTrackerChangeToast } from "./tracker-change-toast";
@@ -60,13 +59,7 @@ export function TimelineItem(props: TimelineItemProps) {
     ? currentEventStatus === "cancelled"
     : event.doneAt !== null;
   return (
-    <li
-      className={cn(
-        "flex items-start gap-3 rounded-(--radius-field) px-2 py-1.5 text-sm",
-        event.kind !== "status" && "border border-(--surface-panel-border)",
-      )}
-      ref={keepItem}
-    >
+    <li className="flex items-start gap-3 px-2 py-2 text-sm" ref={keepItem}>
       {dated ? (
         <Checkbox
           aria-label={`${event.title} done`}

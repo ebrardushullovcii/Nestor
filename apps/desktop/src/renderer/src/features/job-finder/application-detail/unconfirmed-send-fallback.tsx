@@ -82,7 +82,7 @@ export function UnconfirmedSendFallback(props: {
             disabled={busy !== null}
             onClick={() => openUrlInJobFinderBrowser(listingUrl)}
             size="toolbar"
-            variant={canCheck ? "outline" : "primary"}
+            variant={canCheck ? "soft" : "primary"}
           >
             <ExternalLink aria-hidden />
             Check site
@@ -95,7 +95,7 @@ export function UnconfirmedSendFallback(props: {
               onClick={() => void settle(true)}
               pending={busy === "sent"}
               size="toolbar"
-              variant="outline"
+              variant="soft"
             >
               <Check aria-hidden />
               It went through
@@ -105,7 +105,7 @@ export function UnconfirmedSendFallback(props: {
               onClick={() => void settle(false)}
               pending={busy === "not_sent"}
               size="toolbar"
-              variant="outline"
+              variant="soft"
             >
               <X aria-hidden />
               It didn’t go through

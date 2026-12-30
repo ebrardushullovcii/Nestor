@@ -56,7 +56,7 @@ export function RecordJumps(props: { letter: boolean; answers: number }) {
           onClick={(event) => jump(event.currentTarget, section)}
           size="xs"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           {JUMP_LABEL[section]}
           {section === "answers" ? (

@@ -36,7 +36,7 @@ function ReplyChangeRow({
           entry.minHeight ? { minHeight: `${entry.minHeight}px` } : undefined
         }
       >
-        <div className="flex w-full items-center gap-2.5 rounded-(--radius-field) border border-dashed border-(--surface-panel-border) bg-(--surface-panel) px-3 py-2 text-foreground-soft break-words">
+        <div className="flex w-full items-center gap-2.5 rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-foreground-soft break-words">
           <span
             aria-hidden
             className="flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-foreground-muted"
@@ -110,7 +110,7 @@ function ReplyChangeRow({
         aria-describedby={`current-${change.undoId}-${change.jobId}`}
         disabled={busy}
         size="compact"
-        variant="outline"
+        variant="ghost"
         onClick={() => void undo(change)}
       >
         <Undo2 aria-hidden />

@@ -84,7 +84,7 @@ export function useReplyCheckNoticeRows(
       onClick={() => void navigate("/job-finder/settings#settings-ai-behavior")}
       size="xs"
       type="button"
-      variant="outline"
+      variant="soft"
     >
       <Settings aria-hidden />
       AI settings
@@ -137,7 +137,7 @@ export function useReplyCheckNoticeRows(
               onClick={openBrowser}
               size="xs"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               <ExternalLink aria-hidden />
               Open Browser
@@ -218,7 +218,7 @@ function replyCheckErrorRows({
               onClick={openBrowser}
               size="xs"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               <ExternalLink aria-hidden />
               Open Browser
