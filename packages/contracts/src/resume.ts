@@ -1096,7 +1096,6 @@ export const ResumeExportArtifactSchema = z.object({
   exportedAt: IsoDateTimeSchema,
   isApproved: z.boolean().default(false),
 });
-export type ResumeExportArtifact = z.infer<typeof ResumeExportArtifactSchema>;
 
 export const ResumeAssistantProposalStatusSchema = z.enum([
   "none",

@@ -1,11 +1,6 @@
-import {
-  formatEmployerLabelFromSlug,
-  sanitizeEmployerLabel,
-} from "./job-finder-intelligence";
-import type { SavedJob } from "./discovery";
+import { formatEmployerLabelFromSlug } from "./job-finder-intelligence";
 
 const EMPLOYER_ABSENCE_LABEL_PATTERN = /^employer not stated$/i;
-const LOCATION_ABSENCE_LABEL_PATTERN = /^location not stated$/i;
 
 /**
  * Infers an employer label from `/company/{slug}/…` listing URLs so stored
@@ -56,32 +51,4 @@ export function isEmployerAbsenceLabel(
   value: string | null | undefined,
 ): boolean {
   return EMPLOYER_ABSENCE_LABEL_PATTERN.test((value ?? "").trim());
-}
-
-export function isLocationAbsenceLabel(
-  value: string | null | undefined,
-): boolean {
-  return LOCATION_ABSENCE_LABEL_PATTERN.test((value ?? "").trim());
-}
-
-export function resolveSavedJobCompany(
-  job: Pick<SavedJob, "company" | "canonicalUrl">,
-): string {
-  const sanitized = sanitizeEmployerLabel(job.company);
-  if (sanitized) {
-    return sanitized;
-  }
-
-  return inferEmployerFromCanonicalUrl(job.canonicalUrl) ?? job.company.trim();
-}
-
-export function resolveSavedJobLocation(
-  job: Pick<SavedJob, "location">,
-): string | null {
-  const location = job.location.trim();
-  if (!location || isLocationAbsenceLabel(location)) {
-    return null;
-  }
-
-  return location;
 }

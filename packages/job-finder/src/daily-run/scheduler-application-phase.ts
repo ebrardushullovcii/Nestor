@@ -71,9 +71,7 @@ function countActiveApplications(
   return active;
 }
 
-export function isBlockedPreGateDecision(
-  decision: DailyRunPreGateDecision,
-): boolean {
+function isBlockedPreGateDecision(decision: DailyRunPreGateDecision): boolean {
   return (
     decision === "site_quota_cooldown" || decision === "employer_pacing_limit"
   );

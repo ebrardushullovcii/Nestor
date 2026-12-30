@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
-import { ResumeDraftBulletSchema } from "@nestor/contracts";
+import { ResumeDraftBulletSchema, ResumeDraftSchema } from "@nestor/contracts";
 import { createSeed } from "../test-fixtures";
-import { seedResumeDraft } from "./resume-seed-draft";
 import { areNearDuplicateResumeLines } from "./resume-line-duplicates";
 import { validateResumeDraft } from "./resume-workspace-helpers";
 import { normalizeText } from "../shared/shared";
@@ -9,10 +8,24 @@ import { normalizeText } from "../shared/shared";
 test("indexed duplicate warnings agree with the original pairwise rule", () => {
   const seed = createSeed();
   const job = seed.savedJobs[0]!;
-  const draft = seedResumeDraft({
-    profile: seed.profile,
-    job,
+  const updatedAt = "2026-10-23T00:00:00.000Z";
+  const draft = ResumeDraftSchema.parse({
+    id: "draft",
+    jobId: job.id,
+    status: "draft",
     templateId: "classic_ats",
+    sections: [
+      {
+        id: "skills",
+        kind: "skills",
+        label: "Skills",
+        origin: "user_edited",
+        sortOrder: 0,
+        updatedAt,
+      },
+    ],
+    createdAt: updatedAt,
+    updatedAt,
   });
   const lines = [
     "a",

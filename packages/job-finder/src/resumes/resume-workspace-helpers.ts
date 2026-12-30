@@ -158,4 +158,3 @@ function appendClaimIssues(
 }
 
 export { applyPatchToResumeDraft } from "./resume-workspace-patches";
-export { buildTailoredResumeTextFromResumeDraft } from "./resume-render-document";

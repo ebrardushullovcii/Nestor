@@ -14,11 +14,7 @@ export type {
   CandidateAssetResolver,
   JobFinderDocumentManager,
 } from "./shared/workspace-service-contracts";
-export type {
-  ResumeRenderDocument,
-  ResumeRenderSection,
-  ResumeRenderSectionEntry,
-} from "./resumes/resume-render-document";
+export type { ResumeRenderDocument } from "./resumes/resume-render-document";
 export { describeApplicationPreparationProgress } from "./applying/application-preparation-progress";
 
 // The app assistant (ADR 0037, 0038, 0039).

@@ -2,9 +2,6 @@ import {
   type ResumeDraftSection,
   type ResumeDraft,
   type CandidateProfile,
-  type SavedJob,
-  buildResumeDraftIdentity,
-  buildResumeContactItems,
   type ResumeRenderDocument,
   buildResumeRenderHeader,
 } from "@nestor/contracts";
@@ -64,11 +61,7 @@ function toSectionPreviewLines(
   return lines;
 }
 
-export type {
-  ResumeRenderDocument,
-  ResumeRenderSection,
-  ResumeRenderSectionEntry,
-} from "@nestor/contracts";
+export type { ResumeRenderDocument } from "@nestor/contracts";
 
 interface ResumeRenderOptions {
   includePreviewAnchors?: boolean;
@@ -87,35 +80,6 @@ export function buildPreviewSectionsFromResumeDraft(
       lines: toSectionPreviewLines(section, draft),
     }))
     .filter((section) => section.lines.length > 0);
-}
-
-export function buildTailoredResumeTextFromResumeDraft(
-  profile: CandidateProfile,
-  job: SavedJob,
-  draft: ResumeDraft,
-): string {
-  const identity = draft.identity ?? buildResumeDraftIdentity(profile);
-  const sections = buildPreviewSectionsFromResumeDraft(draft)
-    .map((section) => `${section.heading}\n${section.lines.join("\n")}`)
-    .join("\n\n");
-
-  return [
-    identity.fullName,
-    identity.headline,
-    joinCompact(
-      [
-        identity.location,
-        ...buildResumeContactItems(identity).map((item) => item.text),
-      ],
-      " | ",
-    ),
-    "",
-    `${job.title} at ${job.company}`,
-    "",
-    sections,
-  ]
-    .filter((value): value is string => Boolean(value && value.trim()))
-    .join("\n");
 }
 
 export function buildResumeRenderDocument(

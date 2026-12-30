@@ -3,34 +3,30 @@ import type { JobPosting } from "./discovery";
 
 export const MATCH_ASSESSMENT_LOGIC_REVISION = 16;
 
-export const MATCH_ASSESSMENT_POSTING_INPUT_FIELDS = [
-  "title",
-  "company",
-  "location",
-  "workMode",
-  "seniority",
-  "employmentType",
-  "applyPath",
-  "easyApplyEligible",
-  "salaryText",
-  "detailQuality",
-  "screeningHints",
-  "summary",
-  "description",
-  "keySkills",
-  "keywordSignals",
-  "responsibilities",
-  "minimumQualifications",
-  "preferredQualifications",
-  "department",
-  "team",
-  "benefits",
-  "atsProvider",
-] as const satisfies readonly (keyof JobPosting)[];
-
-export type MatchAssessmentPostingInput = Pick<
+type MatchAssessmentPostingInput = Pick<
   JobPosting,
-  (typeof MATCH_ASSESSMENT_POSTING_INPUT_FIELDS)[number]
+  | "title"
+  | "company"
+  | "location"
+  | "workMode"
+  | "seniority"
+  | "employmentType"
+  | "applyPath"
+  | "easyApplyEligible"
+  | "salaryText"
+  | "detailQuality"
+  | "screeningHints"
+  | "summary"
+  | "description"
+  | "keySkills"
+  | "keywordSignals"
+  | "responsibilities"
+  | "minimumQualifications"
+  | "preferredQualifications"
+  | "department"
+  | "team"
+  | "benefits"
+  | "atsProvider"
 >;
 
 function createMatchAssessmentPostingInput(

@@ -61,10 +61,10 @@ export type JobIdentityInput = {
  */
 const MAX_CROSS_SOURCE_CANDIDATES = 8;
 
-export type JobIdentityAlias = DiscoveryJobIdentityAlias;
+type JobIdentityAlias = DiscoveryJobIdentityAlias;
 export type JobIdentityAliasKind = DiscoveryJobIdentityAlias["kind"];
 
-export type JobIdentityResolution<T> =
+type JobIdentityResolution<T> =
   | {
       status: "matched";
       value: T;
@@ -81,7 +81,7 @@ export type JobIdentityResolution<T> =
       matchedAliases: readonly [];
     };
 
-export type JobIdentityIndex<T extends object> = {
+type JobIdentityIndex<T extends object> = {
   add(value: T): void;
   remove(value: T): void;
   replace(previous: T, next: T): void;
@@ -190,10 +190,6 @@ export function prepareListingContent(description: string): PackedContent {
         packed: Uint8Array.from(deflateRawSync(normalized, { level: 1 })),
       }
     : null;
-}
-
-export function readPackedListingContent(packed: Uint8Array): string {
-  return inflateRawSync(packed).toString();
 }
 
 function readPreparedContent(

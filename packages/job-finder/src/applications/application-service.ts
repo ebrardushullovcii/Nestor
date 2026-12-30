@@ -178,8 +178,5 @@ function createApplicationCommands(
 export type ApplicationService = ReturnType<typeof createApplicationService>;
 export { applicationIdentity };
 export type { ApplicationServiceDeps } from "./application-service-deps";
-export {
-  readPriorSiteSendOutcomes,
-  createApplyHistoryReader,
-} from "./application-history";
+export { createApplyHistoryReader } from "./application-history";
 export { PERSON_SEND_INSTRUCTION } from "./application-form-instructions";

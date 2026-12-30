@@ -5,9 +5,6 @@ import type {
 import { normalizeKnownUrl } from "./known-posting-url";
 
 export type {
-  KnownPostingStatus,
-  KnownPostingMatch,
-  KnownPostingQuery,
   KnownPostingDetailsLookup,
   KnownJobUrlLookupWithDetails,
 } from "./known-posting-types";

@@ -92,7 +92,7 @@ export function buildResumeDraftIdentity(
   };
 }
 
-export function buildResumeContactItems(
+function buildResumeContactItems(
   identity: ResumeDraftIdentity | null | undefined,
 ): Array<{ field: ResumePreviewIdentityField; text: string }> {
   if (!identity) return [];

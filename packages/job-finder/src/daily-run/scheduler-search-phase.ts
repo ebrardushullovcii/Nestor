@@ -35,7 +35,7 @@ import type {
 } from "./scheduler-bindings";
 import { bindSchedulerOperation } from "./scheduler-operation";
 
-export function rejectedSearch(status: JobSearchStatus): boolean {
+function rejectedSearch(status: JobSearchStatus): boolean {
   return (
     status.parked?.requestRejected === true ||
     (status.search?.state === "running" &&

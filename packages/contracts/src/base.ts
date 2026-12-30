@@ -25,7 +25,7 @@ export const applicationStatusValues = [
 ] as const;
 
 export const ApplicationStatusSchema = z.enum(applicationStatusValues);
-export type ApplicationStatus = z.infer<typeof ApplicationStatusSchema>;
+type ApplicationStatus = z.infer<typeof ApplicationStatusSchema>;
 
 /**
  * True once an application has actually been prepared — a document exists and

@@ -137,7 +137,6 @@ export function createResumeWriteQueue({
     });
   }
 
-  /** A job moved off Shortlisted mid-write stops writing; it resumes if it comes back. */
   function launchDueManualWrites() {
     for (const [id, retryAt] of bookkeeping.deferredManual) {
       if (bookkeeping.running.has(id)) continue;
@@ -163,6 +162,7 @@ export function createResumeWriteQueue({
   };
 }
 
+/** A job moved off Shortlisted mid-write stops writing; it resumes if it comes back. */
 function stopWritesThatLeft(
   store: JobStore,
   bookkeeping: ReturnType<typeof createResumeBookkeeping>,
