@@ -6,7 +6,12 @@ import { readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { descendants, startTime, stillOurs } from "./common.mjs";
+import {
+  descendants,
+  madeUpKeychain,
+  startTime,
+  stillOurs,
+} from "./common.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -20,7 +25,13 @@ export function validateLaunchMode(mode, { video = false } = {}) {
 }
 
 export function nativeArgs(launch, patchPath) {
-  return ["--inspect=127.0.0.1:0", "-r", patchPath, launch.appDir];
+  return [
+    ...madeUpKeychain(launch.liveProfile),
+    "--inspect=127.0.0.1:0",
+    "-r",
+    patchPath,
+    launch.appDir,
+  ];
 }
 
 /** Compile only the existing bridge, outside out/. No desktop build is run. */

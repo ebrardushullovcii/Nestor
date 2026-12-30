@@ -30,6 +30,7 @@ import {
   step,
   stepText,
   writeState,
+  madeUpKeychain,
 } from "./common.mjs";
 import { rows, saveRows, tables } from "./sqlite.mjs";
 import { record } from "./trace.mjs";
@@ -265,6 +266,7 @@ async function startApp() {
         : await _electron.launch({
             executablePath: launch.electronPath,
             args: [
+              ...madeUpKeychain(launch.liveProfile),
               ...providerArgs(providerFixture),
               "-r",
               patchPath,
