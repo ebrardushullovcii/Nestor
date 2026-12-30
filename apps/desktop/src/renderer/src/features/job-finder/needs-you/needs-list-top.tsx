@@ -1,3 +1,4 @@
+import { NeedsListProgress } from "./needs-list-progress";
 import { NeedsEmployerFilters } from "./needs-employer-filters";
 import { NeedsListHeader } from "./needs-list-header";
 import { NeedsListNotices } from "./needs-list-notices";
@@ -52,13 +53,19 @@ export function NeedsListTop({
         {...focus}
         {...heading}
         sheet={sheet}
+        progress={
+          <NeedsListProgress
+            followUp={props.followUp}
+            applications={applications}
+            alerts={alerts}
+          />
+        }
         props={props}
       />
       <NeedsListNotices
         {...applications}
         {...alerts}
         {...actions}
-        props={props}
         tab={tab}
         navigateTo={focus.navigateTo}
         uncertainCount={uncertainCount}

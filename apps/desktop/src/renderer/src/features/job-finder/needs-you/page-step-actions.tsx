@@ -59,7 +59,7 @@ export function PageStepActions({
             disabled={disabled}
             onClick={() => void openPage(true)}
             size="sm"
-            variant="outline"
+            variant="soft"
           >
             Open in Nestor
           </Button>
@@ -69,7 +69,7 @@ export function PageStepActions({
                 disabled={disabled}
                 onClick={() => void reportResult(true)}
                 size="sm"
-                variant="outline"
+                variant="soft"
               >
                 {working === "sent" ? "Recording…" : "I sent it"}
               </Button>
@@ -77,7 +77,7 @@ export function PageStepActions({
                 disabled={disabled}
                 onClick={() => void reportResult(false)}
                 size="sm"
-                variant="outline"
+                variant="soft"
               >
                 {working === "unsent" ? "Recording…" : "It didn’t go through"}
               </Button>
@@ -89,7 +89,7 @@ export function PageStepActions({
           disabled={disabled || sourceCheck === "checking" || !!accessCheck}
           onClick={() => void checkNow()}
           size="sm"
-          variant="outline"
+          variant="soft"
         >
           {accessCheck === "queued"
             ? "Check queued"

@@ -296,7 +296,7 @@ export function FileRow(props: {
                 );
             }}
             size="compact"
-            variant="outline"
+            variant="soft"
           >
             <FolderOpen aria-hidden />
             {SHOW_FILE_LABEL}
@@ -307,7 +307,7 @@ export function FileRow(props: {
             label="Copy path"
             size="compact"
             text={file.path}
-            variant="outline"
+            variant="ghost"
           />
         </div>
       ) : null}

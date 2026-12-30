@@ -1,6 +1,7 @@
 import type { SavedFormAnswer } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import type { Dispatch, SetStateAction } from "react";
+import { ActionMenu, type MenuAction } from "../shared/action-menu";
 import { fallbackProblem } from "./option-fallback-field";
 import { describeError } from "./task-answer-copy";
 
@@ -27,6 +28,17 @@ export function SavedAnswerActions({
     onMissing?: (id: number) => void;
   };
 }) {
+  const forget: MenuAction = {
+    label: "Forget answer",
+    destructive: true,
+    onSelect: () => {
+      setBusy(true);
+      void props
+        .onForget([props.id])
+        .catch((reason) => setError(describeError(reason)))
+        .finally(() => setBusy(false));
+    },
+  };
   return (
     <div className="flex gap-2">
       {value.input !== "file" ? (
@@ -62,19 +74,11 @@ export function SavedAnswerActions({
           Save answer
         </Button>
       ) : null}
-      <Button
-        variant="outline"
+      <ActionMenu
+        label="Saved answer actions"
         disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          void props
-            .onForget([props.id])
-            .catch((reason) => setError(describeError(reason)))
-            .finally(() => setBusy(false));
-        }}
-      >
-        Forget answer
-      </Button>
+        actions={[forget]}
+      />
     </div>
   );
 }

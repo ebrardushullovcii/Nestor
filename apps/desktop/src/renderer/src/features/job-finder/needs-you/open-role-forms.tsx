@@ -20,7 +20,7 @@ export function OpenRoleForms({
       {pageRoles.map((application) => (
         <Button
           key={application.id}
-          variant="outline"
+          variant="soft"
           disabled={busy}
           onClick={() =>
             void act(async () => {

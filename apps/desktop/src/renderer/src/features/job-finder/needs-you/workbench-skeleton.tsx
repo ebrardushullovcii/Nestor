@@ -1,5 +1,5 @@
 const SKELETON_CARD =
-  "grid min-w-0 gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5";
+  "grid min-w-0 gap-4 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) p-5";
 
 /**
  * The workbench while its first read runs (every visit, 50-60 ms with a few

@@ -54,7 +54,7 @@ export function AnswerCardHeading({
         </h3>
         <div className="flex flex-wrap items-center gap-2 text-(length:--text-small) text-foreground-soft">
           <span
-            className="rounded-full bg-accent-tint px-2.5 py-0.5 font-medium text-foreground"
+            className="inline-flex min-w-0 items-center gap-2 font-medium text-foreground"
             data-unlocks
             title={
               scope !== "employer" &&
@@ -64,12 +64,18 @@ export function AnswerCardHeading({
                 : undefined
             }
           >
-            {scope === "employer"
-              ? `${group.waiting} waiting`
-              : group.linkedRechecks
-                ? `${group.unlocks} can continue · ${plural(group.linkedRechecks, "needs a recheck", "need a recheck")}`
-                : waitingBadge(group.waiting, group.unlocks, stillNeeds)}
-            {companyText ? ` · ${companyText}` : ""}
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 rounded-full bg-primary"
+            />
+            <span>
+              {scope === "employer"
+                ? `${group.waiting} waiting`
+                : group.linkedRechecks
+                  ? `${group.unlocks} can continue · ${plural(group.linkedRechecks, "needs a recheck", "need a recheck")}`
+                  : waitingBadge(group.waiting, group.unlocks, stillNeeds)}
+              {companyText ? ` · ${companyText}` : ""}
+            </span>
           </span>
           {group.closed ? <span>Posting closed</span> : null}
           {group.rechecking ? (

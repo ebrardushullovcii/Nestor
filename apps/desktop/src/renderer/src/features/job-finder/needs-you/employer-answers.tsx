@@ -4,7 +4,8 @@ import {
   type EmployerAnswerUse,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { formatDate } from "@renderer/lib/format-date";
+import { dayName } from "@renderer/lib/day-names";
+import { formatTime } from "@renderer/lib/format-date";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onApplicationChanges } from "../shared/application-changes";
 import { AnswerField } from "./answer-field";
@@ -95,7 +96,7 @@ function employerAnswerHistory(row: EmployerAnswer): string[] {
     {
       at: row.answeredAt,
       order: 0,
-      text: `Answered ${quote(row.originalAnswer)} ${formatDate(row.answeredAt)} for ${rolesLine(row) || row.employer}`,
+      text: `Answered ${quote(row.originalAnswer)} ${historyDate(row.answeredAt)} for ${rolesLine(row) || row.employer}`,
     },
   ];
   for (const role of row.roles)
@@ -103,7 +104,7 @@ function employerAnswerHistory(row: EmployerAnswer): string[] {
       lines.push({
         at: role.sentAt,
         order: 1,
-        text: `${role.title} sent ${formatDate(role.sentAt)}${
+        text: `${role.title} sent ${historyDate(role.sentAt)}${
           role.recordedAnswer !== null
             ? ` with ${quote(role.recordedAnswer)}`
             : ""
@@ -114,7 +115,7 @@ function employerAnswerHistory(row: EmployerAnswer): string[] {
       at: role.sentAt,
       order: 2,
       text: role.sentAt
-        ? `Used for ${role.title}: sent ${formatDate(role.sentAt)} with ${quote(role.answer)}`
+        ? `Used for ${role.title}: sent ${historyDate(role.sentAt)} with ${quote(role.answer)}`
         : `Used for ${role.title}: filled ${quote(role.answer)}, not sent`,
     });
   let previous = {
@@ -137,7 +138,7 @@ function employerAnswerHistory(row: EmployerAnswer): string[] {
     lines.push({
       at: change.at,
       order: 3,
-      text: `${parts.join("; ")} ${formatDate(change.at)}`,
+      text: `${parts.join("; ")} ${historyDate(change.at)}`,
     });
     previous = change;
   }
@@ -146,7 +147,7 @@ function employerAnswerHistory(row: EmployerAnswer): string[] {
     lines.push({
       at: row.editedAt,
       order: 3,
-      text: `Changed ${formatDate(row.editedAt)}`,
+      text: `Changed ${historyDate(row.editedAt)}`,
     });
   // Not sent yet: undated, after everything dated.
   return lines
@@ -228,7 +229,7 @@ export function EmployerAnswersSection(props: {
           {inUse.length ? (
             <ul
               aria-label="Answers kept for one employer"
-              className="grid gap-3"
+              className="surface-panel-shell divide-y divide-(--surface-panel-border) rounded-(--radius-panel) border border-(--surface-panel-border)"
             >
               {inUse.map(item)}
             </ul>
@@ -249,7 +250,10 @@ export function EmployerAnswersSection(props: {
                 No later form uses these. Kept so you can see what was sent, or
                 restore one.
               </p>
-              <ul aria-label="Withdrawn answers" className="grid gap-3">
+              <ul
+                aria-label="Withdrawn answers"
+                className="surface-panel-shell divide-y divide-(--surface-panel-border) rounded-(--radius-panel) border border-(--surface-panel-border)"
+              >
                 {withdrawn.map(item)}
               </ul>
             </div>
@@ -329,7 +333,7 @@ export function EmployerAnswerEditor(props: {
             disabled={busy}
             onClick={() => save({ use: "withdrawn" })}
             size="sm"
-            variant="outline"
+            variant="soft"
           >
             Withdraw
           </Button>
@@ -345,4 +349,11 @@ function hostOf(origin: string) {
   } catch {
     return origin;
   }
+}
+
+function historyDate(value: string | null | undefined) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return `${dayName(date, new Date())}, ${formatTime(date)}`;
 }

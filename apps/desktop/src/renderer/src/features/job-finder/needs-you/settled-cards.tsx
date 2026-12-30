@@ -134,7 +134,7 @@ export function SettledCard(props: {
   const { settled } = props;
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-(--radius-panel) border border-dashed border-(--surface-panel-border) px-5 py-4 text-sm text-foreground-soft"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-3 surface-panel-shell rounded-(--radius-panel) border border-dashed border-(--surface-panel-border) px-5 py-4 text-sm text-foreground-soft"
       data-settled-card
       role="status"
       style={settled.height ? { minHeight: `${settled.height}px` } : undefined}

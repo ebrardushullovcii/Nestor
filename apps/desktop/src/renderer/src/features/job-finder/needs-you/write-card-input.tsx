@@ -59,7 +59,7 @@ export function WriteCardInput({
           <Button
             disabled={disabled}
             onClick={() => save(value)}
-            variant="outline"
+            variant="soft"
           >
             Retry with {fileName}
           </Button>
@@ -75,7 +75,7 @@ export function WriteCardInput({
       <Button
         disabled={disabled}
         onClick={() => void onSite("open")}
-        variant={upload ? "outline" : "primary"}
+        variant="soft"
       >
         {working === "open" ? "Opening…" : "Open page"}
       </Button>
@@ -83,7 +83,7 @@ export function WriteCardInput({
         <Button
           disabled={disabled}
           onClick={() => save(STEP_PRESSED_ANSWER)}
-          variant="outline"
+          variant="soft"
         >
           I pressed it, continue
         </Button>
@@ -91,7 +91,7 @@ export function WriteCardInput({
         <Button
           disabled={disabled}
           onClick={() => save(UPLOAD_ATTACHED_ANSWER)}
-          variant="outline"
+          variant="soft"
         >
           It's attached
         </Button>

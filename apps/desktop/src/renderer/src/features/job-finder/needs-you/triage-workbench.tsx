@@ -1,4 +1,3 @@
-import { AnswerProgress } from "./answer-progress";
 import { AnswerTogether } from "./answer-together";
 import { ParkedNeedsItems } from "./parked-needs-items";
 import { TriageQuickActions } from "./triage-quick-actions";
@@ -43,11 +42,6 @@ export function TriageWorkbench(props: TriageWorkbenchProps) {
           }}
         />
       )}
-      <AnswerProgress
-        recipients={recipients}
-        onDismiss={() => props.followUp.dismiss(recipients)}
-        retained={props.followUp.retained}
-      />
       {props.notices}
       {empty && (!props.notices || triage.parked.length > 0) ? (
         <p className="py-10 text-center text-foreground-soft" role="status">

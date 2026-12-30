@@ -41,7 +41,7 @@ export function NeedsWorkbenchBody({
       {error && !triage ? (
         <div className="grid justify-items-start gap-3 py-10" role="alert">
           <p>{error}</p>
-          <Button onClick={() => void refresh()} variant="outline">
+          <Button onClick={() => void refresh()} variant="soft">
             Try again
           </Button>
         </div>
@@ -73,7 +73,7 @@ export function NeedsWorkbenchBody({
                     <span>Couldn’t refresh Needs you. {error}</span>
                     <Button
                       onClick={() => void refresh()}
-                      variant="outline"
+                      variant="soft"
                       size="sm"
                     >
                       Try again

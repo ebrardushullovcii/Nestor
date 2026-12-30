@@ -2,7 +2,7 @@ import { type NeedsYouTriage, type WaitingQuestion } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { AnswerProgress, type AnswerFollowUp } from "./answer-progress";
+import type { AnswerFollowUp } from "./answer-progress";
 import { RoleAnswers } from "./role-answers";
 import { describeError } from "./task-answer-copy";
 import { WaitingRoleList } from "./waiting-role-list";
@@ -60,15 +60,10 @@ export function QuestionsByApplication({
   }, [navigate, refresh]);
   return (
     <div data-needs-by-application className="grid min-w-0 gap-4 pb-16">
-      <AnswerProgress
-        recipients={followUp.recipients}
-        onDismiss={() => followUp.dismiss(followUp.recipients)}
-        retained={followUp.retained}
-      />
       {error || failure ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
           <span>Couldn't refresh application steps. {error || failure}</span>
-          <Button size="sm" variant="outline" onClick={() => void refresh()}>
+          <Button size="sm" variant="soft" onClick={() => void refresh()}>
             Try again
           </Button>
         </div>
@@ -89,7 +84,7 @@ export function QuestionsByApplication({
         ) : (
           <div className="grid justify-items-start gap-3">
             <p>This application has no steps here now.</p>
-            <Button variant="outline" onClick={back}>
+            <Button variant="soft" onClick={back}>
               All applications
             </Button>
             <Link className="underline" to="/job-finder/actions">

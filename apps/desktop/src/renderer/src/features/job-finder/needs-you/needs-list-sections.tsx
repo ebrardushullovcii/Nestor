@@ -60,7 +60,7 @@ export function GroupHeader(props: {
         </h3>
       )}
       {props.action ? (
-        <Button onClick={props.action.onClick} size="toolbar" variant="outline">
+        <Button onClick={props.action.onClick} size="toolbar" variant="ghost">
           {props.action.label}
         </Button>
       ) : null}

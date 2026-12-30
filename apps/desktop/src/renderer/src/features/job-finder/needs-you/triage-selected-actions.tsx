@@ -52,7 +52,7 @@ export function TriageSelectedActions({
             <Button
               disabled={busy}
               size="sm"
-              variant="outline"
+              variant="ghost"
               title="Check your current Profile and saved answers. Applications can continue when their questions are answered."
               onClick={() => void bulkAction("recheck", selectedQuestions)}
             >
@@ -77,7 +77,7 @@ export function TriageSelectedActions({
             disabled={busy}
             onClick={() => void skip(chosen)}
             size="sm"
-            variant="outline"
+            variant="ghost"
           >
             Skip selected
           </Button>
@@ -85,7 +85,7 @@ export function TriageSelectedActions({
             disabled={busy}
             onClick={() => void park(chosen, true)}
             size="sm"
-            variant="outline"
+            variant="ghost"
           >
             Park
           </Button>
@@ -96,7 +96,7 @@ export function TriageSelectedActions({
           disabled={busy}
           onClick={() => void archive(archivable)}
           size="sm"
-          variant="outline"
+          variant="ghost"
         >
           Archive closed {archivable.length.toLocaleString()}
         </Button>

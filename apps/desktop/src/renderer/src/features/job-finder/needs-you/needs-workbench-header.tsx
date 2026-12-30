@@ -1,3 +1,4 @@
+import { NeedsWorkbenchProgress } from "./needs-workbench-progress";
 import type { NeedsYouTriage } from "@nestor/contracts";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { CountFigure, countText } from "../lists";
@@ -30,7 +31,15 @@ export function NeedsWorkbenchHeader({
   return (
     <div className="grid w-full min-w-0 max-w-6xl gap-2 pb-3">
       <PageHeader
-        actions={<SavedAnswersLink />}
+        actions={
+          <div className="flex shrink-0 items-center gap-2">
+            <NeedsWorkbenchProgress
+              followUp={props.followUp}
+              active={triage !== null}
+            />
+            <SavedAnswersLink />
+          </div>
+        }
         description={
           triage && work && actionable !== null && actionable > 0
             ? [

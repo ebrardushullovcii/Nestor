@@ -76,7 +76,7 @@ export function UncertainSendsCard(props: UncertainSendProps) {
     <section
       aria-label="Check uncertain sends"
       className={cn(
-        "grid rounded-(--radius-panel) border border-(--surface-panel-border) px-3",
+        "grid surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) px-3",
         showList ? "gap-2 py-2.5" : "py-2",
       )}
       data-needs-group="uncertain"

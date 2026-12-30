@@ -113,7 +113,7 @@ export function OlderWaiting(props: {
                 disabled={disabled}
                 onClick={() => void run("recheck")}
                 size="sm"
-                variant="outline"
+                variant="soft"
               >
                 {working === "recheck"
                   ? "Checking…"

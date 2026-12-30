@@ -32,7 +32,7 @@ export function TaskPaneError({
       </p>
       {conflict.current ? (
         <Button
-          variant="outline"
+          variant="soft"
           disabled={busy}
           onClick={() =>
             void act(async () => {

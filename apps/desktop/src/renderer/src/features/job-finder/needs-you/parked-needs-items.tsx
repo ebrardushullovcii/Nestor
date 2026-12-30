@@ -22,7 +22,7 @@ export function ParkedNeedsItems({
     >
       {triage.parked.map((item) => (
         <div
-          className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) px-4 py-3"
+          className="flex flex-wrap items-center justify-between gap-3 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) px-4 py-3"
           key={item.task.id}
         >
           <div className="grid min-w-0 gap-0.5">
@@ -40,7 +40,7 @@ export function ParkedNeedsItems({
               disabled={busy}
               onClick={() => void park([item.task.id], false)}
               size="sm"
-              variant="outline"
+              variant="ghost"
             >
               Unpark
             </Button>

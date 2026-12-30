@@ -32,7 +32,7 @@ export function BrowserFinishFiles({
       <p className="text-sm text-foreground-soft">{filesLeadCopy(files)}</p>
       <ul
         aria-label="Files to attach"
-        className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) border border-(--surface-panel-border)"
+        className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) bg-(--surface-well)"
       >
         {files.map((file, index) => (
           <FileRow

@@ -38,7 +38,7 @@ export function TaskBrowserStep({
       <BrowserStepHeading task={task} record={record} />
       {task.kind === "captcha" && formUrl ? (
         <div
-          className="grid min-w-0 gap-1.5 rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2.5"
+          className="grid min-w-0 gap-1.5 rounded-(--radius-field) bg-(--surface-well) px-3 py-2.5"
           data-captcha-form-url
         >
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -51,7 +51,7 @@ export function TaskBrowserStep({
               label="Copy"
               size="xs"
               text={formUrl}
-              variant="outline"
+              variant="ghost"
             />
           </div>
           <TextLink
@@ -75,7 +75,7 @@ export function TaskBrowserStep({
           {task.kind === "other" ? "Open in Nestor" : "Open in browser"}
         </Button>
         <Button
-          variant="outline"
+          variant="soft"
           disabled={busy}
           onClick={() =>
             void act(async () => {

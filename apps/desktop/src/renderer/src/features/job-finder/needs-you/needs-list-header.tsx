@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { NeedsYouCounts, needsYouWorkload } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
@@ -25,6 +26,7 @@ export function NeedsListHeader({
   allItems,
   counts,
   countsKnown,
+  progress,
 }: {
   tab: "tasks" | "saved";
   setCreating: Dispatch<SetStateAction<boolean>>;
@@ -41,6 +43,7 @@ export function NeedsListHeader({
   allItems: number;
   counts: NeedsYouCounts;
   countsKnown: boolean;
+  progress: ReactNode;
 }) {
   return (
     <>
@@ -48,7 +51,10 @@ export function NeedsListHeader({
         actions={
           tab === "tasks" ? (
             // The same plain link as Workbench and By application.
-            <SavedAnswersLink />
+            <div className="flex shrink-0 items-center gap-2">
+              {progress}
+              <SavedAnswersLink />
+            </div>
           ) : tab === "saved" ? (
             <Button
               size="sm"

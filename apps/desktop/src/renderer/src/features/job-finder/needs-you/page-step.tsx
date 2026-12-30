@@ -122,7 +122,7 @@ export function PageStep(props: {
                 Try again
               </Button>
               <Button
-                variant="outline"
+                variant="soft"
                 size="sm"
                 onClick={() =>
                   void navigate(`/job-finder/applications?jobId=${jobId}`)
