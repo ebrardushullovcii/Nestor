@@ -47,7 +47,7 @@ export function SourceLeadRow({
         </span>
         <Button
           size="sm"
-          variant="outline"
+          variant="ghost"
           aria-expanded={previews.expanded === site.url}
           aria-label={`${previews.expanded === site.url ? "Hide" : "Preview"} openings at ${site.label}`}
           aria-description={

@@ -97,7 +97,7 @@ function SourceLeadPreviewControls({
       {onlyPicked && checkedCount > 0 && (
         <Button
           size="sm"
-          variant="outline"
+          variant="ghost"
           disabled={busy}
           onClick={() => setComparing(true)}
         >
@@ -155,7 +155,7 @@ function SourceLeadPager({
       </Button>
       <Button
         size="sm"
-        variant="outline"
+        variant="ghost"
         disabled={busy || !page.nextCursor}
         onClick={() => setPages([...pages, page.nextCursor])}
       >

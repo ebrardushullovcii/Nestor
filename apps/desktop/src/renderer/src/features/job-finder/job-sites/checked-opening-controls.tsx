@@ -12,8 +12,6 @@ import {
 } from "@renderer/components/ui/select";
 import { HintTip } from "@renderer/components/ui/tooltip";
 
-import { OPENINGS_PAGER_BUTTON_CLASS } from "./source-openings";
-
 import type {
   CheckedOpeningsProps as Props,
   OpeningFilter as Filter,
@@ -175,7 +173,7 @@ export function CheckedOpeningActions({
           title="Ask about selected"
           className="px-1.5 @min-[22rem]/openings:px-2"
           size="xs"
-          variant="outline"
+          variant="ghost"
           disabled={busy || checking}
           onClick={() => onAsk(boards)}
         >
@@ -242,8 +240,7 @@ export function CheckedOpeningFooter({
         <div className="flex shrink-0 items-center gap-1">
           <Button
             size="xs"
-            variant="outline"
-            className={OPENINGS_PAGER_BUTTON_CLASS}
+            variant="ghost"
             disabled={busy || !current}
             onClick={(event) => {
               pager.hold(event.currentTarget);
@@ -254,8 +251,7 @@ export function CheckedOpeningFooter({
           </Button>
           <Button
             size="xs"
-            variant="outline"
-            className={OPENINGS_PAGER_BUTTON_CLASS}
+            variant="ghost"
             disabled={busy || end === list.length}
             onClick={(event) => {
               pager.hold(event.currentTarget);

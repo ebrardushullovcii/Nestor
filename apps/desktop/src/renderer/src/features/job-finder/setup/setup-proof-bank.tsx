@@ -60,7 +60,7 @@ export function SetupProofBank(props: {
             })
           }
           type="button"
-          variant="secondary"
+          variant="soft"
         >
           Add evidence
         </Button>

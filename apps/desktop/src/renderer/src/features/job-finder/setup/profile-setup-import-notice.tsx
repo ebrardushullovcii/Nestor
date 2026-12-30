@@ -221,7 +221,7 @@ export function ProfileSetupImportNotice(props: ImportNoticeProps) {
                 pending={props.isImportResumePending}
                 size="compact"
                 type="button"
-                variant="outline"
+                variant="soft"
               >
                 Choose another file
               </Button>
@@ -271,15 +271,11 @@ function ImportStatusNotice(
   const { visibleNotice, onAction } = props;
   return (
     <div
-      className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-4 py-3 text-sm leading-6 text-foreground"
+      className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
       data-profile-setup-import-notice={visibleNotice.kind}
       role="status"
     >
       <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
-        <span
-          aria-hidden="true"
-          className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
-        />
         <p className="min-w-0 flex-1">{visibleNotice.message}</p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
@@ -300,7 +296,7 @@ function ImportStatusNotice(
             }
             size="compact"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             {visibleNotice.actionLabel}
           </Button>

@@ -14,7 +14,7 @@ export function SourceLeadsButton() {
       <Button
         size="sm"
         type="button"
-        variant="outline"
+        variant="soft"
         aria-haspopup="dialog"
         onClick={() => setState("open")}
       >

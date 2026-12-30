@@ -1,6 +1,6 @@
 import type { JobSiteProfileReport } from "@nestor/contracts";
 
-import { formatDateTime } from "@renderer/lib/format-date";
+import { siteDateTime } from "./site-date";
 
 /** What searches last recorded about signing in to the site. */
 
@@ -55,10 +55,10 @@ export function SiteProfileGaps({
     : "font-medium text-(--warning-text)";
   return (
     <div
-      className={`grid min-w-0 gap-1.5 rounded-(--radius-small) border px-2.5 py-2 text-(length:--text-small) leading-5 ${
+      className={`grid min-w-0 gap-1.5 rounded-(--radius-small) px-3 py-2 text-(length:--text-small) leading-5 ${
         quiet
-          ? "border-(--surface-panel-border)"
-          : "border-(--warning-border) bg-(--warning-surface)"
+          ? "bg-(--surface-well)"
+          : "border-l-2 border-l-(--warning-border) bg-(--surface-well)"
       }`}
     >
       {report.personStep ? (
@@ -149,7 +149,7 @@ export function SiteProfileFacts(props: {
           <dd className={rowValue}>
             Signed out
             <span className="block text-xs text-foreground-muted">
-              Found by a search {formatDateTime(props.signedOutAt)}
+              Found by a search {siteDateTime(props.signedOutAt)}
             </span>
           </dd>
         </dl>
@@ -161,12 +161,12 @@ export function SiteProfileFacts(props: {
         >
           <span>
             {reportName}
-            {props.reportedAt ? ` · ${formatDateTime(props.reportedAt)}` : ""}
+            {props.reportedAt ? ` · ${siteDateTime(props.reportedAt)}` : ""}
           </span>{" "}
           {props.reviewed ? (
             <span>
               {props.reviewedAt
-                ? `· Reviewed ${formatDateTime(props.reviewedAt)}`
+                ? `· Reviewed ${siteDateTime(props.reviewedAt)}`
                 : "· Reviewed"}
             </span>
           ) : null}
@@ -197,8 +197,7 @@ export function SiteProfileFacts(props: {
                   (report.account === "created" ||
                     report.account === "signed_in") ? (
                     <span className="block text-xs text-foreground-muted">
-                      Account creation reported{" "}
-                      {formatDateTime(earlierCreation)}
+                      Account creation reported {siteDateTime(earlierCreation)}
                     </span>
                   ) : null}
                 </dd>

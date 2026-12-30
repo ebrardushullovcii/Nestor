@@ -73,22 +73,13 @@ export function SetupBackgroundConflict({
 }) {
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-4 py-3 text-sm leading-6 text-foreground"
+      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
       role="status"
     >
-      <span className="flex min-w-0 items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
-        />
+      <span className="min-w-0">
         <span>{message}</span>
       </span>
-      <Button
-        onClick={onDiscard}
-        size="compact"
-        type="button"
-        variant="outline"
-      >
+      <Button onClick={onDiscard} size="compact" type="button" variant="soft">
         Discard my edits and reload
       </Button>
     </div>

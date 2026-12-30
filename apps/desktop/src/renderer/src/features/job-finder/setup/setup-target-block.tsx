@@ -1,6 +1,6 @@
-/** One block of the Job targets step: a bordered group with its own heading. */
+/** Separate consecutive groups in the Job targets card with one divider. */
 export const SETUP_BLOCK_CLASS =
-  "grid gap-4 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 p-4";
+  "grid gap-4 border-t border-(--surface-panel-border) pt-4";
 
 export function SetupBlockHeading(props: {
   id: string;

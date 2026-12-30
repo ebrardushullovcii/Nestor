@@ -14,7 +14,7 @@ export function SiteSettingsFields({
   const { draft, setDraft, saveDraft, update } = editor;
   return (
     <div
-      className="min-w-0"
+      className="min-w-0 border-t border-(--surface-panel-border) pt-4"
       onBlur={() => {
         void saveDraft();
       }}

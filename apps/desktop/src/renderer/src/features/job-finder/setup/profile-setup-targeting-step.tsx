@@ -42,11 +42,11 @@ export function ProfileSetupTargetingStep(props: {
     props.registerPendingSourceFlush?.(flush);
   };
   return (
-    <Card className="rounded-(--radius-panel) border-border/40">
-      <CardHeader className="gap-2 border-b border-border/30 pb-5">
+    <Card>
+      <CardHeader className="gap-2">
         <CardTitle>Job targets</CardTitle>
       </CardHeader>
-      <CardContent className="grid gap-4 pt-6">
+      <CardContent className="grid gap-4 pt-0">
         <SetupSearchTargetFields
           preferencesForm={props.preferencesForm}
           profileForm={props.profileForm}

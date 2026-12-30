@@ -107,7 +107,7 @@ export function OpeningAction({
   ) : url ? (
     <Button
       size="sm"
-      variant="outline"
+      variant="ghost"
       pending={saving === url}
       disabled={disabled}
       aria-label={`Save job ${name}`}

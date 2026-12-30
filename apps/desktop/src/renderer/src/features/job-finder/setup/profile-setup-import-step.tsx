@@ -117,8 +117,8 @@ function ImportStatus({
       profile.baseResume.extractionStatus === "ready" ||
       isImportResumePending ||
       importQualitySummary ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
+        <div className="grid gap-x-8 gap-y-4 rounded-(--radius-field) bg-(--surface-well) p-4 sm:grid-cols-2">
+          <div>
             <p className="text-(length:--text-tiny) text-muted-foreground">
               Imported file
             </p>
@@ -126,7 +126,7 @@ function ImportStatus({
               {profile.baseResume.fileName}
             </p>
           </div>
-          <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
+          <div>
             <p className="text-(length:--text-tiny) text-muted-foreground">
               Import status
             </p>
@@ -147,7 +147,7 @@ function ImportStatus({
           </div>
         </div>
       ) : (
-        <div className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4">
+        <div className="rounded-(--radius-field) bg-(--surface-well) p-4">
           <p className="text-(length:--text-tiny) text-muted-foreground">
             Resume
           </p>
@@ -162,10 +162,7 @@ function ImportStatus({
       )}
 
       {importedProfileSummary.length > 0 ? (
-        <div
-          className="rounded-(--radius-field) border border-border/30 bg-background/60 p-4"
-          data-profile-setup-import-summary
-        >
+        <div className="grid gap-1" data-profile-setup-import-summary>
           <p className="text-(length:--text-tiny) text-muted-foreground">
             What came from your resume
           </p>
@@ -177,7 +174,7 @@ function ImportStatus({
 
       {importQualityNotes.length > 0 ? (
         <div
-          className="grid gap-2 rounded-(--radius-field) border border-border/30 bg-background/60 p-4 text-sm leading-6 text-foreground-soft"
+          className="grid gap-2 border-t border-(--surface-panel-border) pt-4 text-sm leading-6 text-foreground-soft"
           data-profile-setup-import-quality-note
         >
           {importQualityNotes.map((note) => (
@@ -219,15 +216,11 @@ function ImportRecovery(
     <>
       {props.interruptedImportMessage ? (
         <div
-          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
           data-profile-setup-import-interrupted
           role="status"
         >
           <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
-            <span
-              aria-hidden="true"
-              className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
-            />
             <p className="min-w-0 flex-1">{props.interruptedImportMessage}</p>
           </div>
           {props.onRetryInterruptedImport && props.interruptedImportFileName ? (
@@ -237,7 +230,7 @@ function ImportRecovery(
               pending={props.isImportResumePending}
               size="compact"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               Import {props.interruptedImportFileName} again
             </Button>
@@ -247,14 +240,10 @@ function ImportRecovery(
 
       {needsReadableText ? (
         <div
-          className="rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
+          className="rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
           role="status"
         >
           <p className="flex items-start gap-2 font-semibold text-foreground">
-            <span
-              aria-hidden="true"
-              className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
-            />
             <span>
               The file was saved, but Job Finder could not read text from it, so
               nothing was extracted into your profile yet.
@@ -292,15 +281,15 @@ export function ProfileSetupImportStep(props: ImportStepProps) {
     (resumeFileName.length > 0 &&
       resumeFileName.toLowerCase() !== NO_RESUME_PLACEHOLDER_FILE_NAME);
   return (
-    <Card className="rounded-(--radius-panel) border-border/40">
-      <CardHeader className="gap-2 border-b border-border/30 pb-5">
+    <Card>
+      <CardHeader className="gap-2">
         <CardTitle>Start with your resume</CardTitle>
         <CardDescription>
           Your resume fills in the profile. Anything unclear or missing shows up
           as a short list to confirm, so you never start from a blank form.
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-4 pt-6">
+      <CardContent className="grid gap-4 pt-0">
         {props.importError &&
         !props.isImportResumePending &&
         !(
@@ -339,7 +328,7 @@ export function ProfileSetupImportStep(props: ImportStepProps) {
             }
             variant={
               props.profile.baseResume.extractionStatus === "ready"
-                ? "secondary"
+                ? "soft"
                 : "primary"
             }
           >
@@ -348,7 +337,6 @@ export function ProfileSetupImportStep(props: ImportStepProps) {
               : "Import resume"}
           </Button>
           <Button
-            className="border-(--border-strong)"
             onClick={props.onContinueToProfile}
             type="button"
             variant="ghost"

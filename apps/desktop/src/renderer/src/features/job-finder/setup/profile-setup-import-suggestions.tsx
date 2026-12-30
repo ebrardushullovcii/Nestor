@@ -1,8 +1,6 @@
 import { formatProfileSetupReviewValue } from "../profile/profile-setup-screen-helpers";
 import { type ResumeImportFieldCandidateSummary } from "@nestor/contracts";
 
-import { Badge } from "@renderer/components/ui/badge";
-
 import { formatStatusLabel } from "../shared/job-finder-utils";
 
 function getImportConflictSummary(
@@ -33,25 +31,26 @@ export function ImportSuggestions({
             not said: the other branch repeated the card description above it
             ("Import a resume first when you have one."). */}
       {candidates.length > 0 ? (
-        <div className="rounded-(--radius-field) border border-dashed border-border/40 bg-background/50 p-4 text-(length:--text-body) leading-6 text-foreground">
+        <div className="text-(length:--text-body) leading-6 text-foreground-soft">
           {`Latest import kept ${candidates.length} reviewable suggestion${candidates.length === 1 ? "" : "s"} visible in setup.`}
         </div>
       ) : null}
 
       {candidates.length > 0 ? (
-        <div className="grid gap-2">
+        <div className="grid divide-y divide-(--surface-panel-border)">
           {candidates.slice(0, 4).map((candidate) => (
-            <div
-              className="rounded-(--radius-field) border border-border/25 bg-background/70 px-4 py-3"
-              key={candidate.id}
-            >
+            <div className="py-3" key={candidate.id}>
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-sm font-semibold text-foreground">
                   {candidate.label}
                 </p>
-                <Badge variant="outline">
+                <span className="inline-flex items-center gap-1.5 text-xs text-foreground-soft">
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-foreground-muted"
+                  />
                   {formatStatusLabel(candidate.resolution)}
-                </Badge>
+                </span>
               </div>
               <p className="mt-1 text-sm text-foreground-soft">
                 {formatProfileSetupReviewValue(
