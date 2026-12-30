@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { StatusBadge } from "../shared/status-badge";
+import { ShortlistStatusMark } from "./shortlist-status-mark";
 import { createResumeDraftPatch } from "./resume-section-editor-helpers";
 const GENERATED_ORIGINS = new Set<ResumeDraftBullet["origin"]>([
   "ai_generated",
@@ -159,9 +159,7 @@ export function ResumeBulletActions({
         <Trash2 className="size-4" />
       </Button>
       {showGeneratedMarkers && GENERATED_ORIGINS.has(bullet.origin) ? (
-        <StatusBadge className="ml-1" tone="muted">
-          AI-generated
-        </StatusBadge>
+        <ShortlistStatusMark tone="muted" label="AI-generated" />
       ) : null}
     </div>
   );

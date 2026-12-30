@@ -109,7 +109,7 @@ export function ShortlistBatchActions({
               ? undefined
               : selectedApplyTitle(selectedCount, applySelected)
           }
-          variant="outline"
+          variant="soft"
         >
           {`${selectedAction} ${counting ? "" : applySelected.toLocaleString()}`.trim()}
         </Button>
@@ -120,7 +120,7 @@ export function ShortlistBatchActions({
         onClick={() => void moveBack(true)}
         size="toolbar"
         title={`Move back ${selectedText} to Find jobs`}
-        variant="outline"
+        variant="soft"
       >
         {/* In words at every width: a narrow reading list gives
                       its verbs a row of their own. */}

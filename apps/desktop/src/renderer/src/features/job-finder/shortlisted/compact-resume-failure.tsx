@@ -43,7 +43,7 @@ export function buildCompactFailureNotice(
         disabled={props.busy}
         onClick={props.onRestorePrevious}
         size="xs"
-        variant="outline"
+        variant="soft"
       >
         {`Restore ${previousLabel}`}
       </Button>
@@ -131,11 +131,11 @@ function compactAiAccessNote(
       resume.failure.accessReason === "authentication" ||
       resume.failure.accessReason === "permission";
     const action = routeFailure ? (
-      <Button onClick={props.onOpenAiSettings} size="xs" variant="outline">
+      <Button onClick={props.onOpenAiSettings} size="xs" variant="soft">
         Open Settings › AI behavior
       </Button>
     ) : needsYouFailure ? (
-      <Button onClick={props.onOpenNeedsYou} size="xs" variant="outline">
+      <Button onClick={props.onOpenNeedsYou} size="xs" variant="soft">
         Open Needs you
       </Button>
     ) : (

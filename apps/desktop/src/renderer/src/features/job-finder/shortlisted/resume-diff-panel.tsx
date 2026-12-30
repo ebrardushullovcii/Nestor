@@ -59,7 +59,7 @@ export function ResumeDiffPanel(props: ResumeDiffPanelProps) {
     <aside
       aria-label="Changed from your base"
       className={cn(
-        "@container/changes flex min-h-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-card/40",
+        "@container/changes flex min-h-0 flex-col overflow-hidden bg-card",
         props.className,
       )}
       data-resume-diff-panel
@@ -92,7 +92,7 @@ export function ResumeDiffPanel(props: ResumeDiffPanelProps) {
 
       <div
         ref={scrollContainerRef}
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2.5 pt-2 pb-6 text-xs [overflow-wrap:anywhere] scroll-edge-shadow"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pt-2 pb-6 text-xs [overflow-wrap:anywhere] scroll-edge-shadow"
         data-review-changes
       >
         {/* One flat section in ordinary ink: the header's amber dot and each
@@ -116,7 +116,7 @@ export function ResumeDiffPanel(props: ResumeDiffPanelProps) {
 
         {diff.appliedNote ? (
           <div
-            className="rounded-(--radius-field) border border-(--surface-panel-border) bg-muted/40 px-2.5 py-1.5 text-xs text-foreground-soft"
+            className="rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-xs text-foreground-soft"
             data-applied-rewrite-note
           >
             <span className="font-medium text-foreground">

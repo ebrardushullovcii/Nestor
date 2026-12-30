@@ -8,6 +8,9 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { plural } from "../lists";
 
+const maintenanceLinkClass =
+  "px-0 underline decoration-current/40 underline-offset-2 hover:decoration-current";
+
 interface ShortlistMaintenanceControlsInput {
   retryResumes: (
     group: RetryGroup,
@@ -57,12 +60,13 @@ export function shortlistMaintenanceControls({
     <>
       {retryCounts.failures > 0 ? (
         <Button
+          className={maintenanceLinkClass}
           disabled={busy !== null || counting}
           onClick={() => void retryResumes("failures")}
           pending={busy === "failures"}
           size="xs"
           title="Retry failed resume writes. Posting checks are separate."
-          variant="outline"
+          variant="ghost"
         >
           {`Retry ${plural(retryCounts.failures, "failure")}`}
         </Button>
@@ -71,7 +75,7 @@ export function shortlistMaintenanceControls({
         unverifiedPostings > 0 && settledExcludedPostings > 0 ? (
           <>
             <Button
-              className="px-1"
+              className={maintenanceLinkClass}
               disabled={busy !== null || counting}
               onClick={() => {
                 if (unverifiedPostings >= 10) {
@@ -90,12 +94,12 @@ export function shortlistMaintenanceControls({
               pending={busy === "postings"}
               size="xs"
               title="Recheck postings that couldn’t be read yet. Closed and restricted postings stay untouched."
-              variant="outline"
+              variant="ghost"
             >
               {`Recheck ${plural(unverifiedPostings, "unverified posting")}`}
             </Button>
             <Button
-              className="px-1"
+              className={maintenanceLinkClass}
               disabled={busy !== null || counting}
               onClick={() => {
                 if (settledExcludedPostings > 1) {
@@ -119,6 +123,7 @@ export function shortlistMaintenanceControls({
           </>
         ) : (
           <Button
+            className={maintenanceLinkClass}
             disabled={busy !== null || counting}
             onClick={() => {
               const needsConfirm =
@@ -142,7 +147,7 @@ export function shortlistMaintenanceControls({
                 ? "Check these closed or restricted postings again. You’ll confirm before bulk rechecking."
                 : "Check these postings again and write resumes if the reader finds they are available."
             }
-            variant="outline"
+            variant="ghost"
           >
             {`Recheck ${plural(retryCounts.postings, "posting")}`}
           </Button>

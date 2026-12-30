@@ -3165,6 +3165,70 @@ export function evaluateActivityDrawerBottomClipping({
   return null;
 }
 
+async function observeShortlistedJobMenu(page) {
+  const trigger = page.locator(
+    "main [data-resume-job-menu][data-resume-export-menu]:visible",
+  );
+  const menu = page.getByRole("menu", {
+    name: "More job actions",
+    exact: true,
+  });
+  const labels = [
+    "Export PDF",
+    "Export Word (.docx)",
+    "Open the listing",
+    "Move back to Find jobs",
+  ];
+  const focused = (locator) =>
+    locator.evaluate((el) => document.activeElement === el, undefined, {
+      timeout: 3_000,
+    });
+
+  try {
+    await trigger.click({ timeout: 3_000 });
+    await menu.waitFor({ timeout: 3_000 });
+    const visible = [];
+    for (const label of labels) {
+      if (
+        await menu
+          .getByRole("menuitem", { name: label, exact: true })
+          .isVisible()
+      ) {
+        visible.push(label);
+      }
+    }
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden", timeout: 3_000 });
+    const restored = await focused(trigger);
+    await trigger.press("Enter", { timeout: 3_000 });
+    await menu.waitFor({ timeout: 3_000 });
+    await page.keyboard.press("ArrowUp");
+    const moved = await focused(
+      menu.getByRole("menuitem", {
+        name: "Move back to Find jobs",
+        exact: true,
+      }),
+    );
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden", timeout: 3_000 });
+    return {
+      pass:
+        visible.length === labels.length &&
+        restored &&
+        moved &&
+        (await focused(trigger)),
+      visible,
+      keyboardFocusRestored: restored,
+      keyboardReachedLastAction: moved,
+    };
+  } catch (error) {
+    if (await menu.isVisible().catch(() => false)) {
+      await page.keyboard.press("Escape").catch(() => {});
+    }
+    return { pass: false, error: String(error) };
+  }
+}
+
 /**
  * Finds a Shortlisted row with a rendered resume preview `<iframe>` so
  * click-to-edit, Changes persistence, paper height, transition flicker, and
@@ -10186,6 +10250,7 @@ export async function runGateB_ControlCrawler({
       dataDir,
     });
     const hasIframe = iframeSearch.hasIframe;
+    const jobMenu = hasIframe ? await observeShortlistedJobMenu(page) : null;
     const dbHasDrafts = !isSyntheticSeed && (iframeSearch.dbDraftCount ?? 0) > 0;
     let clickToEditStatus = hasIframe
       ? "FAIL"
@@ -10254,7 +10319,8 @@ export async function runGateB_ControlCrawler({
         const ok =
           editorCheck.editModeActive &&
           editorCheck.hasMatchingTarget &&
-          editorCheck.focusedMatches;
+          editorCheck.focusedMatches &&
+          jobMenu?.pass;
         clickToEditStatus = ok ? "PASS" : "FAIL";
         clickToEditDetail = `row[${iframeSearch.matchedRowIndex}] real-click targetId=${targetId}, editModeActive=${editorCheck.editModeActive}, hasMatchingTarget=${editorCheck.hasMatchingTarget}, detailsOpen=${editorCheck.detailsOpen}, targetDisabled=${editorCheck.targetDisabled}, box=${editorCheck.targetBox}, focusedMatches=${editorCheck.focusedMatches} (active=${editorCheck.activeTag}, log=${JSON.stringify(editorCheck.focusLog)})`;
       } else {
@@ -10276,10 +10342,13 @@ export async function runGateB_ControlCrawler({
           dbDraftCount: iframeSearch.dbDraftCount ?? null,
           dataLacksState: !hasIframe && !isSyntheticSeed && !dbHasDrafts,
           status: clickToEditStatus,
+          jobMenu,
         },
         threshold:
-          "real pointer click on [data-resume-target-id] -> Edit + focused matching target",
-        detail: clickToEditDetail,
+          "Real pointer click on [data-resume-target-id] opens Edit and focuses the target. More job actions exposes both export formats, listing and move-back by pointer and keyboard.",
+        detail: jobMenu
+          ? `${clickToEditDetail}; jobMenu=${JSON.stringify(jobMenu)}`
+          : clickToEditDetail,
       }),
     );
 

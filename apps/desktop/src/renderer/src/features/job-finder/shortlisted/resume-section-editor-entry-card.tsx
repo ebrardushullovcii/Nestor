@@ -60,8 +60,8 @@ export function ResumeEntryEditorCard(props: ResumeEntryEditorCardProps) {
   return (
     <article
       className={cn(
-        "group surface-card grid gap-2.5 rounded-(--radius-field) border border-(--surface-panel-border) p-2.5 transition-colors",
-        isSelected && "border-primary/35 bg-primary/5",
+        "group grid gap-3 border-t border-(--surface-panel-border) px-2 py-3 transition-colors",
+        isSelected && "bg-(--surface-well)",
         // A hidden entry used to look exactly like a kept one, so Hide entry
         // and Show entry both appeared to do nothing: the only thing that
         // moved was the button's own label.

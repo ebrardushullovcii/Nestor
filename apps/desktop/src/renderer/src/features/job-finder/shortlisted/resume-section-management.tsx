@@ -208,7 +208,7 @@ export function ResumeAddSectionControl(props: {
           onClick={() => setOpen(true)}
           size="xs"
           type="button"
-          variant="outline"
+          variant="soft"
         >
           <Plus aria-hidden />
           Add section
@@ -236,7 +236,7 @@ export function ResumeAddSectionControl(props: {
                 size="xs"
                 title={preset.description}
                 type="button"
-                variant="outline"
+                variant="soft"
               >
                 <Plus aria-hidden />
                 {preset.label}

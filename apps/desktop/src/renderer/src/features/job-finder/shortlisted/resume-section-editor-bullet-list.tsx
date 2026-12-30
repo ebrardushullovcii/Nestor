@@ -235,7 +235,7 @@ function AddResumeBulletButton({
       size="xs"
       title={addLabel}
       type="button"
-      variant="outline"
+      variant="soft"
     >
       <Plus aria-hidden />
       {entryId ? "Add bullet" : addLabel}

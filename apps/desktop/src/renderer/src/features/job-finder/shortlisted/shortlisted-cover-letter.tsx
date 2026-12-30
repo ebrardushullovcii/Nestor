@@ -267,7 +267,7 @@ function JobLetter(props: {
   return (
     <section
       aria-label="Cover letter"
-      className="min-h-0 flex-1 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-4 py-3"
+      className="min-h-0 flex-1 overflow-y-auto bg-card px-4 py-3"
       data-shortlisted-cover-letter
       data-unsaved-text={unsaved}
     >

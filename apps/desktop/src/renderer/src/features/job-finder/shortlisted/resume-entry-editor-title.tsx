@@ -100,7 +100,7 @@ export function ResumeEntryEditorTitle({
           aria-label={`${entry.included ? "Hide" : "Show"} ${entry.title?.trim() || "this entry"}`}
           aria-pressed={entry.included}
           type="button"
-          variant="secondary"
+          variant="ghost"
         >
           {entry.included ? "Hide entry" : "Show entry"}
         </Button>
@@ -182,7 +182,7 @@ function ResumeEntrySecondaryActions({
         }
         aria-pressed={entry.locked}
         type="button"
-        variant="secondary"
+        variant="ghost"
       >
         {entry.locked ? (
           <LockOpen className="size-4" />
@@ -215,7 +215,7 @@ function ResumeEntrySecondaryActions({
           );
         }}
         type="button"
-        variant="secondary"
+        variant="ghost"
       >
         <MoveUp className="size-4" />
       </Button>
@@ -242,7 +242,7 @@ function ResumeEntrySecondaryActions({
           );
         }}
         type="button"
-        variant="secondary"
+        variant="ghost"
       >
         <MoveDown className="size-4" />
       </Button>

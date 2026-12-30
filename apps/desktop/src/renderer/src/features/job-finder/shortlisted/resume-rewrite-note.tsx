@@ -49,7 +49,7 @@ export function ResumeRewriteNote({
           pending={regenerating}
           size="toolbar"
           type="submit"
-          variant="outline"
+          variant="soft"
         >
           <Sparkles aria-hidden />
           Revise draft

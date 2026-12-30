@@ -6,8 +6,8 @@ import type { ResumePaneProps } from "./resume-pane-model";
 import { type StoredResume } from "@nestor/contracts";
 import { FileText, RotateCcw } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { RowStatusMark } from "../shared/calm-status";
-import { ResumeExportMenu } from "./resume-export-menu";
+import { ShortlistStatusMark } from "./shortlist-status-mark";
+import { ResumeJobMenu } from "./resume-job-menu";
 import { CoverLetterToggle } from "./shortlisted-cover-letter";
 
 interface ResumeDocumentControlsProps {
@@ -69,7 +69,7 @@ export function ResumeDocumentControls({
       {/* What happened to this application sits with the decision
                 it is about, never inside the level switcher where it read
                 as a fifth level. */}
-      <RowStatusMark
+      <ShortlistStatusMark
         key={`${status.tone}:${status.label}`}
         label={status.label}
         tone={status.tone}
@@ -84,13 +84,15 @@ export function ResumeDocumentControls({
           saved={letterSaved?.jobId === job.id && letterSaved.saved}
         />
       ) : null}
-      {draft ? (
-        <ResumeExportMenu
-          busy={busy}
-          exportingFormat={exportingFormat}
-          onExport={(format) => void download(format)}
-        />
-      ) : level === "original" && pendingLevel === null ? (
+      <ResumeJobMenu
+        key={job.id}
+        url={job.url}
+        onMoveBack={props.onMoveBack}
+        {...(draft
+          ? { exportOptions: { busy, format: exportingFormat, download } }
+          : {})}
+      />
+      {!draft && level === "original" && pendingLevel === null ? (
         // Original sends the imported file itself, so the file action
         // opens that file instead of drawing a PDF of it.
         <Button
@@ -109,7 +111,7 @@ export function ResumeDocumentControls({
           disabled={busy || props.applying}
           onClick={() => void requestResume()}
           size="toolbar"
-          variant="outline"
+          variant="soft"
         >
           <RotateCcw aria-hidden />
           {postingResult || recoverableRead

@@ -98,7 +98,7 @@ export function ResumeViewControls({
         <div className="flex gap-2">
           <Button
             size="xs"
-            variant="outline"
+            variant="ghost"
             onClick={() => void view.saveMyEdits()}
           >
             Save my edits

@@ -62,7 +62,7 @@ export function ResumeProposedSkillDiff({
           <div
             key={group.key}
             className={cn(
-              "grid gap-1.5 rounded-(--radius-field) border border-(--surface-panel-border) px-2 py-1.5 text-xs text-foreground-soft",
+              "grid gap-1.5 border-t border-(--surface-panel-border) px-2 py-2 text-xs text-foreground-soft",
               group.items.some((item) => highlightedFieldId === item.fieldId) &&
                 "ring-1 ring-ring",
             )}
@@ -75,7 +75,7 @@ export function ResumeProposedSkillDiff({
               {group.items.map((item) => (
                 <button
                   aria-label={`Remove proposed skill ${item.text}`}
-                  className="inline-flex items-center gap-1 rounded-full border border-(--warning-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-full border border-transparent bg-(--surface-well) px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
                   data-proposed-skill={item.fieldId}
                   {...removalProps(item.text)}
                   key={item.fieldId}
@@ -139,7 +139,7 @@ export function ResumeProposedSkillDiff({
             {untrackedAddedSkills.map((skill) => (
               <button
                 aria-label={`Remove proposed skill ${skill}`}
-                className="inline-flex items-center gap-1 rounded-full border border-(--warning-border) bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-full border border-transparent bg-(--surface-well) px-2 py-0.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
                 {...removalProps(skill)}
                 key={`added:${skill}`}
                 onClick={() => removeSkill(fallbackSkillsSectionId, skill)}

@@ -12,7 +12,7 @@ import {
 import type { ResumeDraftSection } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { StatusBadge } from "../shared/status-badge";
+import { ShortlistStatusMark } from "./shortlist-status-mark";
 import { createResumeDraftPatch } from "./resume-section-editor-helpers";
 
 export interface SectionMoves {
@@ -101,11 +101,13 @@ export function ResumeSectionHeaderActions(
             "Chronology" repeat the default on every header and turned the
             section list into a wall of status noise. */}
         {section.included ? null : (
-          <StatusBadge tone="muted">Hidden</StatusBadge>
+          <ShortlistStatusMark tone="muted" label="Hidden" />
         )}
-        {section.locked ? <StatusBadge tone="muted">Locked</StatusBadge> : null}
+        {section.locked ? (
+          <ShortlistStatusMark tone="muted" label="Locked" />
+        ) : null}
         {hasEntries && isManualOrder ? (
-          <StatusBadge tone="muted">Manual order</StatusBadge>
+          <ShortlistStatusMark tone="muted" label="Manual order" />
         ) : null}
       </div>
       <ResumeSectionToolbar

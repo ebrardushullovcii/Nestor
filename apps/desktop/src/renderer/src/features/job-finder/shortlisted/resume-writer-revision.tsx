@@ -21,7 +21,7 @@ export function ResumeWriterRevision({
   return revision ? (
     <details
       open
-      className="grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) px-2.5 py-2"
+      className="grid gap-2 border-t border-(--surface-panel-border) px-3 py-2"
       data-last-resume-revision
     >
       <summary className="cursor-pointer font-medium text-foreground">

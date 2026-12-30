@@ -117,9 +117,8 @@ export function ResumePaneSurface({
           props: pane,
         })
       }
-      // A single frame for the paper and the toolbar, with the four pixels
-      // of frame padding above the title to leave the paper its height.
-      className="@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 pt-1"
+      // The detail title gets the same inset from the top as its adjacent controls.
+      className="@container/resume surface-panel-shell flex h-full min-h-0 min-w-0 flex-col gap-1 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-3 pt-2"
       id={detailId}
     >
       <ResumePaneHeading

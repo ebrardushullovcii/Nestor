@@ -90,7 +90,7 @@ export function ResumeAssumptionsHeading({
                 size="xs"
                 title="Mark all proposed assumptions as kept for this draft"
                 type="button"
-                variant="outline"
+                variant="soft"
               >
                 Keep all
               </Button>

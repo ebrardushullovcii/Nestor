@@ -129,7 +129,7 @@ function ApplyFailureActions({
         onClick={() => openUrlInJobFinderBrowser(applicationPageUrl(job))}
         size="toolbar"
         title="Open the application page and apply yourself"
-        variant="outline"
+        variant="soft"
       >
         <ExternalLink aria-hidden />
         Apply by hand
@@ -164,7 +164,7 @@ function ApplyResumeButton({
       onClick={props.onApply}
       pending={props.applying}
       size="toolbar"
-      variant={approved || props.bulkActive ? "outline" : "primary"}
+      variant={approved || props.bulkActive ? "soft" : "primary"}
     >
       {applyLabel}
     </Button>
@@ -229,7 +229,7 @@ function renderRunningApplication({
     <Button
       onClick={() => void navigate(`/job-finder/applications?jobId=${job.id}`)}
       size="toolbar"
-      variant="outline"
+      variant="soft"
     >
       Open in Applications
     </Button>

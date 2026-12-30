@@ -7,7 +7,8 @@ import { Download, PenLine, RefreshCw, Sparkles } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { CopyButton } from "../shared/copy-button";
-import { formatDateTime } from "@renderer/lib/format-date";
+import { formatTime } from "@renderer/lib/format-date";
+import { dayNameInSentence } from "@renderer/lib/day-names";
 
 type LetterBridge = Pick<
   Window["nestor"]["jobFinder"],
@@ -120,7 +121,7 @@ export function renderLetterBody({
             onClick={() => void write()}
             pending={drafting}
             size="compact"
-            variant="outline"
+            variant="soft"
           >
             <Sparkles aria-hidden />
             {drafting ? "Writing draft…" : "Write draft"}
@@ -145,8 +146,9 @@ export function renderLetterBody({
           {letter.authorship === "user_edited"
             ? "Your letter"
             : "Job Finder’s draft"}
-          , saved {formatDateTime(letter.savedAt)}. Automatically attached if
-          this application asks for one.
+          , saved {dayNameInSentence(new Date(letter.savedAt), new Date())} at{" "}
+          {formatTime(letter.savedAt)}. Apply attaches it if the form asks for
+          one.
         </p>
         <div
           className="max-w-prose text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground"
