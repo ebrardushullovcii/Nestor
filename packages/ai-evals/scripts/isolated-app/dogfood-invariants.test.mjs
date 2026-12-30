@@ -14,11 +14,11 @@ import {
   buildLaunchEnv,
   collectSupplementaryCaptures,
   computeInstallEligibility,
-  extractAllowedAiHosts,
   parseDogfoodArgs,
   reconcileVerdictGates,
   renderReportMarkdown,
 } from "./dogfood.mjs";
+import { extractAllowedAiHosts } from "./ai-hosts.mjs";
 import {
   DOGFOOD_AREAS,
   DOGFOOD_AREA_IDS,

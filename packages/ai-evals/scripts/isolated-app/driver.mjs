@@ -32,6 +32,7 @@ import {
   writeState,
   madeUpKeychain,
 } from "./common.mjs";
+import { extractAllowedAiHosts } from "./ai-hosts.mjs";
 import { rows, saveRows, tables } from "./sqlite.mjs";
 import { record } from "./trace.mjs";
 import { profileProvenance, assertLiveProfile } from "./live-profile.mjs";
@@ -153,6 +154,12 @@ function buildEnv() {
       NESTOR_VERIFY_EVIDENCE: evidenceDir,
       NESTOR_VERIFY_NET: launch.net,
       NESTOR_VERIFY_AI: launch.ai,
+      // The send guard stops every other outside request, so the AI needs a pass.
+      ...(launch.ai === "live"
+        ? {
+            NESTOR_VERIFY_ALLOW_AI_HOSTS: extractAllowedAiHosts(base).join(","),
+          }
+        : {}),
       ...(providerFixture
         ? { NESTOR_VERIFY_PROVIDER_FIXTURE: providerFixturePath }
         : {}),
