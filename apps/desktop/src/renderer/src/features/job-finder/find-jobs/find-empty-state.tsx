@@ -6,7 +6,7 @@ import type {
 import { Button } from "@renderer/components/ui/button";
 import { useMemo } from "react";
 import { AskAssistantButton } from "../shared/ask-assistant-button";
-import { pausedSearch } from "../shared/paused-search";
+import { pausedSearch, type PausedSearch } from "../shared/paused-search";
 import { describeEmptyJobs } from "./describe-empty-jobs";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
 import type {
@@ -180,7 +180,7 @@ export function useFindEmptyState(input: {
 
 function searchHasWork(
   running: boolean,
-  paused: ReturnType<typeof pausedSearch>,
+  paused: PausedSearch | null,
 ) {
   return running && !paused;
 }
@@ -188,7 +188,7 @@ function searchHasWork(
 function renderEmptySearchActions(input: {
   stage: TriageStage;
   found: number;
-  paused: ReturnType<typeof pausedSearch>;
+  paused: PausedSearch | null;
   navigate: ReturnType<typeof useFindRoute>["navigate"];
   emptyFit: boolean;
   running: boolean;
@@ -361,7 +361,7 @@ function firstSearchEmpty(input: {
   counts: JobStageCounts;
   sortedJobs: number;
   running: boolean;
-  paused: ReturnType<typeof pausedSearch>;
+  paused: PausedSearch | null;
   text: string;
 }) {
   const { stage, list, counts, sortedJobs, running, paused, text } = input;

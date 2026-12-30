@@ -1,6 +1,6 @@
 import type { JobSearchStatus } from "@nestor/contracts";
 
-interface PausedSearch {
+export interface PausedSearch {
   /** Why it stopped, in one short line ("Nestor sent an invalid AI request"). */
   reason: string;
   /** What happens next, and whose move it is. */

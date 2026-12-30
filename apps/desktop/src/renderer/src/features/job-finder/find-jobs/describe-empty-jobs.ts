@@ -5,7 +5,7 @@ import {
   type TriageStage,
 } from "@nestor/contracts";
 import { STAGE_LABEL } from "../lists";
-import type { pausedSearch } from "../shared/paused-search";
+import type { PausedSearch } from "../shared/paused-search";
 import type { emptyFitReason } from "./empty-fit";
 import { describeFloor } from "./find-jobs-list";
 import type { useFindRoute } from "./use-find-route";
@@ -17,7 +17,7 @@ type EmptyJobs = {
   review: SavedJobReview | undefined;
   stage: TriageStage;
   text: string;
-  paused: ReturnType<typeof pausedSearch>;
+  paused: PausedSearch | null;
   status: ReturnType<typeof useFindRoute>["status"];
   sortedJobs: number;
   siteTotal: number | null;

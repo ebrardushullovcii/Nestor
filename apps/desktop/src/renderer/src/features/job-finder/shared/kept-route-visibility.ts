@@ -15,7 +15,7 @@ import {
  * show re-rendered the whole kept screen, list included, on each navigation
  * away from it and back, even while it could not be seen.
  */
-interface KeptRouteVisibility {
+export interface KeptRouteVisibility {
   isHidden: () => boolean;
   subscribe: (listener: () => void) => () => void;
 }
