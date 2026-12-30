@@ -30,7 +30,7 @@ function overControl(grips: readonly HTMLElement[], x: number, y: number) {
 /** Only the person sees this: a screen share shows the cursor over a hidden window. */
 function lightUp(grip: HTMLElement, edge: LiveResizeEdge) {
   const line = "3px solid var(--primary)";
-  const style: Partial<CSSStyleDeclaration> = { opacity: "0" };
+  const style: Partial<CSSStyleDeclaration> = {};
   if (edge.includes("n")) style.borderTop = line;
   if (edge.includes("s")) style.borderBottom = line;
   if (edge.includes("w")) style.borderLeft = line;
@@ -40,10 +40,15 @@ function lightUp(grip: HTMLElement, edge: LiveResizeEdge) {
   if (edge === "ne") style.borderTopRightRadius = radius;
   if (edge === "sw") style.borderBottomLeftRadius = radius;
   if (edge === "se") style.borderBottomRightRadius = radius;
-  Object.assign(grip.style, style, {
+  // Not on the grip: outside a round corner of its own it takes no press.
+  const light = document.createElement("div");
+  Object.assign(light.style, style, {
     boxSizing: "border-box",
-    transition: "opacity 80ms ease",
+    height: "100%",
+    pointerEvents: "none",
   });
+  grip.append(light);
+  Object.assign(grip.style, { opacity: "0", transition: "opacity 80ms ease" });
   const show = () => (grip.style.opacity = "1");
   const hide = () => (grip.style.opacity = "0");
   grip.addEventListener("pointerenter", show);
