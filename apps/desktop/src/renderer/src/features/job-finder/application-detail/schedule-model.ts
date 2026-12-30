@@ -8,21 +8,17 @@ import {
   eventStatusLabel,
   isTrackedRoundKind,
 } from "./event-outcome";
-import { formatDate, formatTime } from "@renderer/lib/format-date";
+import { dayName, dayNameInSentence } from "@renderer/lib/day-names";
+import { formatTime } from "@renderer/lib/format-date";
 import {
   dayKey,
   parseDayKey,
   addDays,
   startOfWeek,
-  dayDistance,
   pad,
 } from "./schedule-calendar";
 
-import {
-  relativeDayLabel,
-  weekdayShort,
-  shortDayTime,
-} from "./schedule-labels";
+import { shortDayTime } from "./schedule-labels";
 
 /**
  * Pure grouping and wording for the Schedule screen: which entries are past
@@ -306,7 +302,7 @@ interface TimeCell {
 
 /**
  * The fixed time column. Under a day heading: `10:30` for an interview,
- * `By 18:00` for a deadline, `Due Tue` for a date-only one (never a made-up
+ * `By 18:00` for a deadline, `Due Dec 29` for a date-only one (never a made-up
  * time). In the Past due / Awaiting outcome sections, which have no day
  * heading, the day comes first.
  */
@@ -319,21 +315,13 @@ export function timeCell(
   if (!due) return { primary: "" };
   const deadline = event.kind !== "interview";
   const time = formatTime(due);
-  const dayLabel = relativeDayLabel(due, now);
+  const dayLabel = dayName(due, now);
   if (isDateOnly(event)) {
     if (!deadline) return { primary: context === "day" ? "All day" : dayLabel };
-    return { primary: `Due ${dueDayName(due, now)}` };
+    return { primary: `Due ${dayNameInSentence(due, now)}` };
   }
   if (context === "day") return { primary: deadline ? `By ${time}` : time };
   return { primary: dayLabel, secondary: deadline ? `By ${time}` : time };
-}
-
-/** "today", a weekday within six days ("Tue"), else the date ("Dec 29"). */
-function dueDayName(due: Date, now: Date): string {
-  const distance = dayDistance(now, due);
-  if (distance === 0) return "today";
-  if (Math.abs(distance) <= 6) return weekdayShort.format(due);
-  return formatDate(due, now);
 }
 
 /** The one quiet cue on a row's second line, if any. */
@@ -454,7 +442,10 @@ export {
   formatMonthYear,
   formatFullDay,
   weekdayShortName,
-  relativeDayLabel,
-  dayHeading,
   shortDayTime,
 } from "./schedule-labels";
+
+export {
+  dayName as relativeDayLabel,
+  dayHeading,
+} from "@renderer/lib/day-names";

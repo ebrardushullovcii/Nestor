@@ -38,13 +38,6 @@ export function addMonths(date: Date, months: number): Date {
   return new Date(date.getFullYear(), date.getMonth() + months, 1);
 }
 
-/** Whole calendar days from `from` to `to` (negative in the past). */
-export function dayDistance(from: Date, to: Date): number {
-  return Math.round(
-    (startOfDay(to).getTime() - startOfDay(from).getTime()) / 86_400_000,
-  );
-}
-
 /** The next Monday strictly after `date`'s day. */
 export function nextMonday(date: Date): Date {
   const day = startOfDay(date);

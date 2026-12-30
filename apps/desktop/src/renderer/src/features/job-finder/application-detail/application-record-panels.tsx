@@ -10,8 +10,6 @@ import type {
   applicationRelatedLinks,
 } from "./application-detail-state";
 
-import { type describeDueDateOnly, formatWhen } from "./tracker-format";
-
 import { ApplicationWork } from "./application-work";
 import {
   type describeApplyReason,
@@ -43,7 +41,7 @@ export function ApplicationRecordPanels({
     handedToOwnBrowser,
   } = state;
   const { hideFormLinks } = links;
-  const { nextDay, nextLabel } = applicationNextStep({ row, events });
+  const { nextTime, nextLabel } = applicationNextStep({ row, events });
   return (
     <>
       <ApplicationStatusSummary
@@ -53,7 +51,7 @@ export function ApplicationRecordPanels({
         structuredOutcome={structuredOutcome}
         row={row}
         nextLabel={nextLabel}
-        nextDay={nextDay}
+        nextTime={nextTime}
       />
       {work && (record?.sent || hideFormLinks) ? (
         <EvidenceReview
@@ -91,7 +89,7 @@ function ApplicationStatusSummary({
   structuredOutcome,
   row,
   nextLabel,
-  nextDay,
+  nextTime,
 }: {
   stopReason: string | null;
   applyOwned: boolean;
@@ -99,7 +97,7 @@ function ApplicationStatusSummary({
   structuredOutcome: ReturnType<typeof describeStructuredFailure>;
   row: TrackerRow;
   nextLabel: string;
-  nextDay: ReturnType<typeof describeDueDateOnly> | null;
+  nextTime: string;
 }) {
   return (
     <>
@@ -114,7 +112,7 @@ function ApplicationStatusSummary({
       {row.nextAt ? (
         <p className="min-w-0 wrap-anywhere text-sm tabular-nums">
           <span className="font-semibold">{nextLabel}:</span> {row.nextTitle}
-          {nextDay ? null : ` · ${formatWhen(row.nextAt)}`}
+          {nextTime ? ` · ${nextTime}` : null}
         </p>
       ) : null}
     </>
