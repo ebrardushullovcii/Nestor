@@ -71,7 +71,7 @@ export function SearchOptions(props: {
   return (
     <PopoverButton
       key={String(running)}
-      className="w-60 min-w-0 max-w-1/2 [&>span]:min-w-0 [&>span]:w-full [&>span]:justify-start [&_svg:last-child]:ml-auto"
+      className="w-80 min-w-0 max-w-1/2 [&>span]:min-w-0 [&>span]:w-full [&>span]:justify-start [&_svg:last-child]:ml-auto"
       data={{ "data-site-picker-trigger": "" }}
       disabled={running}
       align="end"

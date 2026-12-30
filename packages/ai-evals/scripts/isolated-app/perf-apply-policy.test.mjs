@@ -159,8 +159,7 @@ test("a required choice group stays visible to the scripted model", () => {
   const action = decideApplyAction([facts, input]);
   assert.equal(action.name, "finish");
   assert.equal(action.args.needsPerson, true);
-  assert.deepEqual(
-    action.args.forPerson.map((item) => item.ref),
-    ["c0", "c1"],
-  );
+  assert.deepEqual(action.args.forPerson, [
+    { ref: "c0", question: "Do you agree to this schedule?" },
+  ]);
 });

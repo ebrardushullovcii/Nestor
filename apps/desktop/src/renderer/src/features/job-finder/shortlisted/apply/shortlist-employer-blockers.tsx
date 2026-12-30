@@ -59,7 +59,7 @@ export function ShortlistEmployerBlockers({
             className="min-w-0 truncate"
             title={`${blockedBulkCount.toLocaleString()} jobs wait for your answers`}
           >
-            {`${blockedBulkCount.toLocaleString()} jobs wait for your answers`}
+            {`${blockedBulkCount.toLocaleString()} jobs need answers`}
           </span>
         </p>
         {employerBlockers.length > 0 ? (

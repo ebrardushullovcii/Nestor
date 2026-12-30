@@ -106,20 +106,18 @@ export function ApplicationFilterMenu({
             <FilterGroup key={section.id} label={section.label}>
               {stageOption(section.groups).map(renderStage)}
               {section.id === "tab-closed" ? renderStage(rejected) : null}
-              {section.id === "tab-awaiting-reply" ? (
-                <FilterOption
-                  label="Unconfirmed"
-                  on={filter.activity === "unconfirmed"}
-                  count={activityCounts?.unconfirmed ?? 0}
-                  countKnown={activityCounts !== null}
-                  title="Subset of Waiting — sends Apply couldn't confirm went through. Checking never resends."
-                  onToggle={() => quickView({ activity: "unconfirmed" })}
-                />
-              ) : null}
             </FilterGroup>
           ))}
           <FilterGroup label="More">
             {stageOption(["applying"]).map(renderStage)}
+            <FilterOption
+              label="Unconfirmed"
+              on={filter.activity === "unconfirmed"}
+              count={activityCounts?.unconfirmed ?? 0}
+              countKnown={activityCounts !== null}
+              title="Part of Waiting for you: sends Nestor couldn't confirm went through. Checking never sends again."
+              onToggle={() => quickView({ activity: "unconfirmed" })}
+            />
             <FilterOption
               label="Needs follow-up"
               on={filter.due}

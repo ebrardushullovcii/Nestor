@@ -555,6 +555,9 @@ export async function seedDogfoodWorkspace(input: {
   const store = openJobStore(input.file);
   const started = performance.now();
   const nowMs = Date.now();
+  // Real meetings start on the hour. A leftover minute could land on 11:59 PM,
+  // the time an entry without one must never show.
+  const onTheHour = (ms: number) => Math.floor(ms / 3_600_000) * 3_600_000;
 
   try {
     const repository = createJobFinderRepository(store);
@@ -2526,7 +2529,7 @@ export async function seedDogfoodWorkspace(input: {
             at: nowMs - 3 * DAY_MS,
             title: "Frontend take-home challenge",
             body: "Build a keyboard-accessible data grid and share the workspace link.",
-            dueAt: nowMs - 18 * HOUR_MS,
+            dueAt: onTheHour(nowMs - 18 * HOUR_MS),
             doneAt: null,
             place: "https://codesandbox.io/s/example-takehome",
             source: "mailbox",
@@ -2541,7 +2544,7 @@ export async function seedDogfoodWorkspace(input: {
             at: nowMs - 4 * DAY_MS,
             title: "Hiring manager conversation",
             body: "Discussed Electron runtime architecture and team roadmap.",
-            dueAt: nowMs - 22 * HOUR_MS,
+            dueAt: onTheHour(nowMs - 22 * HOUR_MS),
             doneAt: null,
             place: "https://meet.example.test/hm-chat",
             source: "manual",
@@ -2571,7 +2574,7 @@ export async function seedDogfoodWorkspace(input: {
             at: nowMs - 2 * DAY_MS,
             title: "System design interview",
             body: "Local-first storage architecture and SQLite query design.",
-            dueAt: nowMs + 4 * HOUR_MS,
+            dueAt: onTheHour(nowMs + 4 * HOUR_MS),
             doneAt: null,
             place: "https://meet.example.test/sys-design",
             source: "mailbox",
@@ -2601,12 +2604,12 @@ export async function seedDogfoodWorkspace(input: {
             at: nowMs - 5 * DAY_MS,
             title: "Staff engineering panel",
             body: "Moved by recruiting team to fit panel availability.",
-            dueAt: nowMs + 3 * DAY_MS,
+            dueAt: onTheHour(nowMs + 3 * DAY_MS),
             doneAt: null,
             place: "https://zoom.example.test/j/rescheduled",
             source: "mailbox",
             dueAtPrecision: null,
-            previousDueAt: nowMs + 2 * DAY_MS,
+            previousDueAt: onTheHour(nowMs + 2 * DAY_MS),
             rescheduledAt: nowMs - 2 * HOUR_MS,
           },
           // 7. Follow-up reminder in 4 days (date-only)
@@ -2631,7 +2634,7 @@ export async function seedDogfoodWorkspace(input: {
             at: nowMs - DAY_MS,
             title: "Founder culture & vision chat",
             body: "Final conversation with co-founders on product roadmap.",
-            dueAt: nowMs + 18 * DAY_MS,
+            dueAt: onTheHour(nowMs + 18 * DAY_MS),
             doneAt: null,
             place: "https://meet.example.test/founder",
             source: "manual",
@@ -2646,7 +2649,7 @@ export async function seedDogfoodWorkspace(input: {
             at: nowMs - 6 * DAY_MS,
             title: "Initial recruiter screen",
             body: "Aligned on staff frontend scope, remote location, and timeline.",
-            dueAt: nowMs - 3 * DAY_MS - 2 * HOUR_MS,
+            dueAt: onTheHour(nowMs - 3 * DAY_MS - 2 * HOUR_MS),
             doneAt: nowMs - 3 * DAY_MS,
             place: "https://meet.example.test/recruiter-screen",
             source: "mailbox",

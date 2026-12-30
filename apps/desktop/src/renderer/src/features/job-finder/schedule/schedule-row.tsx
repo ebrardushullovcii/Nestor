@@ -97,10 +97,10 @@ export const ScheduleRow = memo(function ScheduleRow(
         data-selected={props.selected || undefined}
         onClick={onRowClick}
       >
-        <span className="grid w-24 shrink-0 tabular-nums" data-schedule-time>
+        <span className="grid w-20 shrink-0 tabular-nums @xl:w-28" data-schedule-time>
           <span
             className={cn(
-              "truncate text-(length:--text-small) leading-5",
+              "text-(length:--text-small) leading-5",
               kind === "interview"
                 ? "font-medium text-foreground"
                 : "text-foreground-soft",
@@ -133,7 +133,7 @@ export const ScheduleRow = memo(function ScheduleRow(
           >
             <span
               className={cn(
-                "line-clamp-2 text-sm leading-5 font-medium break-words",
+                "line-clamp-3 text-sm leading-5 @xl:line-clamp-2 font-medium break-words",
                 done ? "text-foreground-soft" : "text-foreground",
               )}
               title={line1}
