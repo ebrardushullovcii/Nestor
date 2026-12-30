@@ -130,6 +130,10 @@ export function ActionMenu(props: {
   pending?: boolean;
   /** Extra attributes for the button, for example a `data-*` hook. */
   data?: Record<`data-${string}`, string>;
+  /** A quiet line under the actions. */
+  footer?: ReactNode;
+  /** For the menu itself, for example to sit above an overlay. */
+  popoverClassName?: string;
   /** Only for a caller that must follow the menu; it opens itself otherwise. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -199,7 +203,7 @@ export function ActionMenu(props: {
       </Button>
       {placement ? (
         <Popover
-          className="grid gap-0.5 p-1"
+          className={cn("grid gap-0.5 p-1", props.popoverClassName)}
           id={menuId}
           label={label}
           onKeyDown={(event) => {
@@ -223,6 +227,14 @@ export function ActionMenu(props: {
               <ActionRow action={action} onChoose={choose} />
             </Fragment>
           ))}
+          {props.footer ? (
+            <div
+              className="px-2 pt-1 pb-1.5 text-xs text-muted-foreground"
+              role="note"
+            >
+              {props.footer}
+            </div>
+          ) : null}
         </Popover>
       ) : null}
     </>
