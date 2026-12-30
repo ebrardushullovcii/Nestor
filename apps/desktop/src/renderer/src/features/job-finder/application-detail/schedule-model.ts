@@ -8,7 +8,7 @@ import {
   eventStatusLabel,
   isTrackedRoundKind,
 } from "./event-outcome";
-import { dayName } from "@renderer/lib/day-names";
+import { dayName, dayNameInSentence } from "@renderer/lib/day-names";
 import { formatTime } from "@renderer/lib/format-date";
 import {
   dayKey,
@@ -318,9 +318,7 @@ export function timeCell(
   const dayLabel = dayName(due, now);
   if (isDateOnly(event)) {
     if (!deadline) return { primary: context === "day" ? "All day" : dayLabel };
-    return {
-      primary: `Due ${dayLabel.replace(/^(Today|Tomorrow|Yesterday)$/u, (word) => word.toLowerCase())}`,
-    };
+    return { primary: `Due ${dayNameInSentence(due, now)}` };
   }
   if (context === "day") return { primary: deadline ? `By ${time}` : time };
   return { primary: dayLabel, secondary: deadline ? `By ${time}` : time };

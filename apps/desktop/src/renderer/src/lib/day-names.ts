@@ -28,6 +28,11 @@ export function dayName(date: Date, now: Date): string {
   return NEAR_DAYS[daysAway(date, now)] ?? formatDate(date, now);
 }
 
+/** The day inside a sentence: "today", "tomorrow", "yesterday" or the date. */
+export function dayNameInSentence(date: Date, now: Date): string {
+  return NEAR_DAYS[daysAway(date, now)]?.toLowerCase() ?? formatDate(date, now);
+}
+
 /**
  * A day group's heading: "Today" with "Mon Dec 21" muted beside it, otherwise
  * "Thursday" with "Dec 24" ("Jan 8, 2027" outside this year).

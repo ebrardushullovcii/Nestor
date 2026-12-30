@@ -18,7 +18,7 @@ import {
 } from "@renderer/lib/format-date";
 import type { BadgeTone } from "../shared/job-finder-types";
 import { eventStatusLabel, isTrackedRoundKind } from "./event-outcome";
-import { dayName } from "@renderer/lib/day-names";
+import { dayName, dayNameInSentence } from "@renderer/lib/day-names";
 import { describeDue } from "./tracker-due-labels";
 
 /** The board's columns and the list's status chips, in pipeline order. */
@@ -273,10 +273,11 @@ export function formatEventDue(
   event: Pick<TrackerEvent, "dueAt" | "dueAtPrecision">,
 ): string {
   if (!event.dueAt) return "";
-  const day = dayName(new Date(event.dueAt), new Date());
+  const due = new Date(event.dueAt);
+  const now = new Date();
   return event.dueAtPrecision === "day"
-    ? `Due ${day.replace(/^(Today|Tomorrow|Yesterday)$/u, (word) => word.toLowerCase())}`
-    : `${day}, ${formatTime(event.dueAt)}`;
+    ? `Due ${dayNameInSentence(due, now)}`
+    : `${dayName(due, now)}, ${formatTime(event.dueAt)}`;
 }
 
 /**
@@ -309,7 +310,7 @@ export function describeNext(
         : Number.NaN;
       if (Number.isFinite(checkAtMs) && checkAtMs > now)
         return {
-          text: `Checks delivery after ${formatTime(checkAtMs)} ${dayName(new Date(checkAtMs), new Date(now)).replace(/^(Today|Tomorrow|Yesterday)$/u, (word) => word.toLowerCase())}`,
+          text: `Checks delivery after ${formatTime(checkAtMs)} ${dayNameInSentence(new Date(checkAtMs), new Date(now))}`,
           act: false,
         };
     }
