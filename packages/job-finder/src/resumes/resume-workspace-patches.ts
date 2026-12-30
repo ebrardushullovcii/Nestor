@@ -11,7 +11,7 @@ import {
   resetSectionEntryOrderToChronology,
 } from "./resume-entry-ordering";
 import { createBullet } from "./resume-workspace-primitives";
-import { stampGeneratedBulletContentHash } from "./resume-workspace-structure";
+import { stampGeneratedBulletContentHash } from "./resume-generated-bullets";
 import { createUniqueId, normalizeText } from "../shared/shared";
 
 function requireTargetEntry(

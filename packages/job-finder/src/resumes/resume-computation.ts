@@ -2,6 +2,8 @@
 export {
   sanitizeResumeDraft,
   validateResumeDraft,
+} from "./resume-workspace-helpers";
+export {
   buildResumeDraftStateHash,
   buildResumeDraftRevision,
-} from "./resume-workspace-helpers";
+} from "./resume-draft-revision";

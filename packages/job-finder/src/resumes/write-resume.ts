@@ -19,11 +19,9 @@ import {
 } from "@nestor/contracts";
 import { withTraceScope } from "@nestor/core/run-trace";
 
-import {
-  buildResumeDraftFromTailoredDraft,
-  buildResumeRenderDocument,
-  sanitizeResumeDraft,
-} from "./resume-workspace-helpers";
+import { buildResumeDraftFromTailoredDraft } from "./resume-workspace-structure";
+import { buildResumeRenderDocument } from "./resume-render-document";
+import { sanitizeResumeDraft } from "./resume-workspace-helpers";
 import {
   applyResumeFieldEdits,
   applyResumeLanguage,
@@ -35,7 +33,7 @@ import {
   writeResumeLanguage,
 } from "./resume-workspace-language";
 import { buildResumeWriterReview } from "./resume-writer-review";
-import { extractCleanRoleTitle } from "./resume-workspace-structure";
+import { extractCleanRoleTitle } from "./resume-target-headline";
 import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
 import {
   annotateDraftWithChangeReasons,

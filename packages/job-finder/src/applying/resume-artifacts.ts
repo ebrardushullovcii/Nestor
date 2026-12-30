@@ -15,7 +15,7 @@ import type {
   JobFinderDocumentManager,
   RenderedLetterArtifact,
 } from "../shared/workspace-service-contracts";
-import { buildResumeRenderDocument } from "../resumes/resume-workspace-structure";
+import { buildResumeRenderDocument } from "../resumes/resume-render-document";
 
 /** Imports use <milliseconds>_<original name> on disk. A reimport of a
  * working copy can put those storage prefixes in the profile name too. */
