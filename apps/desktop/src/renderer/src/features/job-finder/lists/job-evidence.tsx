@@ -1,7 +1,7 @@
 import type { JobDetail } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Button } from "@renderer/components/ui/button";
 import { AskAssistantButton } from "../shared/ask-assistant-button";
 import { savedJobHref } from "../shared/job-finder-route-hrefs";
 import { STAGE_LABEL } from "./job-format";
@@ -232,18 +232,7 @@ export function PostingDates({
   const showEmployer = employer && (showPublished || employer !== published);
   const showDate = showPublished && published && published !== employer;
   if (!card && !detail && !showEmployer && !showDate) return null;
-  const shared =
-    card &&
-    detail &&
-    card.text === detail.text &&
-    observedDate.format(new Date(card.observedAt)) ===
-      observedDate.format(new Date(detail.observedAt));
-  const quotes = shared
-    ? ([["The board and the listing", detail]] as const)
-    : ([
-        ["The board", card],
-        ["The listing", detail],
-      ] as const);
+  const quotes = postingDateQuotes(card, detail);
   const postedLine = showDate ? (
     <p>
       Posted <time dateTime={published}>{formatDay(published)}</time>
@@ -299,11 +288,7 @@ export function JobEligibilityNotice({
   if (limit !== "eligibility_unconfirmed" && limit !== "eligibility")
     return null;
   const employer = job.facts.employerPageLocation;
-  const workplace = job.facts.employerPosting?.jobLocations.join(" · ");
   const explanation = job.fit?.eligibility?.explanation;
-  const listing = job.facts.listingLocation;
-  const location = listing ?? job.location;
-  const card = job.facts.listingCardText;
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--surface-panel-border) pb-3">
       <div className="min-w-40 flex-1 text-(length:--text-small)">
@@ -320,31 +305,7 @@ export function JobEligibilityNotice({
             {explanation}
           </p>
         )}
-        {workplace && workplace !== employer?.quote && (
-          <p className="break-words text-foreground-soft">
-            Employer posting · {workplace}
-          </p>
-        )}
-        {employer && (
-          <p className="text-foreground-soft">
-            The employer says “{employer.quote}”
-          </p>
-        )}
-        {location &&
-          location !== employer?.location &&
-          location !== workplace && (
-            <p className="break-words text-foreground-soft">
-              {listing ? "Listing location" : "Saved location"} · {location}
-            </p>
-          )}
-        {card && card !== location && (
-          <details className="mt-1 text-foreground-soft">
-            <summary className="focus-ring w-fit cursor-pointer text-foreground">
-              Read the original listing card
-            </summary>
-            <p className="mt-1 whitespace-pre-line break-words">{card}</p>
-          </details>
-        )}
+        {renderEligibilityLocation(job, employer)}
         {!explanation && (
           <p className="text-foreground-soft">
             {limit === "eligibility_unconfirmed"
@@ -364,5 +325,62 @@ export function JobEligibilityNotice({
         prompt="Check whether I can work in this role. Read the current posting, including location requirements beside the description. Distinguish what the employer says from board labels and the saved summary. Compare my home, relocation choices and work permission with the hiring regions, time zones and onsite visits. Cite the sources and flag anything you couldn’t verify. Don’t apply or change anything."
       />
     </div>
+  );
+}
+
+type PostingQuote = NonNullable<
+  JobDetail["facts"]["postingDateEvidence"]
+>["card"];
+function postingDateQuotes(card: PostingQuote, detail: PostingQuote) {
+  const shared =
+    card &&
+    detail &&
+    card.text === detail.text &&
+    observedDate.format(new Date(card.observedAt)) ===
+      observedDate.format(new Date(detail.observedAt));
+  return shared
+    ? ([["The board and the listing", detail]] as const)
+    : ([
+        ["The board", card],
+        ["The listing", detail],
+      ] as const);
+}
+function renderEligibilityLocation(
+  job: JobDetail,
+  employer: JobDetail["facts"]["employerPageLocation"],
+) {
+  const workplace = job.facts.employerPosting?.jobLocations.join(" · ");
+  const listing = job.facts.listingLocation;
+  const location = listing ?? job.location;
+  const card = job.facts.listingCardText;
+  return (
+    <>
+      {" "}
+      {workplace && workplace !== employer?.quote && (
+        <p className="break-words text-foreground-soft">
+          Employer posting · {workplace}
+        </p>
+      )}
+      {employer && (
+        <p className="text-foreground-soft">
+          The employer says “{employer.quote}”
+        </p>
+      )}
+      {location &&
+        location !== employer?.location &&
+        location !== workplace && (
+          <p className="break-words text-foreground-soft">
+            {listing ? "Listing location" : "Saved location"} · {location}
+          </p>
+        )}
+      {card && card !== location && (
+        <details className="mt-1 text-foreground-soft">
+          <summary className="focus-ring w-fit cursor-pointer text-foreground">
+            Read the original listing card
+          </summary>
+          <p className="mt-1 whitespace-pre-line break-words">{card}</p>
+        </details>
+      )}
+    </>
   );
 }

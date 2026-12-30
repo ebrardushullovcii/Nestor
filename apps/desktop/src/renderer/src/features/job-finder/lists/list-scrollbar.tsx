@@ -11,6 +11,15 @@ interface ScrollMetrics {
   scrollable: boolean;
 }
 
+interface ScrollbarProps {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  contentRef: RefObject<HTMLUListElement | null>;
+  /** Changes when the list mounts or unmounts. */
+  observeKey: string;
+  /** Changes when list contents change height without resizing the pane. */
+  syncKey: string;
+}
+
 /**
  * Overlay scrollbar for `ListPane`'s native scroll container.
  *
@@ -24,14 +33,104 @@ interface ScrollMetrics {
  * from cached `ResizeObserver` metrics — no React re-renders, no layout reads
  * during scroll, and no polling.
  */
-export const ListScrollbar = memo(function ListScrollbar(props: {
-  scrollRef: RefObject<HTMLDivElement | null>;
-  contentRef: RefObject<HTMLUListElement | null>;
-  /** Changes when the list mounts or unmounts. */
-  observeKey: string;
-  /** Changes when list contents change height without resizing the pane. */
-  syncKey: string;
-}) {
+export const ListScrollbar = memo(function ListScrollbar(
+  props: ScrollbarProps,
+) {
+  const { scrollRef } = props;
+  const { trackRef, thumbRef, metricsRef, syncMetrics, syncPosition } =
+    useScrollbarMetrics(props);
+  const dragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startScrollTop: number;
+  } | null>(null);
+
+  const endDrag = (pointerId?: number) => {
+    const drag = dragRef.current;
+    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) {
+      return;
+    }
+    dragRef.current = null;
+    const track = trackRef.current;
+    if (track) {
+      track.removeAttribute("data-dragging");
+      if (
+        typeof track.hasPointerCapture === "function" &&
+        track.hasPointerCapture(drag.pointerId)
+      ) {
+        track.releasePointerCapture(drag.pointerId);
+      }
+    }
+  };
+
+  return (
+    <div
+      aria-hidden="true"
+      data-list-scrollbar=""
+      data-scrollable="false"
+      onLostPointerCapture={(event) => endDrag(event.pointerId)}
+      onPointerCancel={(event) => endDrag(event.pointerId)}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        const scroller = scrollRef.current;
+        const track = trackRef.current;
+        const thumb = thumbRef.current;
+        if (!scroller || !track || !thumb) return;
+        syncMetrics();
+        const { maxScroll, maxThumbY, thumbHeight, scrollable } =
+          metricsRef.current;
+        if (!scrollable || maxScroll <= 0) return;
+
+        // Keep keyboard focus on the active list row, matching native scrollbars.
+        event.preventDefault();
+
+        // Clicking the track outside the thumb jumps so the thumb centers there.
+        if (event.target !== thumb && maxThumbY > 0) {
+          const rect = track.getBoundingClientRect();
+          const targetY = Math.min(
+            maxThumbY,
+            Math.max(0, event.clientY - rect.top - thumbHeight / 2),
+          );
+          scroller.scrollTop = (targetY / maxThumbY) * maxScroll;
+          syncPosition();
+        }
+
+        dragRef.current = {
+          pointerId: event.pointerId,
+          startY: event.clientY,
+          startScrollTop: scroller.scrollTop,
+        };
+        track.setAttribute("data-dragging", "true");
+        if (typeof track.setPointerCapture === "function") {
+          track.setPointerCapture(event.pointerId);
+        }
+      }}
+      onPointerMove={(event) => {
+        const drag = dragRef.current;
+        const scroller = scrollRef.current;
+        if (!drag || drag.pointerId !== event.pointerId || !scroller) return;
+        const { maxScroll, maxThumbY } = metricsRef.current;
+        if (maxThumbY <= 0 || maxScroll <= 0) return;
+        const deltaY = event.clientY - drag.startY;
+        scroller.scrollTop = Math.min(
+          maxScroll,
+          Math.max(0, drag.startScrollTop + (deltaY / maxThumbY) * maxScroll),
+        );
+      }}
+      onPointerUp={(event) => endDrag(event.pointerId)}
+      onWheel={(event) => {
+        const scroller = scrollRef.current;
+        if (!scroller) return;
+        scroller.scrollTop += event.deltaY;
+      }}
+      ref={trackRef}
+    >
+      <div data-list-scrollbar-thumb="" ref={thumbRef} />
+    </div>
+  );
+});
+
+function useScrollbarMetrics(props: ScrollbarProps) {
   const { scrollRef, contentRef, observeKey, syncKey } = props;
   const trackRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLDivElement>(null);
@@ -42,12 +141,6 @@ export const ListScrollbar = memo(function ListScrollbar(props: {
     maxThumbY: 0,
     scrollable: false,
   });
-  const dragRef = useRef<{
-    pointerId: number;
-    startY: number;
-    startScrollTop: number;
-  } | null>(null);
-
   const syncFrameRef = useRef<number | undefined>(undefined);
 
   const syncPosition = (knownScrollTop?: number) => {
@@ -170,87 +263,5 @@ export const ListScrollbar = memo(function ListScrollbar(props: {
     };
   }, [scrollRef, contentRef, observeKey]);
 
-  const endDrag = (pointerId?: number) => {
-    const drag = dragRef.current;
-    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) {
-      return;
-    }
-    dragRef.current = null;
-    const track = trackRef.current;
-    if (track) {
-      track.removeAttribute("data-dragging");
-      if (
-        typeof track.hasPointerCapture === "function" &&
-        track.hasPointerCapture(drag.pointerId)
-      ) {
-        track.releasePointerCapture(drag.pointerId);
-      }
-    }
-  };
-
-  return (
-    <div
-      aria-hidden="true"
-      data-list-scrollbar=""
-      data-scrollable="false"
-      onLostPointerCapture={(event) => endDrag(event.pointerId)}
-      onPointerCancel={(event) => endDrag(event.pointerId)}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        const scroller = scrollRef.current;
-        const track = trackRef.current;
-        const thumb = thumbRef.current;
-        if (!scroller || !track || !thumb) return;
-        syncMetrics();
-        const { maxScroll, maxThumbY, thumbHeight, scrollable } =
-          metricsRef.current;
-        if (!scrollable || maxScroll <= 0) return;
-
-        // Keep keyboard focus on the active list row, matching native scrollbars.
-        event.preventDefault();
-
-        // Clicking the track outside the thumb jumps so the thumb centers there.
-        if (event.target !== thumb && maxThumbY > 0) {
-          const rect = track.getBoundingClientRect();
-          const targetY = Math.min(
-            maxThumbY,
-            Math.max(0, event.clientY - rect.top - thumbHeight / 2),
-          );
-          scroller.scrollTop = (targetY / maxThumbY) * maxScroll;
-          syncPosition();
-        }
-
-        dragRef.current = {
-          pointerId: event.pointerId,
-          startY: event.clientY,
-          startScrollTop: scroller.scrollTop,
-        };
-        track.setAttribute("data-dragging", "true");
-        if (typeof track.setPointerCapture === "function") {
-          track.setPointerCapture(event.pointerId);
-        }
-      }}
-      onPointerMove={(event) => {
-        const drag = dragRef.current;
-        const scroller = scrollRef.current;
-        if (!drag || drag.pointerId !== event.pointerId || !scroller) return;
-        const { maxScroll, maxThumbY } = metricsRef.current;
-        if (maxThumbY <= 0 || maxScroll <= 0) return;
-        const deltaY = event.clientY - drag.startY;
-        scroller.scrollTop = Math.min(
-          maxScroll,
-          Math.max(0, drag.startScrollTop + (deltaY / maxThumbY) * maxScroll),
-        );
-      }}
-      onPointerUp={(event) => endDrag(event.pointerId)}
-      onWheel={(event) => {
-        const scroller = scrollRef.current;
-        if (!scroller) return;
-        scroller.scrollTop += event.deltaY;
-      }}
-      ref={trackRef}
-    >
-      <div data-list-scrollbar-thumb="" ref={thumbRef} />
-    </div>
-  );
-});
+  return { trackRef, thumbRef, metricsRef, syncMetrics, syncPosition };
+}

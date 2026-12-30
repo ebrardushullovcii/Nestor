@@ -40,7 +40,7 @@ const FIT_LABEL_EARLIER_CLASS =
  * ●○○○ weak. A filled mark is a pine dot and an empty one a ring, so the
  * step reads by shape and count in grayscale, never by hue.
  */
-export const FitMeter = memo(function FitMeter(props: {
+const FitMeter = memo(function FitMeter(props: {
   level: FitLevel;
   size?: "row" | "detail";
   className?: string | undefined;
@@ -131,20 +131,18 @@ export const Fit = memo(function Fit(props: {
   return (
     <HintTip content={tipText}>
       <span
-        className={
-          props.className ? cn(wrapBase, props.className) : wrapBase
-        }
+        className={props.className ? cn(wrapBase, props.className) : wrapBase}
         data-fit={fit.level}
       >
-        <span
-          className={detail ? FIT_SCORE_DETAIL_CLASS : FIT_SCORE_ROW_CLASS}
-        >
+        <span className={detail ? FIT_SCORE_DETAIL_CLASS : FIT_SCORE_ROW_CLASS}>
           {props.score}
         </span>
         {/* Heard as "92, Strong fit", not "92Strong fit". */}
         <span className="sr-only">, </span>
         <FitMeter
-          className={earlierInRow ? "hidden @[22rem]/row:inline-flex" : undefined}
+          className={
+            earlierInRow ? "hidden @[22rem]/row:inline-flex" : undefined
+          }
           level={fit.level}
           size={props.size ?? "row"}
         />

@@ -1,7 +1,7 @@
 import type { JobChange, JobStageCounts } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 
-export const STAGE_COUNTS_COALESCE_MS = 150;
+const STAGE_COUNTS_COALESCE_MS = 150;
 
 const IMMEDIATE_STAGE_COUNT_CAUSES: ReadonlySet<JobChange["cause"]> = new Set([
   "move",
@@ -19,7 +19,7 @@ export function affectsStageCounts(change: JobChange): boolean {
   );
 }
 
-export function sameStageCounts(
+function sameStageCounts(
   left: JobStageCounts | null,
   right: JobStageCounts,
 ): boolean {

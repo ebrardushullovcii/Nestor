@@ -1,6 +1,7 @@
+import type { RefObject } from "react";
 import { useEffect, useRef } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
 
 type ListName = "discovery" | "reviewQueue";
 const key = (name: ListName) => `nestor.list.${name}.v1`;
@@ -59,16 +60,14 @@ function positions(name: ListName) {
     const data = JSON.parse(localStorage.getItem(key(name)) ?? "null") as
       | (ListView & { others?: ListView[] })
       | null;
-    if (data) {
-      const { others, ...current } = data;
-      if (validView(current)) tabs.set(slot(name, current.view), current);
-      if (Array.isArray(others)) {
-        for (const saved of others) {
-          if (!validView(saved)) continue;
-          const tab = slot(name, saved.view);
-          if (!tabs.has(tab)) tabs.set(tab, saved);
-        }
-      }
+    if (!data) return tabs;
+    const { others, ...current } = data;
+    if (validView(current)) tabs.set(slot(name, current.view), current);
+    if (!Array.isArray(others)) return tabs;
+    for (const saved of others) {
+      if (!validView(saved)) continue;
+      const tab = slot(name, saved.view);
+      if (!tabs.has(tab)) tabs.set(tab, saved);
     }
   } catch {
     // The default list is always usable when storage is unavailable.
@@ -123,22 +122,7 @@ export function useListContinuity(options: {
   const offset = useRef(0);
   // If the person starts navigating during a longer restore, their choice wins.
   const firstRow = useRef<number | null>(null);
-  useEffectWhileKeptRouteShown(() => {
-    if (disabled) return;
-    try {
-      localStorage.setItem(LAST_LIST, name);
-      return () => {
-        try {
-          if (localStorage.getItem(LAST_LIST) === name)
-            localStorage.removeItem(LAST_LIST);
-        } catch {
-          /* Storage can be disabled. */
-        }
-      };
-    } catch {
-      return;
-    }
-  }, [name, disabled]);
+  useRememberLastList(name, disabled);
 
   // Wait for real rows from this filtered list before opening any details.
   // Replay the previously loaded prefix through the normal paging machinery.
@@ -147,12 +131,7 @@ export function useListContinuity(options: {
       previousTab.current = tab;
       firstRow.current = null;
       initialView.current = view;
-      const position = positions(name).get(tab);
-      // Switching tabs never opens a sheet or replays an old filter.
-      pending.current =
-        position && JSON.stringify(position.view) === view
-          ? { ...position, sheet: false }
-          : null;
+      pending.current = tabRestorePosition(name, tab, view);
     }
     const saved = pending.current;
     if (!saved) return;
@@ -170,7 +149,7 @@ export function useListContinuity(options: {
       void list.loadMore();
       return;
     }
-    if (saved.id && !list.rows.some((row) => row.id === saved.id)) {
+    if (savedRowMissing(saved.id, list.rows)) {
       pending.current = null;
       return;
     }
@@ -179,15 +158,7 @@ export function useListContinuity(options: {
       return;
     }
     pending.current = null;
-    const node = getScroller();
-    // If the person already scrolled while saved rows were replaying,
-    // keep their live scroll position instead of yanking them back.
-    if (node && node.scrollTop > 0 && saved.top === 0) {
-      offset.current = node.scrollTop;
-    } else {
-      offset.current = saved.top;
-      if (node) node.scrollTop = saved.top;
-    }
+    restoreListScroll(saved.top, getScroller(), offset);
     if (saved.id && saved.sheet) actions.current.openSheet();
   }, [
     activeId,
@@ -260,4 +231,47 @@ export function useListContinuity(options: {
     name,
     getScroller,
   ]);
+}
+
+function useRememberLastList(name: ListName, disabled: boolean | undefined) {
+  useEffectWhileKeptRouteShown(() => {
+    if (disabled) return;
+    try {
+      localStorage.setItem(LAST_LIST, name);
+      return () => {
+        try {
+          if (localStorage.getItem(LAST_LIST) === name)
+            localStorage.removeItem(LAST_LIST);
+        } catch {
+          /* Storage can be disabled. */
+        }
+      };
+    } catch {
+      return;
+    }
+  }, [name, disabled]);
+}
+function savedRowMissing(id: number, rows: readonly { id: number }[]) {
+  return id !== 0 && !rows.some((row) => row.id === id);
+}
+function tabRestorePosition(name: ListName, tab: string, view: string) {
+  const position = positions(name).get(tab);
+  // Switching tabs never opens a sheet or replays an old filter.
+  return position && JSON.stringify(position.view) === view
+    ? { ...position, sheet: false }
+    : null;
+}
+function restoreListScroll(
+  top: number,
+  node: HTMLElement | null | undefined,
+  offset: RefObject<number>,
+) {
+  // If the person already scrolled while saved rows were replaying,
+  // keep their live scroll position instead of yanking them back.
+  if (node && node.scrollTop > 0 && top === 0) {
+    offset.current = node.scrollTop;
+  } else {
+    offset.current = top;
+    if (node) node.scrollTop = top;
+  }
 }

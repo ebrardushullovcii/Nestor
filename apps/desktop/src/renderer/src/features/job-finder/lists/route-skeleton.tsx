@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 
-import { ListRowSkeleton } from "./list-pane";
 import { cn } from "@renderer/lib/cn";
+import { ListRowSkeleton } from "./list-row-skeleton";
 
-import { LIST_DETAIL_COLUMNS_CLASS } from "./list-detail-columns";
 import { LockedScreenLayout } from "../shared/locked-screen-layout";
 import { PageHeader } from "../shared/page-header";
+import { LIST_DETAIL_COLUMNS_CLASS } from "./list-detail-columns";
 
 /**
  * The lazy-route loading frame.
@@ -21,7 +21,7 @@ import { PageHeader } from "../shared/page-header";
  * genuine full-screen states it was built for — startup, and an unrecoverable
  * error — where there is no destination frame to predict.
  */
-export interface RouteSkeletonProps {
+interface RouteSkeletonProps {
   className?: string;
   /** The route being opened; picks its layout. */
   pathname: string;
@@ -85,7 +85,7 @@ const ROUTE_SHAPES: ReadonlyArray<{
   },
 ];
 
-export function getRouteShape(pathname: string): {
+function getRouteShape(pathname: string): {
   shape: RouteShape;
   description: string;
 } {
