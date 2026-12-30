@@ -130,16 +130,30 @@ export function ActionMenu(props: {
   pending?: boolean;
   /** Extra attributes for the button, for example a `data-*` hook. */
   data?: Record<`data-${string}`, string>;
+  /** Only for a caller that must follow the menu; it opens itself otherwise. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const { actions, label } = props;
+  const { actions, label, onOpenChange } = props;
   const menuId = useId();
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = props.open ?? ownOpen;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setOwnOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const close = useCallback((restoreFocus: boolean) => {
-    setOpen(false);
-    if (restoreFocus) triggerRef.current?.focus();
-  }, []);
+  const close = useCallback(
+    (restoreFocus: boolean) => {
+      setOpen(false);
+      if (restoreFocus) triggerRef.current?.focus();
+    },
+    [setOpen],
+  );
   useMenuDismiss(
     open,
     close,
