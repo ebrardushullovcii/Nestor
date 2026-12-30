@@ -1,7 +1,7 @@
 import * as React from "react"
 import { Separator as SeparatorPrimitive } from "radix-ui"
 
-import { cn } from "@renderer/lib/utils"
+import { cn } from "@renderer/lib/cn"
 
 function Separator({
   className,

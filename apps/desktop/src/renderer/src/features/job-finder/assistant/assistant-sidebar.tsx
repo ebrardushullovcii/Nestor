@@ -44,12 +44,12 @@ import {
 } from "@nestor/contracts";
 
 import { cn } from "@renderer/lib/cn";
-import { isImeComposingEvent } from "../lib/job-finder-shortcuts";
+import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
 import {
   hasOpenJobFinderOverlays,
   useJobFinderOverlayOwnership,
-} from "../lib/job-finder-overlay-ownership";
-import { describeScreen, screenForPathname } from "./assistant-context-capture";
+} from "../shared/job-finder-overlay-ownership";
+import { describeScreen, screenForPathname } from "../shared/assistant-context-capture";
 import {
   AssistantMessageParts,
   type AssistantPartActions,
@@ -61,12 +61,12 @@ import {
   ASSISTANT_SIDEBAR_MIN_WIDTH,
   type AssistantPrefill,
   useAssistant,
-} from "./assistant-provider";
+} from "../shared/assistant-provider";
 import { useAssistantConversation } from "./use-assistant-conversation";
 import {
   AI_PROVIDER_STATE_CHANGED_EVENT,
   useAiConnectionState,
-} from "../components/ai-connection-status";
+} from "../shared/ai-connection-status";
 import { formatDateTime } from "@renderer/lib/format-date";
 
 /**

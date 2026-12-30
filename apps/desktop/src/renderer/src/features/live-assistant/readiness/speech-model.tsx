@@ -2,7 +2,7 @@ import { Popover } from "radix-ui";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
 import { Progress } from "@renderer/components/ui/progress";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { Problem } from "../shared/attempt";
 import { useLiveValue } from "../state/live-store";

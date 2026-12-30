@@ -2,7 +2,7 @@ import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
 
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 // A badge is inert: it labels, it never carries component state, so its edge
 // belongs on the inert-chrome token rather than --border, which stays

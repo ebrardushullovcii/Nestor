@@ -15,7 +15,7 @@ import {
   ItemDescription,
   ItemTitle,
 } from "@renderer/components/ui/item";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { formatDate, formatTime } from "@renderer/lib/format-date";
 import { CallTitle, LIST_ROW } from "./call-title";
 import { entryKey, isPastToday } from "./round-entries";

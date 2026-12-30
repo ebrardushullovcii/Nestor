@@ -1,5 +1,5 @@
 import * as React from "react";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 // No style here may depend on what a message contains (Tailwind's "group has"):
 // the window then restyles every message with each word of an answer.

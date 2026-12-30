@@ -17,7 +17,7 @@ import {
   CommandList,
 } from "@renderer/components/ui/command";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 const MORE = "more";
 

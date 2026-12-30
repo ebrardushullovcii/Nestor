@@ -6,7 +6,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@renderer/components/ui/message-scroller";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import type {
   LiveComingAnswer,
   LiveSuggestion,

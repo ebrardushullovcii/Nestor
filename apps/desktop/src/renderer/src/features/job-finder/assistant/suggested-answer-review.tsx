@@ -5,8 +5,8 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
-import { InlineAnswer } from "@renderer/features/needs-you/inline-answer";
-import { reviewRole } from "@renderer/features/needs-you/reviewed-answer-error";
+import { InlineAnswer } from "../needs-you/inline-answer";
+import { reviewRole } from "../needs-you/reviewed-answer-error";
 
 type Card = Extract<AssistantMessagePart, { type: "suggested_answers" }>;
 type Suggestion = Card["suggestions"][number];

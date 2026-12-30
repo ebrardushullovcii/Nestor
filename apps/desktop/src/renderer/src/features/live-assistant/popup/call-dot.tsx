@@ -1,4 +1,4 @@
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { callLook } from "../readiness/hearing";
 
 const COLOR = {

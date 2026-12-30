@@ -16,6 +16,6 @@
     "hooks": "@renderer/hooks",
     "lib": "@renderer/lib",
     "ui": "@renderer/components/ui",
-    "utils": "@renderer/lib/utils"
+    "utils": "@renderer/lib/cn"
   }
 }

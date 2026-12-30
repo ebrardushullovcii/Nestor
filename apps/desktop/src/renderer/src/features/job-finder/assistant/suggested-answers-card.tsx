@@ -12,16 +12,16 @@ import {
   groupSuggestions,
   SuggestedAnswerReview,
 } from "./suggested-answer-review";
-import { reviewedAnswerError } from "@renderer/features/needs-you/reviewed-answer-error";
+import { reviewedAnswerError } from "../needs-you/reviewed-answer-error";
 import {
   AnswerProgress,
   type AnswerRecipient,
-} from "@renderer/features/needs-you/answer-progress";
-import { useJobFinderOverlayOwnership } from "../lib/job-finder-overlay-ownership";
-import { useDraftField } from "../components/opening-draft";
+} from "../needs-you/answer-progress";
+import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
+import { useDraftField } from "../job-sites/opening-draft";
 import { useAnswerDraft } from "./suggested-answer-draft";
 import { ReviewStorageWarning, type ReviewAddress } from "./card-review";
-import { describeFailure } from "../lib/describe-failure";
+import { describeFailure } from "../shared/describe-failure";
 
 type Card = Extract<AssistantMessagePart, { type: "suggested_answers" }>;
 type Suggestion = Card["suggestions"][number];

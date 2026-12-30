@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { afterFirstScreen } from "../lib/after-first-screen";
+import { afterFirstScreen } from "../shared/after-first-screen";
 import type {
   AssistantActivity,
   AssistantNavigationDisplay,
@@ -11,7 +11,7 @@ import type {
   AssistantTaskPlan,
   AssistantTurn,
 } from "@nestor/contracts";
-import { describeFailure } from "../lib/describe-failure";
+import { describeFailure } from "../shared/describe-failure";
 import { forgetAnswerReviews } from "./suggested-answer-draft";
 import { restoreCardReviews } from "./card-review";
 

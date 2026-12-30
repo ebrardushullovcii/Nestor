@@ -17,6 +17,7 @@
     "lint": "node scripts/run-turbo.mjs lint",
     "structure:check": "node scripts/check-structure.mjs",
     "live-assistant:check": "node scripts/check-live-assistant-structure.mjs && eslint --max-warnings 0 packages/live-assistant/src packages/contracts/src/live-assistant packages/ai-providers/src/live-assistant packages/db/src/live-assistant apps/desktop/src/main/live-assistant \"apps/desktop/src/preload/{live-assistant,live-sound,pin,popup*}.ts\" \"apps/desktop/src/renderer/src/{pin.ts,popup.tsx}\" apps/desktop/src/renderer/src/features/live-assistant",
+    "job-finder:check": "node scripts/check-job-finder-structure.mjs && eslint --max-warnings 0 apps/desktop/src/renderer/src/features/job-finder",
     "source-generic:check": "node scripts/check-source-generic-discovery.mjs",
     "outline": "node scripts/outline.mjs",
     "hotspots": "node scripts/repo-hotspots.mjs",

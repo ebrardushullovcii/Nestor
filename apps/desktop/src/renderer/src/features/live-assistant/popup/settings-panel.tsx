@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { useRef } from "react";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import type { LiveAssistantSettings } from "@nestor/contracts";
 import { QuickSettings } from "../session/quick-settings";
 import { QuietButton } from "../shared/quiet-button";

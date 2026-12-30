@@ -8,29 +8,29 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
-import { CheckedOpenings } from "../components/checked-openings";
+import { CheckedOpenings } from "../job-sites/checked-openings";
 import {
   createOpeningDraft,
   draftField,
   useDraftField,
-} from "../components/opening-draft";
-import { openUrlInJobFinderBrowser } from "../components/open-outside-links";
+} from "../job-sites/opening-draft";
+import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
 import {
   OpeningAction,
   openingKey,
   useOpeningActions,
   useSourcePreviews,
-} from "../components/source-openings";
-import { describeFailure } from "../lib/describe-failure";
+} from "../job-sites/source-openings";
+import { describeFailure } from "../shared/describe-failure";
 import type { AssistantPartActions } from "./assistant-message-parts";
-import { useAssistant } from "./assistant-provider";
+import { useAssistant } from "../shared/assistant-provider";
 import {
   ReviewStorageWarning,
   restoredReview,
   watchReview,
   type ReviewAddress,
 } from "./card-review";
-import { searchSelectedSites } from "./search-selected-sites";
+import { searchSelectedSites } from "../shared/search-selected-sites";
 
 type Card = Extract<AssistantMessagePart, { type: "recommended_sources" }>;
 type Match = JobCommandOutput<"match_recommended_sites">[number];

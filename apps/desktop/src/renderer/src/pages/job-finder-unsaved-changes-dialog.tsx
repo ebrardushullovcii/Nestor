@@ -1,5 +1,5 @@
 import { Button } from "@renderer/components/ui/button";
-import { useModalFocusTrap } from "@renderer/features/job-finder/components/profile/use-modal-focus-trap";
+import { useModalFocusTrap } from "@renderer/features/job-finder/shared/use-modal-focus-trap";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 

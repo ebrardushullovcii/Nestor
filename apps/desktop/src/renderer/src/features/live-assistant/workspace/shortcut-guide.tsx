@@ -16,7 +16,7 @@ import type {
 } from "@nestor/contracts";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Button } from "@renderer/components/ui/button";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { FADING_DIALOG } from "../shared/fading-dialog";
 import { PopupMoveHint } from "../shared/popup-move-hint";
 

@@ -4,7 +4,7 @@ import { useState, type ReactNode, type KeyboardEvent } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { useLiveValue } from "../state/live-store";
 import { useAttempt } from "../shared/attempt";
 import { AnswerButton } from "./answer-button";

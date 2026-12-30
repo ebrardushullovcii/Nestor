@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Slot } from "radix-ui";
 
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /**
  * The single link treatment for the whole app.

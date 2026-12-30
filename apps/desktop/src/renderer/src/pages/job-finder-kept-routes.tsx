@@ -15,13 +15,13 @@ import {
   useOutlet,
   type Location,
 } from "react-router-dom";
-import { HomeScreen } from "@renderer/features/home/home-screen";
-import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
-import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import { HomeScreen } from "@renderer/features/job-finder/home/home-screen";
+import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/setup/guided-setup-auto-open";
+import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/shared/job-finder-route-hrefs";
 import {
   createKeptRouteVisibility,
   KeptRouteVisibilityContext,
-} from "@renderer/features/job-finder/lib/kept-route-visibility";
+} from "@renderer/features/job-finder/shared/kept-route-visibility";
 
 /**
  * The high-frequency screens a person jumps between all day. Mounting them

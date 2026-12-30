@@ -1,5 +1,5 @@
 import * as React from "react";
-import { cn } from "../../lib/utils";
+import { cn } from "../../lib/cn";
 
 /**
  * The one chip. A quiet pill in sentence case with a hairline edge; as a

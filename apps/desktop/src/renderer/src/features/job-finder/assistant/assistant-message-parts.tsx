@@ -1,5 +1,6 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useState } from "react";
+import type { SiteSearchActions } from "../shared/search-selected-sites";
 import {
   Check,
   ChevronRight,
@@ -31,22 +32,17 @@ export type AssistantSiteRemoveResult =
   | { status: "already_removed" }
   | { status: "unavailable" };
 
-export interface AssistantPartActions {
+export interface AssistantPartActions extends SiteSearchActions {
   recommendationDrafts?: RecommendationDrafts;
   onUndo: (receiptId: string) => Promise<string | null>;
   onRemoveSite?: (siteId: number) => Promise<AssistantSiteRemoveResult>;
   onUndoSiteChange?: (undoId: number) => Promise<boolean>;
-  /** Saved site ID to enabled state. Missing IDs were removed. */
-  onReadSites?: (
-    siteIds: readonly number[],
-  ) => Promise<ReadonlyMap<number, boolean>>;
   onResolveProposal: (input: {
     messageId: string;
     proposalId: string;
     action: "accept" | "reject";
   }) => Promise<void>;
   onAnswer: (questionId: string, answer: string) => void | Promise<void>;
-  onOpenRoute: (route: string) => void;
 }
 
 const TARGET_LABELS: Record<string, string> = {

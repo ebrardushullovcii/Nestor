@@ -13,3 +13,12 @@ export function desktopPlatform(): DesktopPlatform {
   }
   return "win32";
 }
+
+export function isMacPlatform(): boolean {
+  return desktopPlatform() === "darwin";
+}
+
+/** A modifier shortcut as it reads in a hint: "⌘ + A" or "Ctrl + A". */
+export function modShortcut(key: string): string {
+  return isMacPlatform() ? `⌘ + ${key}` : `Ctrl + ${key}`;
+}

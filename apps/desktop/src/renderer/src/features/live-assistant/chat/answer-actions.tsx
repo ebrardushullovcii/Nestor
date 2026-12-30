@@ -5,7 +5,7 @@ import { questionParts } from "@nestor/live-assistant";
 import { Popover } from "radix-ui";
 import { Button } from "@renderer/components/ui/button";
 import { POPOVER_SURFACE_CLASS } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { ModelSwitch } from "../models/model-switch";
 import { canAnswer } from "../models/answer-route";
 import { useOpenSettings } from "../shared/open-settings";

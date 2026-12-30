@@ -3,7 +3,7 @@ import { useState } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { Progress } from "@renderer/components/ui/progress";
 import { FADING_DIALOG } from "../shared/fading-dialog";
 import { useCloseWhileTyping } from "../shared/use-close-while-typing";

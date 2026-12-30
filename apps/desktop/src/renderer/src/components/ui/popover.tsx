@@ -1,7 +1,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /**
  * The one floating surface shell.

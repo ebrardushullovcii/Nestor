@@ -2,7 +2,7 @@ import * as React from "react";
 
 import { formatCompactCount } from "@renderer/lib/compact-count";
 import { useEnterMotion } from "@renderer/lib/motion";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /**
  * The one count treatment.

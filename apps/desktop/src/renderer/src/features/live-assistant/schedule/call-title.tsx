@@ -1,4 +1,4 @@
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 /** A row of a list in a card, as in Job Finder’s Schedule. The first and last follow its corners, and so does their focus line. */
 export const LIST_ROW =

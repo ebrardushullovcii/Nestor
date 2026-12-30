@@ -1,7 +1,7 @@
 import type { LiveScreenshotFix, LiveSightProblem } from "@nestor/contracts";
 import { useState } from "react";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { Button } from "@renderer/components/ui/button";
 import { NOTICE_TEXT } from "../readiness/notice";
 import { Problem, useAttempt } from "../shared/attempt";

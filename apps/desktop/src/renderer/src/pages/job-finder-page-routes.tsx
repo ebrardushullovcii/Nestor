@@ -7,29 +7,29 @@ import {
   SettingsUnderlayContext,
 } from "./job-finder-kept-routes";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
-import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
-import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
+import { useLaunchReads } from "@renderer/features/job-finder/shared/launch-reads";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/shared/kept-route-visibility";
 import {
   markGuidedSetupAutoOpenSpent,
   shouldAutoOpenGuidedSetup,
-} from "@renderer/features/job-finder/components/profile/setup/guided-setup-auto-open";
-import { HomeScreen } from "@renderer/features/home/home-screen";
+} from "@renderer/features/job-finder/setup/guided-setup-auto-open";
+import { HomeScreen } from "@renderer/features/job-finder/home/home-screen";
 
 // Profile, setup and Settings are their own chunks, fetched once the window
 // is idle or on the first visit, whichever comes first.
 const loadProfileSetupScreen = createSharedRouteLoader(async () => ({
   default: (
-    await import("@renderer/features/profile-store/stored-profile-setup-screen")
+    await import("@renderer/features/job-finder/setup/stored-profile-setup-screen")
   ).StoredProfileSetupScreen,
 }));
 const loadProfileScreen = createSharedRouteLoader(async () => ({
   default: (
-    await import("@renderer/features/profile-store/stored-profile-screen")
+    await import("@renderer/features/job-finder/profile/stored-profile-screen")
   ).StoredProfileScreen,
 }));
 const loadSettingsScreen = createSharedRouteLoader(async () => ({
   default: (
-    await import("@renderer/features/profile-store/stored-settings-screen")
+    await import("@renderer/features/job-finder/settings/stored-settings-screen")
   ).StoredSettingsScreen,
 }));
 

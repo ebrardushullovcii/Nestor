@@ -1,7 +1,7 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 // `aria-disabled:` mirrors the `disabled:` treatment so pending controls (and
 // asChild children that cannot take a native disabled attribute) keep the same

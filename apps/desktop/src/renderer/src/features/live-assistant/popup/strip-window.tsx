@@ -5,7 +5,7 @@ import { CallDot } from "./call-dot";
 import { isAsked } from "../chat/shown-turns";
 import { callLook, callStatus } from "../readiness/hearing";
 import { useLiveValue } from "../state/live-store";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { movesWindow, popupCommand, toolbarVariants } from "./popup-view";
 
 /** Moves the detached strip. */

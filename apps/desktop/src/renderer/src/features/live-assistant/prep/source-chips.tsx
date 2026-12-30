@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { FILTER_CHIP_CLASS } from "@renderer/components/ui/chip";
 import { TextLink } from "@renderer/components/ui/text-link";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { useOpenSettings } from "../shared/open-settings";
 import { useLiveValue } from "../state/live-store";
 

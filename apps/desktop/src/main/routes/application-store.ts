@@ -34,7 +34,7 @@ import {
   seedTrackerDemo,
 } from "@nestor/db/job-store";
 import { applicationIdentity } from "@nestor/job-finder/application-identity";
-import { readApplicationRecord } from "./application-record";
+import { readApplicationRecord } from "../services/application-record";
 import {
   draftJobCoverLetter,
   pendingLetterEdit,

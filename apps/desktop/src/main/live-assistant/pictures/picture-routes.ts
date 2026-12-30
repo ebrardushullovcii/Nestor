@@ -6,7 +6,7 @@ import {
 import { app, shell, type IpcMainInvokeEvent } from "electron";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { chooseSavePath } from "../../routes/resume-export-path";
+import { chooseSavePath } from "../../shared/save-path";
 import { resolveDesktopUserDataDirectory } from "../../setup/user-data-directory";
 import type { LiveAssistantHost } from "../live-assistant-host";
 import { endingOf, PICTURE_FOLDER } from "./picture-files";

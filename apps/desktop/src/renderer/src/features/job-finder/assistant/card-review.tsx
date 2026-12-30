@@ -4,7 +4,7 @@ import type {
   AssistantMessagePart,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { draftField, useDraftField } from "../components/opening-draft";
+import { draftField, useDraftField } from "../job-sites/opening-draft";
 
 export type ReviewAddress = Pick<
   AssistantCardReview,

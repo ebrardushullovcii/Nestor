@@ -12,13 +12,13 @@ import type { AssistantMessagePart } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { searchSelectedSites } from "./search-selected-sites";
-import { sourceReviewHref } from "../lib/job-finder-route-hrefs";
+import { searchSelectedSites } from "../shared/search-selected-sites";
+import { sourceReviewHref } from "../shared/job-finder-route-hrefs";
 import {
   describeFailure,
   TECHNICAL_DETAILS_LABEL,
   type FailureDescription,
-} from "../lib/describe-failure";
+} from "../shared/describe-failure";
 import type { AssistantPartActions } from "./assistant-message-parts";
 
 type AddedSourcesPart = Extract<

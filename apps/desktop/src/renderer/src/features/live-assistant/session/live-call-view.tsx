@@ -1,7 +1,7 @@
 import { memo, type ReactNode, useState } from "react";
 import { MessagesSquare } from "lucide-react";
 import type { LiveInterviewBrief } from "@nestor/contracts";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import {
   callStatus,

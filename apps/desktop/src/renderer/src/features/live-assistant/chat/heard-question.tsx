@@ -4,7 +4,7 @@ import { Bubble, BubbleContent } from "@renderer/components/ui/bubble";
 import { Button } from "@renderer/components/ui/button";
 import { Message } from "@renderer/components/ui/message";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { formatTime } from "@renderer/lib/format-date";
 import { Problem } from "../shared/attempt";
 import { cursorGoesOn } from "../ask/cursor";

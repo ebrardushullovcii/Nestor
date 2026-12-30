@@ -17,7 +17,7 @@ import {
 } from "@renderer/components/ui/item";
 import { Input } from "@renderer/components/ui/input";
 import { Spinner } from "@renderer/components/ui/spinner";
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 import { Problem } from "../shared/attempt";
 import { LoadingNote } from "../shared/loading-note";
 import { pressed } from "../shared/pressed";

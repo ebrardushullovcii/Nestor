@@ -2,7 +2,7 @@ import * as React from "react";
 import { CheckIcon, MinusIcon } from "lucide-react";
 import { Checkbox as CheckboxPrimitive } from "radix-ui";
 
-import { cn } from "@renderer/lib/utils";
+import { cn } from "@renderer/lib/cn";
 
 // The 24px button owns the entire target. Its 16px frame keeps the original
 // alignment in the row. An oversized pseudo-element made the button itself
