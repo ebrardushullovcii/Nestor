@@ -18,8 +18,8 @@ import type { ProfileContext } from "../shared/profile-context";
 import {
   buildProfileRevision,
   nextProfileRevisionSequence,
-  type AppliedProfilePatchGroup,
-} from "./workspace-profile-copilot-methods";
+} from "./profile-revisions";
+import type { AppliedProfilePatchGroup } from "./profile-copilot-patch-commit";
 
 /**
  * The shared assistant-edit operation (ADR 0037).
