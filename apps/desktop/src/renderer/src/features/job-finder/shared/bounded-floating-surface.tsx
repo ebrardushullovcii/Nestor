@@ -54,6 +54,9 @@ function readViewport(): { height: number; width: number } {
   };
 }
 
+/** How long a page may take to settle after the window changes size. */
+const RESIZE_SETTLE_MS = 400;
+
 /**
  * Measure the trigger and keep one bounded placement in sync with the window.
  * Returns `null` until the first measurement lands so callers never paint an
@@ -108,6 +111,7 @@ export function useBoundedFloatingSurface(
       });
       setPlacement((current) =>
         current &&
+        current.bottom === next.bottom &&
         current.left === next.left &&
         current.maxHeight === next.maxHeight &&
         current.side === next.side &&
@@ -118,15 +122,30 @@ export function useBoundedFloatingSurface(
       );
     };
 
+    // A resize can also change the page's layout (two columns to one), which
+    // lands after the event, so the trigger is followed until it has settled.
+    let frame = 0;
+    const onResize = () => {
+      const settledBy = performance.now() + RESIZE_SETTLE_MS;
+      const follow = () => {
+        update();
+        if (performance.now() < settledBy)
+          frame = requestAnimationFrame(follow);
+      };
+      cancelAnimationFrame(frame);
+      follow();
+    };
+
     update();
-    window.addEventListener("resize", update);
+    window.addEventListener("resize", onResize);
     window.addEventListener("scroll", update, true);
-    window.visualViewport?.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("resize", onResize);
     window.visualViewport?.addEventListener("scroll", update);
     return () => {
-      window.removeEventListener("resize", update);
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", update, true);
-      window.visualViewport?.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("resize", onResize);
       window.visualViewport?.removeEventListener("scroll", update);
     };
   }, [
