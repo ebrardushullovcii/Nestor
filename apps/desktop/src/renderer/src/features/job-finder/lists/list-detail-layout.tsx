@@ -186,9 +186,9 @@ export function ListDetailLayout(props: {
 function sheetClass(always: boolean, open: boolean) {
   return always
     ? open
-      ? "absolute inset-0 z-20 overflow-hidden rounded-(--radius-panel) bg-(--background) shadow-lg"
+      ? "surface-panel-shell absolute inset-0 z-20 overflow-hidden rounded-(--radius-panel)"
       : "hidden"
     : open
-      ? "stacked:absolute stacked:inset-0 stacked:z-20 stacked:overflow-hidden stacked:rounded-(--radius-panel) stacked:bg-(--background) stacked:shadow-lg"
+      ? "stacked:absolute stacked:inset-0 stacked:z-20 stacked:overflow-hidden stacked:rounded-(--radius-panel) stacked:bg-(--surface-panel)"
       : "stacked:hidden";
 }

@@ -21,7 +21,7 @@ export function ListEmpty(props: {
           onClick={props.action.onClick}
           size="sm"
           type="button"
-          variant="outline"
+          variant="soft"
         >
           {props.action.label}
         </Button>
