@@ -3,11 +3,8 @@ export {
   type AssistantModelHandle,
   type AssistantModelResolution,
 } from "./session-host";
-export type {
-  AssistantBrowserLease,
-  AssistantBrowserPort,
-  AssistantHostPorts,
-} from "./ports";
+export type { AssistantBrowserLease, AssistantBrowserPort } from "./ports";
+export type { AssistantHostPorts } from "./tool-contracts";
 export type {
   AssistantReadCommand,
   AssistantReadInput,
@@ -56,16 +53,16 @@ export {
 } from "./resume-command-receipts";
 export type { AssistantToolDefinition, AssistantToolContext } from "./tool-kit";
 
-export {
-  needsYouCommandTools,
-  type RunNeedsYouCommand,
-} from "./needs-you-commands";
+export { needsYouCommandTools } from "./needs-you-commands";
+export type { RunNeedsYouCommand } from "./needs-you-command-runner";
 
 export type { AssistantWorkspaceCommands } from "./workspace-commands";
 export { profilePatchReceipts } from "./profile-patch-receipts";
 export {
   probeJobSources,
-  type JobSourceProbeResult,
-  type ProbeEvidence,
   type ProbeJobSourcesInput,
-} from "./tools/job-source-probe";
+} from "../job-sites/source-probe";
+export type {
+  JobSourceProbeResult,
+  ProbeEvidence,
+} from "../job-sites/source-probe-evidence";

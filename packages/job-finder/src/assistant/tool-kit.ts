@@ -1,25 +1,25 @@
-import type { ModelImageInput } from "@nestor/contracts";
 import type {
-  AssistantNavigationDisplay,
-  AssistantChangeEntry,
-  AssistantChangeReceipt,
-  AssistantChangeTarget,
-  AssistantContextReference,
   AssistantEntityRef,
-  AssistantInstructionGrant,
-  AssistantMessage,
   AssistantMessagePart,
-  AssistantProposal,
-  AssistantResultSet,
-  AssistantRunRef,
-  AssistantTaskPlan,
 } from "@nestor/contracts";
 import type { ConversationTool } from "@nestor/agent-runtime";
 import { JobPostingSchema } from "@nestor/contracts";
 import type { z, ZodTypeAny } from "zod";
-
-import type { AssistantWorkspaceCommands } from "./workspace-commands";
-import type { AssistantBrowserLease, AssistantHostPorts } from "./ports";
+import type {
+  AssistantHandleStore,
+  AssistantToolContext,
+  AssistantToolDefinition,
+  AssistantToolResult,
+} from "./tool-contracts";
+export { assistantToolGroupValues } from "./tool-contracts";
+export type {
+  AssistantToolContext,
+  AssistantToolDefinition,
+  AssistantToolResult,
+  AssistantHandleStore,
+  AssistantToolGroup,
+  AssistantTurnSession,
+} from "./tool-contracts";
 
 /**
  * How the assistant's tools are built (ADR 0037).
@@ -31,19 +31,6 @@ import type { AssistantBrowserLease, AssistantHostPorts } from "./ports";
  * are (a stale revision, invalid input, missing information, a transient
  * failure, an uncertain external outcome) with enough state to recover.
  */
-
-export const assistantToolGroupValues = [
-  "workspace",
-  "profile",
-  "files",
-  "resume",
-  "jobs",
-  "applications",
-  "tracking",
-  "settings",
-  "browser",
-] as const;
-export type AssistantToolGroup = (typeof assistantToolGroupValues)[number];
 
 type AssistantToolErrorKind =
   | "stale_revision"
@@ -64,179 +51,6 @@ export class AssistantToolError extends Error {
     super(message);
     this.name = "AssistantToolError";
   }
-}
-
-export interface AssistantToolResult {
-  images?: ModelImageInput[];
-  /** A complete, verified action can use its receipt as the reply. */
-  canFinish?: boolean;
-  /** One plain line: what happened. */
-  summary: string;
-  /** Compact facts for the model (ids, revisions, changed fields). */
-  data?: unknown;
-  status?: "done" | "refused" | "failed";
-  /** Parts attached to the reply the person sees (change summaries, rows). */
-  parts?: AssistantMessagePart[];
-  /** Ends the turn after this tool (a question for the person). */
-  endTurn?: { reason: string };
-}
-
-export interface AssistantHandleStore {
-  put(
-    summary: string,
-    items: readonly unknown[],
-  ): {
-    handle: string;
-    total: number;
-  };
-  read(
-    handle: string,
-    cursor: number,
-    limit: number,
-  ): {
-    summary: string;
-    items: unknown[];
-    total: number;
-    next: number | null;
-  } | null;
-}
-
-/** What one turn offers its tools. Implemented by the session host. */
-export interface AssistantTurnSession {
-  /** Current provider tool call identity; send effects use it durably. */
-  readonly callId?: string | undefined;
-  conversationId: string;
-  turnId: string;
-  /** The person's sidebar message this turn serves; null for continuations. */
-  sourceMessage: AssistantMessage | null;
-  /** Bound when the message was accepted; switching screens does not change it. */
-  context: AssistantContextReference | null;
-  signal: AbortSignal;
-  /** Throws when the turn was stopped or superseded; call right before a commit. */
-  assertCurrent(): void;
-  now(): string;
-  createId(prefix: string): string;
-  handles: AssistantHandleStore;
-  /** Page size for reading structured records on the current model route. */
-  readonly readPageChars?: number;
-  createResultSet(input: {
-    kind: AssistantResultSet["kind"];
-    label: string;
-    itemIds: readonly string[];
-    source: AssistantResultSet["source"];
-    coverage?: string | null;
-    pageItems?: readonly unknown[];
-    pageUrl?: string | null;
-  }): Promise<AssistantResultSet>;
-  /** Replaces a result set's items (collection across pages grows one set). */
-  saveResultSet(resultSet: AssistantResultSet): Promise<void>;
-  /** The tab lent for this turn, leased on first use (ADR 0038). */
-  browserLease(options?: {
-    openUrl?: string | null;
-    newTab?: boolean;
-    tabId?: string;
-    applicationResultId?: string;
-  }): Promise<AssistantBrowserLease>;
-  releaseBrowserLease?(): Promise<void>;
-  getResultSet(id: string): Promise<AssistantResultSet | null>;
-  listResultSets(): Promise<AssistantResultSet[]>;
-  recordChange(input: {
-    target: AssistantChangeTarget;
-    targetId: string | null;
-    summary: string;
-    entries: readonly AssistantChangeEntry[];
-    undoCommand?: AssistantChangeReceipt["undoCommand"];
-  }): Promise<{ receipt: AssistantChangeReceipt; part: AssistantMessagePart }>;
-  getReceipt(id: string): Promise<AssistantChangeReceipt | null>;
-  listReceipts(): Promise<AssistantChangeReceipt[]>;
-  saveReceipt(receipt: AssistantChangeReceipt): Promise<void>;
-  createProposal(
-    input: Omit<
-      AssistantProposal,
-      | "id"
-      | "conversationId"
-      | "messageId"
-      | "status"
-      | "createdAt"
-      | "resolvedAt"
-    >,
-  ): Promise<{ proposal: AssistantProposal; part: AssistantMessagePart }>;
-  grants: {
-    list(): Promise<AssistantInstructionGrant[]>;
-    save(grant: AssistantInstructionGrant): Promise<void>;
-  };
-  plans: {
-    active(): Promise<AssistantTaskPlan | null>;
-    save(plan: AssistantTaskPlan): Promise<void>;
-  };
-  /** Registers a background run whose end continues this conversation. */
-  /**
-   * Continues the conversation when the run ends. `resumed` is for a run that
-   * paused and is carrying on again (a Needs you step was answered): its end
-   * is taken only after it has been seen working again, or after a grace
-   * period, so the paused state it is leaving does not count as the end.
-   *
-   * `follow` is for a run the person started elsewhere that the chat only
-   * follows for them, and that the caller has just read as pending or under
-   * way: its first end is reported without a grace period, and Stop or
-   * deleting the chat ends the follow-up without cancelling the run. Without
-   * it the chat owns the run, and Stop cancels it.
-   */
-  watchRun(
-    run: AssistantRunRef,
-    note: string,
-    options?: { resumed?: boolean; follow?: boolean },
-  ): Promise<void>;
-  askQuestion(
-    prompt: string,
-    options: readonly string[],
-    needsYouRequestId?: string | null,
-  ): Promise<string>;
-  reportProgress(text: string): Promise<void>;
-  reportGap(text: string): Promise<void>;
-  searchConversation(
-    query: string,
-    limit: number,
-  ): Promise<
-    { messageId: string; createdAt: string; role: string; excerpt: string }[]
-  >;
-  /** True the first time this conversation reads the profile. */
-  firstProfileRead(): Promise<boolean>;
-  openInApp(route: string): Promise<AssistantNavigationDisplay | void> | void;
-  /** The route can see images (screenshots are useful). */
-  visionAvailable: boolean;
-}
-
-export interface AssistantToolContext {
-  service: AssistantWorkspaceCommands;
-  ports: AssistantHostPorts;
-  session: AssistantTurnSession;
-}
-
-export interface AssistantToolDefinition<
-  TSchema extends ZodTypeAny = ZodTypeAny,
-> {
-  name: string;
-  /** Earlier Assistant executors replaced by this screen command. */
-  replaces?: readonly string[];
-  group: AssistantToolGroup;
-  description: string;
-  /** JSON schema the model sees; the zod schema is the truth. */
-  parameters: {
-    type: "object";
-    properties: Record<string, unknown>;
-    required?: string[];
-  };
-  input: TSchema;
-  label(input: Record<string, unknown>): string;
-  /** `external` reaches beyond the app (a site, an employer). */
-  effect: "read" | "local_write" | "external";
-  // Method syntax keeps definitions with different input schemas assignable
-  // to one catalog list; the zod schema is what actually guards the input.
-  execute(
-    input: z.infer<TSchema>,
-    context: AssistantToolContext,
-  ): Promise<AssistantToolResult>;
 }
 
 export function defineTool<TSchema extends ZodTypeAny>(

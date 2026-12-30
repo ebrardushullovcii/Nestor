@@ -11,7 +11,7 @@ import { registeredActionTools } from "./registered-action-tools";
 import { settingsTools } from "./settings-tools";
 import { workspaceTools } from "./workspace-tools";
 
-export { undoReceipt } from "./profile-tools";
+export { undoReceipt } from "./undo-profile-change";
 
 /**
  * The tool catalog (plan §6). Every group is present in a fixed order so the

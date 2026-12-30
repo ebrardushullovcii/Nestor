@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AssistantWorkspaceCommands } from "./workspace-commands";
 import type { JobFinderActionId } from "./action-registry";
 import { executeJobFinderAction, JOB_FINDER_ACTIONS } from "./action-registry";
-import type { AssistantHostPorts } from "./ports";
+import type { AssistantHostPorts } from "./tool-contracts";
 import type { AssistantToolContext, AssistantTurnSession } from "./tool-kit";
 import { buildAssistantToolCatalog } from "./tools";
 import { executeRegisteredAssistantAction } from "./tools/registered-action-tools";

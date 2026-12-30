@@ -4,12 +4,14 @@ import { createSourceLeadReader } from "./job-sites/source-leads";
 import { stopPersistedRunningSearch } from "./job-search/stop-persisted-search";
 import {
   detectProviderKeyForUrl,
-  probeJobSources,
   providerBoardKeyForUrl,
+} from "./job-sites/source-probe-address";
+import { probeJobSources } from "./job-sites/source-probe";
+import {
   readSourceOpenings,
   sourceOpeningRows,
-  type JobSourceProbeResult,
-} from "./assistant/tools/job-source-probe";
+} from "./job-sites/source-openings";
+import type { JobSourceProbeResult } from "./job-sites/source-probe-evidence";
 import { listingFactsFromPosting } from "./job-search/browser-listing-read";
 import {
   JOB_COMMANDS,

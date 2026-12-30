@@ -4,7 +4,7 @@ import {
   type AssistantRunRef,
   type JobSearchStatus,
 } from "@nestor/contracts";
-import type { AssistantHostPorts } from "./ports";
+import type { AssistantHostPorts } from "./tool-contracts";
 import type { AssistantToolContext, AssistantToolResult } from "./tool-kit";
 
 interface RunStatus {
