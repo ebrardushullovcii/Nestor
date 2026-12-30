@@ -76,7 +76,7 @@ function useBrowserPeek(props: BrowserPeekProps) {
   const active = state.tabs.find((tab) => tab.id === state.activeTabId);
   const shown = state.presentation !== "minimized" && state.phase !== "closed";
   const blank = !active || active.url === "about:blank";
-  const hasPageError = !blank && state.attention?.kind === "error";
+  const pageUnavailable = !blank && state.attention?.pageUnavailable === true;
   const imports = useBrowserCookieImport({
     bridge,
     blank,
@@ -109,7 +109,7 @@ function useBrowserPeek(props: BrowserPeekProps) {
     bridge,
     shown,
     blank,
-    hasPageError,
+    pageUnavailable,
     firstLoad: loading.firstLoad,
     state,
     isTopmost,
@@ -160,7 +160,14 @@ function useBrowserPeek(props: BrowserPeekProps) {
     setPasswordPanel((open) => !open);
   }
   return {
-    visibility: { shown, blank, hasPageError, activity, isTopmost, minimize },
+    visibility: {
+      shown,
+      blank,
+      pageUnavailable,
+      activity,
+      isTopmost,
+      minimize,
+    },
     refs,
     bridge,
     state,
@@ -170,7 +177,7 @@ function useBrowserPeek(props: BrowserPeekProps) {
       addressBar,
       menu: {
         // Capture the native page before the menu takes ownership and hides it.
-        open: menuOpen && (blank || hasPageError || cover.pageHidden),
+        open: menuOpen && (blank || pageUnavailable || cover.pageHidden),
         setOpen: setMenuOpen,
         containerRef: refs.dialogRef,
       },
@@ -219,7 +226,7 @@ export function BrowserPeek(props: BrowserPeekProps) {
     notices,
     page,
   } = useBrowserPeek(props);
-  const { shown, blank, hasPageError, activity, isTopmost, minimize } =
+  const { shown, blank, pageUnavailable, activity, isTopmost, minimize } =
     visibility;
   const { busy, needsYou } = activity;
   return (
@@ -278,7 +285,6 @@ export function BrowserPeek(props: BrowserPeekProps) {
                 state={state}
                 activity={activity}
                 blank={blank}
-                hasPageError={hasPageError}
                 handoffStatus={notices.handoffStatus}
                 capture={notices.capture}
                 message={notices.message}
@@ -301,7 +307,7 @@ export function BrowserPeek(props: BrowserPeekProps) {
                 viewportRef={refs.viewportRef}
                 active={active}
                 blank={blank}
-                hasPageError={hasPageError}
+                pageUnavailable={pageUnavailable}
                 focusAddress={() => refs.addressRef.current?.focus()}
               />
             </div>

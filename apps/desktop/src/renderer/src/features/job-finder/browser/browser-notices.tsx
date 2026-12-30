@@ -80,7 +80,6 @@ export function BrowserNotice({
   state,
   activity,
   blank,
-  hasPageError,
   handoffStatus,
   capture,
   message,
@@ -92,7 +91,6 @@ export function BrowserNotice({
   state: DesktopBrowserState;
   activity: BrowserStatus;
   blank: boolean;
-  hasPageError: boolean;
   handoffStatus: HandoffStatus;
   capture: ReturnType<typeof useBrowserJobCapture>;
   message: string | null;
@@ -116,12 +114,11 @@ export function BrowserNotice({
     setCheck,
     signingIn,
   } = handoffStatus;
-  const { canCheckNeedsYou, progress, notice, showCheckButton } =
+  const { hasPageError, canCheckNeedsYou, progress, notice, showCheckButton } =
     describeBrowserNotice({
       state,
       needsYou,
       blank,
-      hasPageError,
       signingIn,
       hasUnresolvedAttention: props.hasUnresolvedAttention,
       application,
@@ -354,7 +351,6 @@ function describeBrowserNotice({
   state,
   needsYou,
   blank,
-  hasPageError,
   signingIn,
   hasUnresolvedAttention,
   application,
@@ -365,7 +361,6 @@ function describeBrowserNotice({
   state: DesktopBrowserState;
   needsYou: boolean;
   blank: boolean;
-  hasPageError: boolean;
   signingIn: WorkItem | null;
   hasUnresolvedAttention: boolean | undefined;
   application: ApplicationProgress;
@@ -373,6 +368,8 @@ function describeBrowserNotice({
   message: string | null;
   addingJob: boolean;
 }) {
+  // Page load / crash errors always stay visible even when Needs you has 0 items.
+  const hasPageError = !blank && state.attention?.kind === "error";
   // During a walk through sign-ins its own bar says what to do next.
   const canCheckNeedsYou =
     !blank &&
@@ -383,5 +380,5 @@ function describeBrowserNotice({
   const notice = message ?? progress?.text ?? checkMessage;
   const showCheckButton =
     canCheckNeedsYou && (!application || application.retry);
-  return { canCheckNeedsYou, progress, notice, showCheckButton };
+  return { hasPageError, canCheckNeedsYou, progress, notice, showCheckButton };
 }

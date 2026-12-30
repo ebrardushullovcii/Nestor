@@ -19,7 +19,7 @@ export function BrowserViewport({
   viewportRef,
   active,
   blank,
-  hasPageError,
+  pageUnavailable,
   loading,
   cover,
   passwords,
@@ -29,7 +29,7 @@ export function BrowserViewport({
   viewportRef: BrowserPeekRefs["viewportRef"];
   active: BrowserTab | undefined;
   blank: boolean;
-  hasPageError: boolean;
+  pageUnavailable: boolean;
   loading: ReturnType<typeof useBrowserPageLoading>;
   cover: Pick<
     ReturnType<typeof useBrowserPageCover>,
@@ -56,10 +56,10 @@ export function BrowserViewport({
       ref={viewportRef}
       className={`browser-page-viewport ${blank ? "is-blank" : ""} ${pageHidden && !blank ? "is-covered" : ""}`}
     >
-      {!hasPageError && !pageHidden && (
+      {!pageUnavailable && !pageHidden && (
         <BrowserPageCue loading={loading} active={blank ? undefined : active} />
       )}
-      {!hasPageError && pageHidden && !blank && snapshot && (
+      {!pageUnavailable && pageHidden && !blank && snapshot && (
         <img
           className="browser-page-snapshot"
           src={snapshot}

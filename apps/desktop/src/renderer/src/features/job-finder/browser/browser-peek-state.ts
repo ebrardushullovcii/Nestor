@@ -20,6 +20,7 @@ function sameBrowserAttention(
   if (!left || !right) return false;
   return (
     left.kind === right.kind &&
+    left.pageUnavailable === right.pageUnavailable &&
     left.title === right.title &&
     left.detail === right.detail &&
     left.handoff?.id === right.handoff?.id &&
