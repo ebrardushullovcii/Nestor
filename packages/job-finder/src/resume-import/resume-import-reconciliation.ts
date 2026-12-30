@@ -55,10 +55,12 @@ export function reconcileCandidates(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
   candidates: readonly ResumeImportFieldCandidate[],
-  ...[bundle, options = {}]: [
-    bundle?: ResumeDocumentBundle,
-    options?: ReconciliationOptions,
-  ]
+  {
+    bundle,
+    ...options
+  }: ReconciliationOptions & {
+    bundle?: ResumeDocumentBundle | undefined;
+  } = {},
 ): ResumeImportFieldCandidate[] {
   const resolved: ResumeImportFieldCandidate[] = [];
   const context = { profile, searchPreferences };
@@ -146,7 +148,9 @@ export function reconcileCandidates(
           { profile, searchPreferences },
           candidate,
           "needs_review",
-          `identity_mismatch_requires_review: ${differentPersonConflict}`,
+          {
+            reason: `identity_mismatch_requires_review: ${differentPersonConflict}`,
+          },
         )
       : candidate,
   );

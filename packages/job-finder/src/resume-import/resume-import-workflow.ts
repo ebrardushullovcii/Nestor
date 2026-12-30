@@ -1,6 +1,5 @@
 import type { ProfileContext } from "../shared/profile-context";
 import type {
-  ImportResult,
   ResumeImportWorkflowInput,
   ResumeImportWorkflowResult,
   ImportTiming,
@@ -62,88 +61,70 @@ export async function runResumeImportWorkflow(
   }
 }
 
-function runResumeImportWorkflowInProcess(
+async function runResumeImportWorkflowInProcess(
   ctx: ProfileContext,
   input: ResumeImportWorkflowInput,
 ): Promise<ResumeImportWorkflowResult> {
-  // The public promise settles in the phase that produces the outcome.
-  // Handing off between phases must not delay when the import is inactive.
-  return new Promise((resolve, reject) => {
-    void prepareResumeImport(ctx, input, { resolve, reject }).catch(reject);
-  });
-}
+  const expectedProfileRevision = input.expectedProfileRevision;
+  const workflowStartedAtMs = performance.now();
+  const supersededBaseResume = await readSupersededBaseResume(
+    ctx,
+    expectedProfileRevision,
+  );
+  const literalExtractionMs = 0;
+  const timing: ImportTiming = { textBranchMs: 0, textStageTimings: [] };
+  const source = prepareImportSource(ctx, input);
+  const { bundle, analysisCacheIdentity } = source;
+  // A reset to the blank workspace can replay the original analysis. With
+  // a populated profile keep its edits and carry forward only open reviews.
+  const preserveEdits = !isUntouchedFreshStartProfile(input.profile);
+  // A requested refresh still reads the source from scratch. Its null cache
+  // identity disables reuse, while previous decisions remain relevant.
+  const { cachedAnalysis, priorSourceCandidates } = preserveEdits
+    ? await readResumeSourceHistory(ctx, {
+        identity: analysisCacheIdentity,
+        sourceSha256: input.profile.baseResume.sha256,
+        currentSourceResumeId:
+          input.trigger === "refresh"
+            ? input.profile.baseResume.id
+            : (supersededBaseResume?.id ?? null),
+        expectedFullText: bundle.fullText ?? null,
+        supersededWarning: RESUME_IMPORT_SUPERSEDED_MESSAGE,
+      })
+    : {
+        cachedAnalysis: await findCompatibleResumeAnalysisCacheEntry(
+          ctx,
+          analysisCacheIdentity,
+        ),
+        priorSourceCandidates: [],
+      };
 
-async function prepareResumeImport(
-  ctx: ProfileContext,
-  input: ResumeImportWorkflowInput,
-  result: ImportResult,
-): Promise<void> {
-  try {
-    const expectedProfileRevision = input.expectedProfileRevision;
-    const workflowStartedAtMs = performance.now();
-    const supersededBaseResume = await readSupersededBaseResume(
+  if (cachedAnalysis) {
+    return replayCachedImport({
       ctx,
+      input,
+      source,
       expectedProfileRevision,
-    );
-    const literalExtractionMs = 0;
-    const timing: ImportTiming = { textBranchMs: 0, textStageTimings: [] };
-    const source = prepareImportSource(ctx, input);
-    const { bundle, analysisCacheIdentity } = source;
-    // A reset to the blank workspace can replay the original analysis. With
-    // a populated profile keep its edits and carry forward only open reviews.
-    const preserveEdits = !isUntouchedFreshStartProfile(input.profile);
-    // A requested refresh still reads the source from scratch. Its null cache
-    // identity disables reuse, while previous decisions remain relevant.
-    const { cachedAnalysis, priorSourceCandidates } = preserveEdits
-      ? await readResumeSourceHistory(ctx, {
-          identity: analysisCacheIdentity,
-          sourceSha256: input.profile.baseResume.sha256,
-          currentSourceResumeId:
-            input.trigger === "refresh"
-              ? input.profile.baseResume.id
-              : (supersededBaseResume?.id ?? null),
-          expectedFullText: bundle.fullText ?? null,
-          supersededWarning: RESUME_IMPORT_SUPERSEDED_MESSAGE,
-        })
-      : {
-          cachedAnalysis: await findCompatibleResumeAnalysisCacheEntry(
-            ctx,
-            analysisCacheIdentity,
-          ),
-          priorSourceCandidates: [],
-        };
-
-    if (cachedAnalysis) {
-      return replayCachedImport({
-        ctx,
-        input,
-        source,
-        expectedProfileRevision,
-        workflowStartedAtMs,
-        supersededBaseResume,
-        preserveEdits,
-        cachedAnalysis,
-        result,
-        priorSourceCandidates,
-      });
-    }
-    const state: ImportRunState = { run: createParsingRun(input, source) };
-    throwIfImportStopped(input.signal);
-    await replaceReadArtifacts(ctx, state, bundle, []);
-
-    return readFreshResume(ctx, input, source, {
-      state,
-      timing,
-      result,
-      expectedProfileRevision,
-      literalExtractionMs,
       workflowStartedAtMs,
       supersededBaseResume,
+      preserveEdits,
+      cachedAnalysis,
       priorSourceCandidates,
     });
-  } catch (error) {
-    result.reject(error);
   }
+  const state: ImportRunState = { run: createParsingRun(input, source) };
+  throwIfImportStopped(input.signal);
+  await replaceReadArtifacts(ctx, state, bundle, []);
+
+  return readFreshResume(ctx, input, source, {
+    state,
+    timing,
+    expectedProfileRevision,
+    literalExtractionMs,
+    workflowStartedAtMs,
+    supersededBaseResume,
+    priorSourceCandidates,
+  });
 }
 
 export { NO_USABLE_RESUME_MESSAGE } from "./resume-import-workflow-errors";

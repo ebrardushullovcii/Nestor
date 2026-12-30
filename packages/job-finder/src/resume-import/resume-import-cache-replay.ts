@@ -1,8 +1,8 @@
 import type { ProfileContext } from "../shared/profile-context";
 import type {
-  ImportResult,
   ResumeImportWorkflowInput,
   ImportSource,
+  ResumeImportWorkflowResult,
 } from "./resume-import-workflow-types";
 import {
   type CandidateProfile,
@@ -44,11 +44,9 @@ export async function replayCachedImport({
   supersededBaseResume,
   preserveEdits,
   cachedAnalysis,
-  result,
   priorSourceCandidates,
 }: {
   ctx: ProfileContext;
-  result: ImportResult;
   input: ResumeImportWorkflowInput;
   source: ImportSource;
   workflowStartedAtMs: number;
@@ -59,125 +57,118 @@ export async function replayCachedImport({
     Awaited<ReturnType<typeof findCompatibleResumeAnalysisCacheEntry>>
   >;
   priorSourceCandidates: readonly ResumeImportFieldCandidate[];
-}): Promise<void> {
-  try {
-    const { runId, now, relevantImportWarnings } = source;
-    const cachedArtifacts = cloneCachedResumeAnalysisArtifacts({
-      entry: cachedAnalysis,
-      runId,
-      sourceResumeId: input.profile.baseResume.id,
-      now,
-    });
-    const latestPreferences = await ctx.repository.getSearchPreferences();
-    let analysisWarnings: string[];
-    let merged: {
-      profile: CandidateProfile;
-      searchPreferences: JobSearchPreferences;
-    };
-    if (preserveEdits) {
-      ({ merged, analysisWarnings } = keepCachedProfile(
-        { input, now, relevantImportWarnings, priorSourceCandidates },
-        cachedArtifacts,
-        cachedAnalysis,
-        latestPreferences,
-      ));
-    } else {
-      analysisWarnings = uniqueStrings([
-        ...relevantImportWarnings,
-        ...cachedAnalysis.run.warnings.filter(
-          (warning) =>
-            !warning.includes(
-              "the resume did not provide enough evidence to suggest",
-            ),
-        ),
-      ]);
-      const latestProfile = await ctx.repository.getProfile();
-      cachedArtifacts.candidates = holdChangedImportPreferences(
-        cachedArtifacts.candidates,
-        {
-          originalProfile: input.profile,
-          originalPreferences: input.searchPreferences,
-          latestProfile,
-          latestPreferences,
-        },
-      );
-      cachedArtifacts.candidates = refreshSuggestions(
-        input.trigger,
-        cachedArtifacts.candidates,
-        input.profile,
-      );
-      if (readsWithoutModel(ctx)) {
-        const completeness = completeResumeImport({
-          profile: input.profile,
-          preferences: latestPreferences,
-          bundle: cachedArtifacts.bundle,
-          candidates: cachedArtifacts.candidates,
-        });
-        cachedArtifacts.candidates = completeness.candidates;
-        analysisWarnings.push(...completeness.warnings);
-      } else {
-        cachedArtifacts.candidates = cachedArtifacts.candidates.filter(
-          (candidate) =>
-            candidate.resolutionReason !== "grounded_completeness_suggestion",
-        );
-      }
-      merged = applyResolvedResumeImportCandidatesToWorkspace({
-        profile: input.profile,
-        searchPreferences: latestPreferences,
-        candidates: cachedArtifacts.candidates,
-        analysisProviderKind: cachedAnalysis.run.analysisProviderKind,
-        analysisProviderLabel: cachedAnalysis.run.analysisProviderLabel,
-        analysisWarnings,
-      });
-    }
-    let cachedRun = createCachedRun(
-      { input, source, workflowStartedAtMs, analysisWarnings },
+}): Promise<ResumeImportWorkflowResult> {
+  const { runId, now, relevantImportWarnings } = source;
+  const cachedArtifacts = cloneCachedResumeAnalysisArtifacts({
+    entry: cachedAnalysis,
+    runId,
+    sourceResumeId: input.profile.baseResume.id,
+    now,
+  });
+  const latestPreferences = await ctx.repository.getSearchPreferences();
+  let analysisWarnings: string[];
+  let merged: {
+    profile: CandidateProfile;
+    searchPreferences: JobSearchPreferences;
+  };
+  if (preserveEdits) {
+    ({ merged, analysisWarnings } = keepCachedProfile(
+      { input, now, relevantImportWarnings, priorSourceCandidates },
       cachedArtifacts,
       cachedAnalysis,
-    );
-    const finalization = await finalizeResumeImportRunAtRevision({
-      ctx,
-      signal: input.signal,
-      expectedProfileRevision,
-      profile: merged.profile,
-      searchPreferences: merged.searchPreferences,
-      run: cachedRun,
-      documentBundles: [cachedArtifacts.bundle],
-      fieldCandidates: cachedArtifacts.candidates,
-      supersededBaseResume,
-    });
-    cachedRun = finalization.run;
-    cachedRun = ResumeImportRunSchema.parse({
-      ...cachedRun,
-      timing: {
-        ...cachedRun.timing,
-        totalMs: Math.max(
-          0,
-          Math.round(performance.now() - workflowStartedAtMs),
-        ),
+      latestPreferences,
+    ));
+  } else {
+    analysisWarnings = uniqueStrings([
+      ...relevantImportWarnings,
+      ...cachedAnalysis.run.warnings.filter(
+        (warning) =>
+          !warning.includes(
+            "the resume did not provide enough evidence to suggest",
+          ),
+      ),
+    ]);
+    const latestProfile = await ctx.repository.getProfile();
+    cachedArtifacts.candidates = holdChangedImportPreferences(
+      cachedArtifacts.candidates,
+      {
+        originalProfile: input.profile,
+        originalPreferences: input.searchPreferences,
+        latestProfile,
+        latestPreferences,
       },
-    });
-    try {
-      if (!input.signal?.aborted)
-        await ctx.repository.upsertResumeImportRun(cachedRun);
-    } catch (telemetryError) {
-      console.warn(
-        "Resume import cache timing could not be persisted after finalization.",
-        telemetryError instanceof Error
-          ? telemetryError.message
-          : "Unknown error",
+    );
+    cachedArtifacts.candidates = refreshSuggestions(
+      input.trigger,
+      cachedArtifacts.candidates,
+      input.profile,
+    );
+    if (readsWithoutModel(ctx)) {
+      const completeness = completeResumeImport({
+        profile: input.profile,
+        preferences: latestPreferences,
+        bundle: cachedArtifacts.bundle,
+        candidates: cachedArtifacts.candidates,
+      });
+      cachedArtifacts.candidates = completeness.candidates;
+      analysisWarnings.push(...completeness.warnings);
+    } else {
+      cachedArtifacts.candidates = cachedArtifacts.candidates.filter(
+        (candidate) =>
+          candidate.resolutionReason !== "grounded_completeness_suggestion",
       );
     }
-
-    result.resolve({
-      profile: finalization.profile,
-      searchPreferences: finalization.searchPreferences,
-      run: cachedRun,
-      candidates: finalization.candidates,
+    merged = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: input.profile,
+      searchPreferences: latestPreferences,
+      candidates: cachedArtifacts.candidates,
+      analysisProviderKind: cachedAnalysis.run.analysisProviderKind,
+      analysisProviderLabel: cachedAnalysis.run.analysisProviderLabel,
+      analysisWarnings,
     });
-  } catch (error) {
-    result.reject(error);
   }
+  let cachedRun = createCachedRun(
+    { input, source, workflowStartedAtMs, analysisWarnings },
+    cachedArtifacts,
+    cachedAnalysis,
+  );
+  const finalization = await finalizeResumeImportRunAtRevision({
+    ctx,
+    signal: input.signal,
+    expectedProfileRevision,
+    profile: merged.profile,
+    searchPreferences: merged.searchPreferences,
+    run: cachedRun,
+    documentBundles: [cachedArtifacts.bundle],
+    fieldCandidates: cachedArtifacts.candidates,
+    supersededBaseResume,
+  });
+  cachedRun = finalization.run;
+  cachedRun = ResumeImportRunSchema.parse({
+    ...cachedRun,
+    timing: {
+      ...cachedRun.timing,
+      totalMs: Math.max(0, Math.round(performance.now() - workflowStartedAtMs)),
+    },
+  });
+  try {
+    if (!input.signal?.aborted)
+      await ctx.repository.upsertResumeImportRun(cachedRun);
+  } catch (telemetryError) {
+    console.warn(
+      "Resume import cache timing could not be persisted after finalization.",
+      telemetryError instanceof Error
+        ? telemetryError.message
+        : "Unknown error",
+    );
+  }
+
+  return {
+    profile: finalization.profile,
+    searchPreferences: finalization.searchPreferences,
+    run: cachedRun,
+    candidates: finalization.candidates,
+  };
 }
 
 function keepCachedProfile(

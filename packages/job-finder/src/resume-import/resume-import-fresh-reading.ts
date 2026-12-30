@@ -4,6 +4,7 @@ import type {
   ImportSource,
   FreshResumeReading,
   ResumeVisionBranchResolution,
+  ResumeImportWorkflowResult,
 } from "./resume-import-workflow-types";
 import {
   throwIfImportStopped,
@@ -30,15 +31,15 @@ import {
 } from "./resume-import-workflow-reconciliation";
 import { maybeAdjudicateResumeImportCandidates } from "./resume-import-adjudication";
 import { finalizeFreshResume } from "./resume-import-fresh-finalization";
-import { failImport } from "./resume-import-workflow-failure";
+import { recordFailedImport } from "./resume-import-workflow-failure";
 
 export async function readFreshResume(
   ctx: ProfileContext,
   input: ResumeImportWorkflowInput,
   source: ImportSource,
   reading: FreshResumeReading,
-): Promise<void> {
-  const { state, timing, expectedProfileRevision, result } = reading;
+): Promise<ResumeImportWorkflowResult> {
+  const { state, timing, expectedProfileRevision } = reading;
   const { bundle, runId, now, visionNeeded } = source;
   try {
     throwIfImportStopped(input.signal);
@@ -126,7 +127,7 @@ export async function readFreshResume(
     );
     const finalizationStartedAtMs = performance.now();
 
-    return finalizeFreshResume(ctx, { input, source }, reading, {
+    return await finalizeFreshResume(ctx, { input, source }, reading, {
       reconciliationMs,
       finalizationStartedAtMs,
       analysisWarnings,
@@ -141,11 +142,12 @@ export async function readFreshResume(
       },
     });
   } catch (error) {
-    return failImport(
+    await recordFailedImport(
       ctx,
       state,
-      { input, source, expectedProfileRevision, result },
+      { input, source, expectedProfileRevision },
       error,
     );
+    throw error;
   }
 }

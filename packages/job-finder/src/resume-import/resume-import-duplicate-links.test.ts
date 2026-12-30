@@ -51,7 +51,6 @@ describe("resume import duplicate links", () => {
         profile,
         seed.searchPreferences,
         [contactCandidate(key, "example.test/imported")],
-        undefined,
         { readByModel: true },
       );
       expect(resolved).toEqual([
@@ -78,7 +77,6 @@ describe("resume import duplicate links", () => {
         createFreshStartCandidateProfile(),
         seed.searchPreferences,
         [text, vision],
-        undefined,
         { readByModel: true },
       );
       expect(

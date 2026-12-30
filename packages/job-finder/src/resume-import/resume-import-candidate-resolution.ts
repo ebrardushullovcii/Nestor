@@ -89,10 +89,13 @@ export function applyCandidateResolution(
   { profile, searchPreferences }: ReconciliationWorkspace,
   candidate: ResumeImportFieldCandidate,
   resolution: ResumeImportFieldCandidate["resolution"],
-  ...[resolutionReasonOverride, experiences = profile.experiences]: [
-    resolutionReasonOverride?: string,
-    experiences?: readonly CandidateExperience[],
-  ]
+  {
+    reason,
+    experiences = profile.experiences,
+  }: {
+    reason?: string;
+    experiences?: readonly CandidateExperience[];
+  } = {},
 ): ResumeImportFieldCandidate {
   const resolvedAt =
     resolution === "auto_applied" ? new Date().toISOString() : null;
@@ -114,7 +117,7 @@ export function applyCandidateResolution(
       (resolution === "needs_review" &&
       candidate.resolutionReason === "grounded_completeness_suggestion"
         ? candidate.resolutionReason
-        : resolutionReasonOverride) ??
+        : reason) ??
       resolutionReasonForCandidate(
         { profile, searchPreferences },
         candidate,

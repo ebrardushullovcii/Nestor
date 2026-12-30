@@ -203,8 +203,7 @@ async function mergeDeferredSharedMemory(
     latestProfile,
     latestSearchPreferences,
     normalizedSharedMemory,
-    bundle,
-    { readByModel: !readsWithoutModel(ctx) },
+    { bundle, readByModel: !readsWithoutModel(ctx) },
   );
   const sharedMemoryIds = new Set(
     reconciledSharedMemory.map((candidate) => candidate.id),

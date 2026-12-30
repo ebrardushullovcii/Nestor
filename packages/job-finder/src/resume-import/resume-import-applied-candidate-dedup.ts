@@ -63,7 +63,7 @@ export function resolveCandidatesAlreadyAppliedInRun(
         { profile, searchPreferences },
         candidate,
         "auto_applied",
-        "applied_into_empty_profile",
+        { reason: "applied_into_empty_profile" },
       );
     }
 
@@ -77,7 +77,7 @@ export function resolveCandidatesAlreadyAppliedInRun(
         { profile, searchPreferences },
         candidate,
         "auto_applied",
-        "applied_into_empty_profile",
+        { reason: "applied_into_empty_profile" },
       );
     }
 
@@ -149,9 +149,11 @@ function resolveAppliedLinkChoices(
         { profile, searchPreferences },
         candidate,
         allAlreadySaved ? "rejected" : "auto_applied",
-        allAlreadySaved
-          ? "already_matches_workspace_value"
-          : "applied_into_empty_profile",
+        {
+          reason: allAlreadySaved
+            ? "already_matches_workspace_value"
+            : "applied_into_empty_profile",
+        },
       );
     }
   }

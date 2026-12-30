@@ -70,7 +70,7 @@ export function normalizeImportCandidates(
         { profile, searchPreferences },
         candidate,
         "rejected",
-        FOLDED_INTO_RECORD_REASON,
+        { reason: FOLDED_INTO_RECORD_REASON },
       ),
     );
   }
@@ -91,7 +91,7 @@ export function normalizeImportCandidates(
           { profile, searchPreferences },
           normalized,
           "rejected",
-          "empty_record_candidate",
+          { reason: "empty_record_candidate" },
         ),
       );
       continue;
@@ -132,9 +132,11 @@ export function normalizeImportCandidates(
           { profile, searchPreferences },
           checked.candidate,
           checked.reject ? "rejected" : "needs_review",
-          checked.reject
-            ? "invalid_source_structure"
-            : "import_shape_requires_review",
+          {
+            reason: checked.reject
+              ? "invalid_source_structure"
+              : "import_shape_requires_review",
+          },
         ),
       );
     } else normalizedCandidates.push(checked.candidate);
@@ -166,7 +168,7 @@ export function filterCandidatesForGrouping(
           { profile, searchPreferences },
           candidate,
           "rejected",
-          EMPTY_VALUE_REASON,
+          { reason: EMPTY_VALUE_REASON },
         ),
       );
       continue;
@@ -178,7 +180,7 @@ export function filterCandidatesForGrouping(
           { profile, searchPreferences },
           candidate,
           "rejected",
-          "empty_record_candidate",
+          { reason: "empty_record_candidate" },
         ),
       );
       continue;
@@ -195,7 +197,7 @@ export function filterCandidatesForGrouping(
           { profile, searchPreferences },
           candidate,
           "rejected",
-          "invalid_phone_candidate",
+          { reason: "invalid_phone_candidate" },
         ),
       );
       continue;
@@ -207,7 +209,7 @@ export function filterCandidatesForGrouping(
           { profile, searchPreferences },
           candidate,
           "rejected",
-          DUPLICATE_LINK_REASON,
+          { reason: DUPLICATE_LINK_REASON },
         ),
       );
       continue;
@@ -226,8 +228,7 @@ export function filterCandidatesForGrouping(
           { profile, searchPreferences },
           candidate,
           "rejected",
-          undefined,
-          effectiveExperiences,
+          { experiences: effectiveExperiences },
         ),
       );
       continue;
@@ -246,7 +247,7 @@ export function filterCandidatesForGrouping(
           { profile, searchPreferences },
           candidate,
           "needs_review",
-          `identity_mismatch_requires_review: ${identityConflict}`,
+          { reason: `identity_mismatch_requires_review: ${identityConflict}` },
         ),
       );
       continue;

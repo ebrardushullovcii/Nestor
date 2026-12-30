@@ -128,8 +128,7 @@ export function resolveRecordGroup(
       { profile, searchPreferences },
       candidate,
       resolution,
-      undefined,
-      effectiveExperiences,
+      { experiences: effectiveExperiences },
     );
     recordGroupResolved.push(resolvedCandidate);
   });

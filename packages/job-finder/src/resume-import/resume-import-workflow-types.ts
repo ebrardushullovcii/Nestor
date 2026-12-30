@@ -116,7 +116,6 @@ export type ImportSource = ImportDocument & {
 };
 
 export type FreshResumeReading = {
-  result: ImportResult;
   expectedProfileRevision: number;
   state: ImportRunState;
   timing: ImportTiming;
@@ -157,8 +156,3 @@ export type PromiseSnapshot<T> =
       settled: true;
       value: T;
     };
-
-export type ImportResult = {
-  resolve: (result: ResumeImportWorkflowResult) => void;
-  reject: (error: unknown) => void;
-};

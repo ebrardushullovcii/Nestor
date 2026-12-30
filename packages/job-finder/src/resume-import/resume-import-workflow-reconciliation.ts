@@ -43,8 +43,7 @@ export function reconcileReadCandidates(
       input.profile,
       input.searchPreferences,
       provisionalCandidates,
-      bundle,
-      { readByModel: !readsWithoutModel(ctx) },
+      { bundle, readByModel: !readsWithoutModel(ctx) },
     ),
   );
 }
