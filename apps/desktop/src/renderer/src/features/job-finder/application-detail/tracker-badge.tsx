@@ -32,7 +32,8 @@ export function TrackerBadge(props: {
   ) : (
     <span
       className="inline-flex min-w-0 max-w-full items-start gap-1.5 text-foreground-soft"
-      title={label}
+      // The hint below already explains this one; never two tooltips at once.
+      title={label === UNCONFIRMED.label ? undefined : label}
     >
       <span
         aria-hidden="true"
