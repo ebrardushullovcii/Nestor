@@ -33,7 +33,7 @@ export function DailyRunHistory({
         <>
           <Button
             size="sm"
-            variant="outline"
+            variant="soft"
             disabled={!report?.previousCycleId}
             onClick={() => goTo(report?.previousCycleId ?? null)}
           >
@@ -41,7 +41,7 @@ export function DailyRunHistory({
           </Button>
           <Button
             size="sm"
-            variant="outline"
+            variant="soft"
             disabled={!report?.nextCycleId}
             onClick={() => goTo(report?.nextCycleId ?? null)}
           >
@@ -57,7 +57,7 @@ export function DailyRunHistory({
         <div role="alert" className="flex items-center gap-3">
           <span className="text-destructive">{error}</span>
           <Button
-            variant="outline"
+            variant="soft"
             size="sm"
             onClick={() => {
               setError("");

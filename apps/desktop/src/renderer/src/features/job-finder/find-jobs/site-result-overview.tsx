@@ -48,7 +48,7 @@ export function renderSiteResultOverview(input: {
             key={label}
             type="button"
             size="xs"
-            variant={value === outcome ? "primary" : "outline"}
+            variant={value === outcome ? "soft" : "ghost"}
             aria-pressed={value === outcome}
             onClick={() => setOutcome(value)}
           >

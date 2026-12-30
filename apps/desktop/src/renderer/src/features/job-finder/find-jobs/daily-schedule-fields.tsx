@@ -257,7 +257,7 @@ export function renderDailyApplySettings(input: {
   const { setPlacement } = input.popover;
   const { applyModeLabel } = input.display;
   return (
-    <div className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-(--surface-panel-border) bg-(--surface-muted) px-3 py-2 text-(length:--text-small)">
+    <div className="flex items-center justify-between gap-2 rounded-(--radius-control) bg-(--surface-well) px-3 py-2 text-(length:--text-small)">
       <div className="min-w-0">
         <span className="block text-foreground-soft">Applying authority</span>
         <span className="font-medium text-(--headline-primary)">

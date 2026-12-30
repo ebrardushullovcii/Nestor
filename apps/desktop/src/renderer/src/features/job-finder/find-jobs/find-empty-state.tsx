@@ -291,7 +291,7 @@ function renderEmptyFilterActions(input: {
     chooseFloor,
   } = input;
   return dateFiltered && counts.found > 0 ? (
-    <Button onClick={clearDates} size="sm" type="button" variant="outline">
+    <Button onClick={clearDates} size="sm" type="button" variant="soft">
       Clear date filters
     </Button>
   ) : companyFilter && text.trim() !== "" && total === 0 ? (
@@ -300,7 +300,7 @@ function renderEmptyFilterActions(input: {
         onClick={clearCompanyFilter}
         size="sm"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         Show all employers
       </Button>
@@ -308,27 +308,17 @@ function renderEmptyFilterActions(input: {
         onClick={() => setText("")}
         size="sm"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         Clear filter
       </Button>
     </>
   ) : companyFilter && total === 0 ? (
-    <Button
-      onClick={clearCompanyFilter}
-      size="sm"
-      type="button"
-      variant="outline"
-    >
+    <Button onClick={clearCompanyFilter} size="sm" type="button" variant="soft">
       Show all employers
     </Button>
   ) : text.trim() !== "" && total === 0 ? (
-    <Button
-      onClick={() => setText("")}
-      size="sm"
-      type="button"
-      variant="outline"
-    >
+    <Button onClick={() => setText("")} size="sm" type="button" variant="soft">
       Clear filter
     </Button>
   ) : review && review !== "all" && counts.found > 0 ? (
@@ -336,7 +326,7 @@ function renderEmptyFilterActions(input: {
       onClick={() => changeReview("all")}
       size="sm"
       type="button"
-      variant="outline"
+      variant="soft"
     >
       Review all fits
     </Button>
@@ -345,7 +335,7 @@ function renderEmptyFilterActions(input: {
       onClick={() => chooseFloor(null)}
       size="sm"
       type="button"
-      variant="outline"
+      variant="soft"
     >
       Show all {counts[stage].toLocaleString()}
     </Button>

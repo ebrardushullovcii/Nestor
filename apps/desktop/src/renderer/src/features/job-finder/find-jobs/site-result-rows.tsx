@@ -205,7 +205,7 @@ export function renderSiteResultRows(input: {
                   Number(source.sourceId) > 0 ? (
                     <Button
                       size="toolbar"
-                      variant="outline"
+                      variant="ghost"
                       disabled={
                         more.pending &&
                         more.pendingTarget !== Number(source.sourceId)

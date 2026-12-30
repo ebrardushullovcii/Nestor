@@ -33,12 +33,12 @@ const JobDetailActions = memo(function JobDetailActions(props: {
           size="sm"
           title={`${action.label} · ${action.key.toUpperCase()}`}
           type="button"
-          variant={index === 0 && !props.bulkActive ? "primary" : "outline"}
+          variant={index === 0 && !props.bulkActive ? "primary" : "ghost"}
         >
           {action.label}
           <kbd
             aria-hidden="true"
-            className="ml-1 rounded-(--radius-small) border border-current/45 px-1 font-sans text-(length:--text-tiny)"
+            className="ml-1 px-1 font-sans text-(length:--text-tiny) text-current/85"
           >
             {action.key.toUpperCase()}
           </kbd>
@@ -184,7 +184,7 @@ export function renderJobDetailHeader(input: {
               onClick={() => props.onRescore?.(job.id)}
               size="xs"
               type="button"
-              variant="outline"
+              variant="ghost"
             >
               Re-score this job
             </Button>

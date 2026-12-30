@@ -48,7 +48,7 @@ export function renderSitePickerContents(input: {
         }}
         size="sm"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         Add sites in Profile
       </Button>

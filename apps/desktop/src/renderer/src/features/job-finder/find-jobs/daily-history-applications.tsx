@@ -84,7 +84,7 @@ export function renderDailyApplications(input: {
             0 && (
             <Button
               size="sm"
-              variant="outline"
+              variant="ghost"
               onClick={() => show("/job-finder/actions")}
             >
               Open Needs you{" "}
@@ -105,7 +105,7 @@ export function renderDailyApplications(input: {
               <Button
                 key={state ?? "all"}
                 size="sm"
-                variant={query.state === state ? "primary" : "outline"}
+                variant={query.state === state ? "soft" : "ghost"}
                 aria-pressed={query.state === state}
                 onClick={() =>
                   changePage({
@@ -171,7 +171,7 @@ export function renderDailyApplications(input: {
         {!updating && count > pageSize && (
           <div className="flex items-center justify-between gap-2">
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               disabled={!query.offset}
               onClick={() =>
@@ -185,7 +185,7 @@ export function renderDailyApplications(input: {
               {count}
             </span>
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               disabled={query.offset + pageSize >= count}
               onClick={() =>

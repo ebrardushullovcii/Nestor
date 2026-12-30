@@ -77,7 +77,7 @@ export function useFindHeader(input: {
             {actionsPending && !review ? (
               <span
                 aria-hidden="true"
-                className="skeleton block h-8 w-44 shrink-0 rounded-(--radius-button)"
+                className="skeleton block size-8 shrink-0 rounded-(--radius-button)"
                 data-header-action-placeholder
               />
             ) : null}

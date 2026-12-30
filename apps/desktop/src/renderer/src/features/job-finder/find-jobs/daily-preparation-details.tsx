@@ -46,7 +46,7 @@ export function DailyPreparationDetails({
   return (
     <details
       data-daily-preparation
-      className="rounded-(--radius-control) border border-(--surface-panel-border) px-3 py-2"
+      className="border-t border-(--surface-panel-border) py-2"
     >
       <summary className="focus-ring cursor-pointer font-medium">
         {n} shortlisted {n === 1 ? "job" : "jobs"}{" "}
@@ -91,7 +91,7 @@ export function DailyPreparationDetails({
               {job.detail && <p className="mt-1 break-words">{job.detail}</p>}
               <Button
                 size="sm"
-                variant="outline"
+                variant="ghost"
                 className="mt-2"
                 onClick={() => open(savedJobHref(job.jobId, job.stage))}
               >
@@ -104,7 +104,7 @@ export function DailyPreparationDetails({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Button
               size="sm"
-              variant="outline"
+              variant="ghost"
               disabled={updating || !offset}
               onClick={() => onPage(Math.max(0, offset - pageSize))}
             >
@@ -115,7 +115,7 @@ export function DailyPreparationDetails({
             </span>
             <Button
               size="sm"
-              variant="outline"
+              variant="ghost"
               disabled={updating || offset + pageSize >= total}
               onClick={() => onPage(offset + pageSize)}
             >
