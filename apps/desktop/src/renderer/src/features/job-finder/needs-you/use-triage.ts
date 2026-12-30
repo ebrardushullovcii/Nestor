@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   NeedsYouTriage,
   NeedsYouTriageCommandInput,
@@ -6,12 +5,13 @@ import type {
   NeedsYouTriageCommandOutput,
 } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { onApplicationChanges } from "../shared/application-changes";
-import { describeError } from "./task-pane";
 import { plural } from "../shared/triage-format";
+import { describeError } from "./task-answer-copy";
 
 /** Told of an Undo that changed something, or that running forms kept. */
-export type UndoListener = (
+type UndoListener = (
   undoId: number,
   outcome?: NeedsYouTriageCommandOutput<"undo_needs_you_bulk">,
 ) => void;
@@ -108,7 +108,7 @@ export function useTriage(progressOnly = false) {
  * `null` shows no toast: the caller shows the receipt and its Undo in place
  * (a settled card), so the person never sees two competing Undo buttons.
  */
-export type UndoableTitle =
+type UndoableTitle =
   | string
   | { title: string; description?: string; tone?: "warning" }
   | null;

@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
 import type { SavedFormAnswer } from "@nestor/contracts";
-import { Button } from "@renderer/components/ui/button";
+import { useEffect, useRef, useState } from "react";
 import { useListDetailRegionId } from "../lists";
-import { AnswerField } from "./answer-field";
-import { describeError } from "./task-pane";
-import { fallbackProblem, OptionFallbackField } from "./option-fallback-field";
 import { plural } from "../shared/triage-format";
+import { AnswerField } from "./answer-field";
+import { OptionFallbackField } from "./option-fallback-field";
+import { SavedAnswerActions } from "./saved-answer-actions";
+import { describeError } from "./task-answer-copy";
 
 export function savedAnswerOptions(options: readonly string[]) {
   return options.length
@@ -108,57 +108,15 @@ export function SavedAnswerPane(props: {
               }}
             />
           ) : null}
-          <div className="flex gap-2">
-            {value.input !== "file" ? (
-              <Button
-                disabled={
-                  busy ||
-                  !answer.trim() ||
-                  fallbackProblem(answer, fallback) !== null
-                }
-                onClick={() => {
-                  setBusy(true);
-                  setError(null);
-                  void window.nestor.needsYou
-                    .run("save_form_answer", {
-                      id: props.id,
-                      answer,
-                      optionFallback:
-                        fallback === null
-                          ? null
-                          : {
-                              primary: answer.trim(),
-                              fallback: fallback.trim(),
-                              whenNeitherOffered: "skip_application",
-                            },
-                    })
-                    .then(({ saved }) => {
-                      if (!saved)
-                        throw new Error("This answer no longer exists.");
-                      props.onEditing(false);
-                      props.onSaved("Saved answer updated.");
-                    })
-                    .catch((reason) => setError(describeError(reason)))
-                    .finally(() => setBusy(false));
-                }}
-              >
-                Save answer
-              </Button>
-            ) : null}
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                void props
-                  .onForget([props.id])
-                  .catch((reason) => setError(describeError(reason)))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              Forget answer
-            </Button>
-          </div>
+          <SavedAnswerActions
+            value={value}
+            busy={busy}
+            answer={answer}
+            fallback={fallback}
+            setBusy={setBusy}
+            setError={setError}
+            props={props}
+          />
         </div>
       )}
       {error ? (

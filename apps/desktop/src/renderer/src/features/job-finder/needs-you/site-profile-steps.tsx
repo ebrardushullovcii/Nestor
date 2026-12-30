@@ -1,14 +1,12 @@
 import type { NeedsYouCounts } from "@nestor/contracts";
-import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { formatDateTime } from "@renderer/lib/format-date";
+import { useNavigate } from "react-router-dom";
 
-export type SiteProfileStep = NonNullable<
-  NeedsYouCounts["siteProfileSteps"]
->[number];
+type SiteProfileStep = NonNullable<NeedsYouCounts["siteProfileSteps"]>[number];
 
 /** The Job sites tab with this site's detail card open, whatever its filter or page. */
-export function siteProfileStepHref(siteId: number): string {
+function siteProfileStepHref(siteId: number): string {
   return `/job-finder/profile?section=sources&site=${siteId}`;
 }
 
@@ -41,8 +39,8 @@ export function SiteProfileStepsNotice(props: {
     >
       <h2 className="font-medium">{title}</h2>
       <p className="text-sm text-foreground-soft">
-        Setup stopped at a step only you can take. Open the site in Job sites
-        to sign in yourself or fix it, then mark its report reviewed there.
+        Setup stopped at a step only you can take. Open the site in Job sites to
+        sign in yourself or fix it, then mark its report reviewed there.
       </p>
       <ul className="m-0 grid list-none gap-2 p-0">
         {props.steps.map((step) => (

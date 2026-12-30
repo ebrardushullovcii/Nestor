@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
 import type { NeedsYouTriage, NeedsYouTriageItem } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { CARD_CLASS, SelectBox } from "./triage-cards";
+import type { ReactNode } from "react";
 import { companiesLine, plural } from "../shared/triage-format";
+import { CARD_CLASS, SelectBox } from "./triage-card-frame";
 
 type ReviewGroup = {
   formText: string;
@@ -39,9 +39,9 @@ export function employerRows(triage: NeedsYouTriage): WorkbenchItem[] {
     if (shown.has(review)) continue;
     shown.add(review);
     const { members } = review;
-    const applications = new Map(members.flatMap((m) =>
-      m.applications.map((a) => [a.id, a] as const),
-    ));
+    const applications = new Map(
+      members.flatMap((m) => m.applications.map((a) => [a.id, a] as const)),
+    );
     const newest = members.reduce((a, b) =>
       a.task.openedAt > b.task.openedAt ? a : b,
     );
@@ -69,25 +69,43 @@ export function EmployerReviewCard(props: {
 }) {
   const { item, review } = props;
   return (
-    <article aria-label={review.formText} className={CARD_CLASS} data-card-key={`write:${item.task.id}`}>
+    <article
+      aria-label={review.formText}
+      className={CARD_CLASS}
+      data-card-key={`write:${item.task.id}`}
+    >
       <div className="flex min-w-0 items-start gap-3">
-        <SelectBox label={review.formText} checked={props.selected} onChange={props.onSelect} />
+        <SelectBox
+          label={review.formText}
+          checked={props.selected}
+          onChange={props.onSelect}
+        />
         <div className="grid min-w-0 gap-2">
           <p className="text-sm text-foreground-muted">
-            {companiesLine(item.companies)} · {plural(item.waiting, "role", "roles")}
+            {companiesLine(item.companies)} ·{" "}
+            {plural(item.waiting, "role", "roles")}
           </p>
-          <p className="whitespace-pre-wrap break-words font-medium">{review.formText}</p>
+          <p className="whitespace-pre-wrap break-words font-medium">
+            {review.formText}
+          </p>
           <p className="text-sm text-foreground-muted">
-            Choose which roles to answer. You can give a different answer for each.
+            Choose which roles to answer. You can give a different answer for
+            each.
           </p>
-          <Button className="w-fit" disabled={props.busy} ref={props.inputRef}
-            onClick={props.onReview}>
+          <Button
+            className="w-fit"
+            disabled={props.busy}
+            ref={props.inputRef}
+            onClick={props.onReview}
+          >
             Review {plural(item.waiting, "role", "roles")}
           </Button>
         </div>
       </div>
       <Disclosure summary="Show original questions and individual actions">
-        <div className="grid gap-3">{review.members.map(props.renderMember)}</div>
+        <div className="grid gap-3">
+          {review.members.map(props.renderMember)}
+        </div>
       </Disclosure>
     </article>
   );

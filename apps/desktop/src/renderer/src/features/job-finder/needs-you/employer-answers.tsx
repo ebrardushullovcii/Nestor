@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
   parseMultiChoiceAnswer,
   type EmployerAnswer,
@@ -6,9 +5,11 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { formatDate } from "@renderer/lib/format-date";
-import { AnswerField } from "./answer-field";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { onApplicationChanges } from "../shared/application-changes";
-import { describeError } from "./task-pane";
+import { AnswerField } from "./answer-field";
+import { employerAnswerRowRenderer } from "./employer-answer-row";
+import { describeError } from "./task-answer-copy";
 import { runTriage, useUndoableAction } from "./use-triage";
 
 /**
@@ -54,7 +55,10 @@ export function splitEmployerAnswers(rows: readonly EmployerAnswer[] | null) {
   return { inUse, withdrawn };
 }
 
-function shown(row: Pick<EmployerAnswer, "input" | "options">, answer: string) {
+export function shown(
+  row: Pick<EmployerAnswer, "input" | "options">,
+  answer: string,
+) {
   if (row.input !== "multi_choice") return answer;
   return parseMultiChoiceAnswer(answer, row.options)?.join(", ") ?? answer;
 }
@@ -63,7 +67,7 @@ function rolesLine(row: EmployerAnswer) {
   return [...new Set(row.roles.map((role) => role.title))].join("; ");
 }
 
-function scopeLabel(row: EmployerAnswer, use: EmployerAnswerUse) {
+export function scopeLabel(row: EmployerAnswer, use: EmployerAnswerUse) {
   return use === "employer"
     ? `Every role at ${row.employer}`
     : use === "role"
@@ -72,7 +76,7 @@ function scopeLabel(row: EmployerAnswer, use: EmployerAnswerUse) {
 }
 
 /** The scope as it reads mid-sentence: "every role at Rosa". */
-function scopePhrase(row: EmployerAnswer, use: EmployerAnswerUse) {
+export function scopePhrase(row: EmployerAnswer, use: EmployerAnswerUse) {
   const label = scopeLabel(row, use);
   return label.charAt(0).toLowerCase() + label.slice(1);
 }
@@ -85,7 +89,7 @@ type HistoryLine = { at: string | null; order: number; text: string };
  * other role whose form record names this answer, and each change the
  * person made. Nothing is inferred from wording or dates.
  */
-export function employerAnswerHistory(row: EmployerAnswer): string[] {
+function employerAnswerHistory(row: EmployerAnswer): string[] {
   const quote = (answer: string) => `“${shown(row, answer)}”`;
   const lines: HistoryLine[] = [
     {
@@ -172,82 +176,16 @@ export function EmployerAnswersSection(props: {
   const [openId, setOpenId] = useState<number | null>(null);
   const Heading = props.headingLevel === 2 ? "h2" : "h3";
   const { inUse, withdrawn } = splitEmployerAnswers(rows);
-  const item = (row: EmployerAnswer) => (
-    <li
-      className="grid gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) px-4 py-3"
-      data-employer-answer={row.taskId}
-      data-employer-answer-use={row.use}
-      key={row.taskId}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <button
-          aria-expanded={openId === row.taskId}
-          className="grid min-w-0 flex-1 basis-64 gap-0.5 text-left outline-none focus-ring"
-          onClick={() =>
-            setOpenId((id) => (id === row.taskId ? null : row.taskId))
-          }
-          type="button"
-        >
-          <span className="break-words text-sm font-medium">{row.prompt}</span>
-          <span
-            className={
-              row.use === "withdrawn"
-                ? "break-words text-sm text-foreground-muted line-through"
-                : "break-words text-sm text-foreground-soft"
-            }
-          >
-            {shown(row, row.answer)}
-          </span>
-        </button>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-(--surface-panel-border) px-2.5 py-0.5 text-(length:--text-small) text-foreground-soft">
-            {row.employer}
-          </span>
-          <span
-            className="rounded-full border border-(--surface-panel-border) px-2.5 py-0.5 text-(length:--text-small) text-foreground-soft"
-            data-employer-answer-scope
-          >
-            {scopeLabel(row, row.use)}
-          </span>
-        </div>
-      </div>
-      <ul
-        aria-label={`History of ${row.prompt}`}
-        className="grid gap-0.5 text-(length:--text-small) text-foreground-muted"
-        data-employer-answer-history
-      >
-        {employerAnswerHistory(row).map((line, index) => (
-          <li className="break-words" key={index}>
-            {line}
-          </li>
-        ))}
-      </ul>
-      {openId === row.taskId ? (
-        <EmployerAnswerEditor
-          key={`${row.taskId}:${row.answer}:${row.use}`}
-          onSave={async (change) => {
-            const result = await undoable(
-              () =>
-                runTriage("change_employer_answer", {
-                  taskId: row.taskId,
-                  ...change,
-                }),
-              ({ changed }) =>
-                !changed
-                  ? "Nothing changed."
-                  : change.use === "withdrawn"
-                    ? "Withdrawn from later forms."
-                    : change.use && change.use !== row.use && !change.answer
-                      ? `Later forms: ${scopePhrase(row, change.use)}.`
-                      : "Saved for later forms.",
-            );
-            if (result) setOpenId(null);
-          }}
-          row={row}
-        />
-      ) : null}
-    </li>
-  );
+  const { item } = employerAnswerRowRenderer({
+    openId,
+    setOpenId,
+    shown,
+    scopeLabel,
+    employerAnswerHistory,
+    EmployerAnswerEditor,
+    undoable,
+    scopePhrase,
+  });
   return (
     <section
       aria-label="Kept for one employer"
@@ -322,7 +260,7 @@ export function EmployerAnswersSection(props: {
   );
 }
 
-function EmployerAnswerEditor(props: {
+export function EmployerAnswerEditor(props: {
   row: EmployerAnswer;
   onSave: (change: {
     answer?: string;
