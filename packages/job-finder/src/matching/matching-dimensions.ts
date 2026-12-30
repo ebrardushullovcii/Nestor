@@ -7,10 +7,19 @@ import {
 } from "@nestor/contracts";
 
 import type { MatchAssessmentPostingInput } from "@nestor/contracts";
-import type {
-  LocationCompatibilityState,
-  WorkModeCompatibilityState,
-} from "./matching";
+type LocationCompatibilityState = "compatible" | "incompatible" | "unknown";
+
+// Positive preference fit only. Work-mode noise ("Remote", "Hybrid") states
+// how a job is done, never where, so it cannot confirm geographic
+// compatibility; "worldwide"/"anywhere" coverage is the documented exception
+// because it includes every saved area, unless the person turned off
+// "Count remote jobs as any location".
+
+// A listing that says where it sits but never says it can be done away from
+// there. The place words alone are not enough — a board can leave work mode
+// out entirely — so an explicit in-person phrase counts as onsite too.
+
+type WorkModeCompatibilityState = "compatible" | "conflict" | "unknown";
 
 type BuildMatchDimensionsAssessmentInput = {
   posting: MatchAssessmentPostingInput;
