@@ -396,12 +396,7 @@ function ExpandedNoteStrip({
         }
       }}
       open={open}
-      placement={{
-        left: placement.left,
-        maxHeight: placement.maxHeight,
-        top: placement.top,
-        width: placement.width,
-      }}
+      placement={placement}
       ref={popoverRef}
       role="dialog"
     >

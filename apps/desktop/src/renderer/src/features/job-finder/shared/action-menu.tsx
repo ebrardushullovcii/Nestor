@@ -38,6 +38,13 @@ export interface MenuAction {
 const ITEM_CLASS =
   "flex h-8 w-full items-center gap-2 rounded-(--radius-small) px-2 text-left text-(length:--text-small) text-foreground outline-none hover:bg-accent focus-visible:bg-accent disabled:cursor-not-allowed disabled:text-(--disabled-foreground) disabled:hover:bg-transparent [&_svg]:size-4 [&_svg]:shrink-0";
 
+/** 32px a row with 2px between, and the menu's 4px edges and border. */
+const menuHeight = (actions: readonly MenuAction[], hasFooter: boolean) =>
+  actions.length * 34 +
+  8 +
+  actions.filter((action) => action.destructive).length * 11 +
+  (hasFooter ? 40 : 0);
+
 const enabledItems = (menu: HTMLElement) => [
   ...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
 ];
@@ -167,6 +174,7 @@ export function ActionMenu(props: {
   );
   const placement = useBoundedFloatingSurface({
     alignment: props.align ?? "end",
+    desiredHeight: menuHeight(actions, Boolean(props.footer)),
     open,
     preferredWidth: props.width ?? 208,
     triggerRef,
