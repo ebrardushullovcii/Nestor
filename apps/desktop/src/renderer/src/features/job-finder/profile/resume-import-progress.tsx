@@ -24,7 +24,7 @@ function formatElapsed(seconds: number): string {
  * than after 45s — a 36s import never reached the old escalation, so the app
  * set no expectation at all during its longest wait.
  */
-export function formatStageExpectation(
+function formatStageExpectation(
   progress: ResumeImportProgressEvent | null,
 ): string | null {
   if (!progress) {
@@ -42,7 +42,7 @@ export function formatStageExpectation(
     : `Usually up to ${expectedSecondsMax} seconds.`;
 }
 
-export function formatStageCounter(
+function formatStageCounter(
   progress: ResumeImportProgressEvent | null,
 ): string | null {
   if (

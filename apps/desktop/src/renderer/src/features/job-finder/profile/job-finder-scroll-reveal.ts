@@ -1,4 +1,4 @@
-export interface JobFinderRevealView {
+interface JobFinderRevealView {
   innerWidth: number;
   getComputedStyle: (element: Element) => CSSStyleDeclaration;
   matchMedia?: (query: string) => Pick<MediaQueryList, "matches">;
@@ -8,16 +8,12 @@ export interface JobFinderRevealView {
 // the page header scrolls in flow; from sm up it is one fixed 48px row
 // (`sm:fixed sm:inset-x-0 sm:top-0`, content padded by `sm:pt-12`) at every
 // width. The sidebar sits beside the page and never adds to the header.
-export const JOB_FINDER_SM_MIN_VIEWPORT_WIDTH_PX = 640;
-export const JOB_FINDER_WIDE_SHELL_MIN_VIEWPORT_WIDTH_PX = 1280;
-export const JOB_FINDER_FIXED_HEADER_HEIGHT_PX = 48;
-export const JOB_FINDER_WIDE_HEADER_HEIGHT_PX = 48;
+const JOB_FINDER_SM_MIN_VIEWPORT_WIDTH_PX = 640;
+const JOB_FINDER_WIDE_SHELL_MIN_VIEWPORT_WIDTH_PX = 1280;
+const JOB_FINDER_FIXED_HEADER_HEIGHT_PX = 48;
+const JOB_FINDER_WIDE_HEADER_HEIGHT_PX = 48;
 // Shared breathing gap between a revealed target and whatever sits above it.
-export const JOB_FINDER_REVEAL_TOP_GAP_PX = 16;
-// A route header is allowed to be at either rest position only: fully shown
-// at the top of the page or fully above the fixed shell. A fractional scroll
-// position between those boundaries leaves the h1 painted underneath chrome.
-export const JOB_FINDER_ROUTE_HEADER_SCROLL_TOLERANCE_PX = 1;
+const JOB_FINDER_REVEAL_TOP_GAP_PX = 16;
 
 // Tailwind scale: `scroll-mt-4` = 16px gap; from sm up the fixed header adds
 // 48px (48px + 16px = 64px = `scroll-mt-16`) at every width. Consumers must
@@ -29,7 +25,7 @@ export const JOB_FINDER_REVEAL_SCROLL_MARGIN_CLASSES = {
   wideFixedHeader: "xl:scroll-mt-[4rem]",
 } as const;
 
-export type JobFinderRevealChromeMode =
+type JobFinderRevealChromeMode =
   | "static-header"
   | "fixed-header"
   | "wide-fixed-header";
@@ -59,53 +55,6 @@ export function resolveJobFinderRevealClearancePx(
   }
 }
 
-/**
- * Resolves the nearest stable page position for a locked route header. During
- * a first-results layout change, native scrolling can leave the outer page
- * between the header's two resting positions. Choosing the nearest boundary
- * preserves the user's scroll direction while guaranteeing the header is not
- * partially occluded by the fixed shell.
- */
-export function resolveJobFinderRouteHeaderScrollTop(
-  scrollTop: number,
-  headerHeightPx: number,
-): number {
-  const currentTop = Math.max(0, scrollTop);
-  const boundary = Math.max(0, headerHeightPx);
-
-  if (boundary === 0 || currentTop <= 0 || currentTop >= boundary) {
-    return currentTop;
-  }
-
-  return currentTop < boundary / 2 ? 0 : boundary;
-}
-
-/**
- * Settles one outer page scrollport at a whole-header boundary. Returns true
- * only when the scroll position changed, which keeps callers' layout effects
- * cheap and makes the geometry contract directly testable.
- */
-export function settleJobFinderRouteHeaderScroll(
-  scrollArea: HTMLElement,
-  headerHeightPx: number,
-): boolean {
-  const currentTop = Math.max(0, scrollArea.scrollTop);
-  const nextTop = resolveJobFinderRouteHeaderScrollTop(
-    currentTop,
-    headerHeightPx,
-  );
-
-  if (
-    Math.abs(nextTop - currentTop) <=
-    JOB_FINDER_ROUTE_HEADER_SCROLL_TOLERANCE_PX
-  ) {
-    return false;
-  }
-
-  scrollArea.scrollTop = nextTop;
-  return scrollArea.scrollTop !== currentTop;
-}
-
 function isVerticalScrollport(
   element: Element,
   view: JobFinderRevealView,
@@ -127,7 +76,7 @@ function isVerticalScrollport(
  * Starts searching at `from` so a pinned scrollport can be skipped by passing
  * its parent on the next attempt.
  */
-export function findNearestVerticalScrollportFrom(
+function findNearestVerticalScrollportFrom(
   start: Element | null,
   view: JobFinderRevealView,
 ): HTMLElement | null {
@@ -183,21 +132,4 @@ export function revealBelowShellHeader(
       continue;
     }
   }
-}
-
-/**
- * Scoped collection lookup shared by cross-page row navigation. `null` scope
- * falls back to the whole document for callers without a region ref yet.
- */
-export function findCollectionItemWithinRegion(
-  region: ParentNode | null | undefined,
-  itemId: string,
-): HTMLElement | null {
-  const scope: ParentNode = region ?? document;
-
-  return (
-    Array.from(
-      scope.querySelectorAll<HTMLElement>("[data-collection-item-id]"),
-    ).find((item) => item.dataset.collectionItemId === itemId) ?? null
-  );
 }

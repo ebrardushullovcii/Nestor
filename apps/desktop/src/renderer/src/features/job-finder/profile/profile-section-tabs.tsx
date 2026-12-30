@@ -10,7 +10,7 @@ import {
   type SectionProgress,
 } from "./profile-screen-progress";
 
-export interface ProfileSectionDescriptor {
+interface ProfileSectionDescriptor {
   description: string;
   id: ProfileSection;
   label: string;

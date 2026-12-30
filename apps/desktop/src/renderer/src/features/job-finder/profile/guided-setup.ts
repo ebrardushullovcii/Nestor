@@ -21,7 +21,7 @@ const NOT_STARTED: ProfileSetupState = {
   lastResumedAt: null,
 };
 
-export interface ResumeGuidedSetupOptions {
+interface ResumeGuidedSetupOptions {
   importPending?: boolean;
 }
 
@@ -30,8 +30,10 @@ export async function resumeGuidedSetup(
   workflow: Pick<ProfileWorkflow, "state" | "saveSetupState">,
   navigate: NavigateFunction,
   pathname: string,
-  step?: ProfileSetupStep,
-  options?: ResumeGuidedSetupOptions,
+  ...[step, options]: [
+    step?: ProfileSetupStep,
+    options?: ResumeGuidedSetupOptions,
+  ]
 ): Promise<void> {
   const current = workflow.state?.profileSetupState ?? NOT_STARTED;
   const importActive =

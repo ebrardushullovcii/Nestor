@@ -49,7 +49,7 @@ interface BuildProfileScreenViewModelInput {
   workModes: SearchPreferencesEditorValues["workModes"];
 }
 
-export function buildJobSourceProgress(
+function buildJobSourceProgress(
   counts: Pick<JobSiteCounts, "all" | "enabled"> | null,
 ): SectionProgress {
   // An unread site list says nothing about whether a site is missing.
@@ -140,99 +140,16 @@ export function buildProfileScreenViewModel(
 function buildProfileSectionProgress(
   input: BuildProfileScreenViewModelInput,
 ): Record<ProfileSection, SectionProgress> {
-  // Use the same name and contact requirements as Finish. A stored name
-  // does not have to be split, and history and targeting are optional.
-  const basicsRequired = [
-    input.readiness.hasCoreIdentity ? "name" : "",
-    input.readiness.hasContactPath ? "contact" : "",
-  ];
+  const basics = buildBasicsProgress(input);
   const experienceRecords = input.experienceValues ?? [];
-  const basicsOverall = countFilledFields([
-    input.identityValues?.firstName,
-    input.identityValues?.lastName,
-    input.identityValues?.preferredDisplayName,
-    input.identityValues?.headline,
-    input.identityValues?.yearsExperience,
-    input.identityValues?.email,
-    input.identityValues?.phone,
-    input.identityValues?.currentCity,
-    input.identityValues?.currentRegion,
-    input.identityValues?.currentCountry,
-    input.identityValues?.currentLocation,
-    input.identityValues?.streetAddress,
-    input.identityValues?.postalCode,
-    input.identityValues?.dateOfBirth,
-    input.identityValues?.citizenshipCountries,
-    input.identityValues?.linkedinUrl,
-    input.identityValues?.portfolioUrl,
-    input.identityValues?.githubUrl,
-    input.summaryValues?.shortValueProposition,
-    input.summaryValues?.fullSummary,
-    input.narrativeValues?.professionalStory,
-    input.narrativeValues?.nextChapterSummary,
-    input.narrativeValues?.careerTransitionSummary,
-    input.narrativeValues?.differentiators,
-    input.summaryValues?.strengths,
-    input.summaryValues?.leadershipSummary,
-    input.summaryValues?.domainFocusSummary,
-    input.profileSkillValues,
-    input.skillGroupValues?.highlightedSkills,
-    input.skillGroupValues?.coreSkills,
-    input.skillGroupValues?.tools,
-    input.skillGroupValues?.languagesAndFrameworks,
-    input.skillGroupValues?.softSkills,
-  ]);
-  const basics = withRequiredProgress(basicsOverall, basicsRequired);
 
   const experience = countFilledRecordFields(experienceRecords, [
     "id",
     "isCurrent",
   ]);
 
-  const background = combineSectionProgress(
-    countFilledRecordFields(input.educationValues ?? [], ["id"]),
-    countFilledRecordFields(input.certificationValues ?? [], ["id"]),
-    countFilledRecordFields(input.projectValues ?? [], ["id"]),
-    countFilledRecordFields(input.linkValues ?? [], ["id"]),
-    countFilledRecordFields(input.languageValues ?? [], [
-      "id",
-      "interviewPreference",
-    ]),
-    countFilledRecordFields(input.proofBankValues ?? [], ["id"]),
-  );
-
-  const preferences = combineSectionProgress(
-    countFilledFields([
-      input.eligibilityValues?.authorizedWorkCountries,
-      input.eligibilityValues?.requiresVisaSponsorship,
-      input.eligibilityValues?.remoteEligible,
-      input.eligibilityValues?.securityClearance,
-      input.eligibilityValues?.workAuthorizationInOwnWords,
-      input.eligibilityValues?.willingToRelocate,
-      input.eligibilityValues?.willingToTravel,
-      input.eligibilityValues?.preferredRelocationRegions,
-      input.eligibilityValues?.noticePeriodDays,
-      input.eligibilityValues?.availableStartDate,
-      input.applicationIdentityValues?.preferredEmail,
-      input.applicationIdentityValues?.preferredPhone,
-      input.applicationIdentityValues?.preferredLinkIds,
-      input.targetRoles,
-      input.jobFamilies,
-      input.seniorityLevels,
-      input.employmentTypes,
-      input.locations,
-      input.excludedLocations,
-      input.targetIndustries,
-      input.targetCompanyStages,
-      input.companyWhitelist,
-      input.companyBlacklist,
-      input.workModes,
-      input.tailoringMode,
-      input.minimumSalaryUsd,
-      input.targetSalaryUsd,
-    ]),
-  );
-
+  const background = buildBackgroundProgress(input);
+  const preferences = buildPreferencesProgress(input);
   const sources = buildJobSourceProgress(input.siteCounts);
 
   // Files are never required and never counted: a portfolio is not progress.
@@ -249,4 +166,107 @@ function buildProfileSectionProgress(
     files,
     answers,
   };
+}
+
+function buildBasicsProgress(input: BuildProfileScreenViewModelInput) {
+  // Use the same name and contact requirements as Finish. A stored name
+  // does not have to be split, and history and targeting are optional.
+  const basicsRequired = [
+    input.readiness.hasCoreIdentity ? "name" : "",
+    input.readiness.hasContactPath ? "contact" : "",
+  ];
+  const basicsOverall = countFilledFields([
+    ...countedIdentityFields(input.identityValues),
+    input.summaryValues?.shortValueProposition,
+    input.summaryValues?.fullSummary,
+    input.narrativeValues?.professionalStory,
+    input.narrativeValues?.nextChapterSummary,
+    input.narrativeValues?.careerTransitionSummary,
+    input.narrativeValues?.differentiators,
+    input.summaryValues?.strengths,
+    input.summaryValues?.leadershipSummary,
+    input.summaryValues?.domainFocusSummary,
+    input.profileSkillValues,
+    input.skillGroupValues?.highlightedSkills,
+    input.skillGroupValues?.coreSkills,
+    input.skillGroupValues?.tools,
+    input.skillGroupValues?.languagesAndFrameworks,
+    input.skillGroupValues?.softSkills,
+  ]);
+  return withRequiredProgress(basicsOverall, basicsRequired);
+}
+function countedIdentityFields(
+  identityValues: BuildProfileScreenViewModelInput["identityValues"],
+) {
+  return [
+    identityValues?.firstName,
+    identityValues?.lastName,
+    identityValues?.preferredDisplayName,
+    identityValues?.headline,
+    identityValues?.yearsExperience,
+    identityValues?.email,
+    identityValues?.phone,
+    identityValues?.currentCity,
+    identityValues?.currentRegion,
+    identityValues?.currentCountry,
+    identityValues?.currentLocation,
+    identityValues?.streetAddress,
+    identityValues?.postalCode,
+    identityValues?.dateOfBirth,
+    identityValues?.citizenshipCountries,
+    identityValues?.linkedinUrl,
+    identityValues?.portfolioUrl,
+    identityValues?.githubUrl,
+  ];
+}
+function buildBackgroundProgress(input: BuildProfileScreenViewModelInput) {
+  return combineSectionProgress(
+    countFilledRecordFields(input.educationValues ?? [], ["id"]),
+    countFilledRecordFields(input.certificationValues ?? [], ["id"]),
+    countFilledRecordFields(input.projectValues ?? [], ["id"]),
+    countFilledRecordFields(input.linkValues ?? [], ["id"]),
+    countFilledRecordFields(input.languageValues ?? [], [
+      "id",
+      "interviewPreference",
+    ]),
+    countFilledRecordFields(input.proofBankValues ?? [], ["id"]),
+  );
+}
+function buildPreferencesProgress(input: BuildProfileScreenViewModelInput) {
+  return combineSectionProgress(
+    countFilledFields([
+      ...countedEligibilityFields(input),
+      input.targetRoles,
+      input.jobFamilies,
+      input.seniorityLevels,
+      input.employmentTypes,
+      input.locations,
+      input.excludedLocations,
+      input.targetIndustries,
+      input.targetCompanyStages,
+      input.companyWhitelist,
+      input.companyBlacklist,
+      input.workModes,
+      input.tailoringMode,
+      input.minimumSalaryUsd,
+      input.targetSalaryUsd,
+    ]),
+  );
+}
+function countedEligibilityFields(input: BuildProfileScreenViewModelInput) {
+  return [
+    input.eligibilityValues?.authorizedWorkCountries,
+    input.eligibilityValues?.requiresVisaSponsorship,
+    input.eligibilityValues?.remoteEligible,
+    input.eligibilityValues?.securityClearance,
+    input.eligibilityValues?.workAuthorizationInOwnWords,
+    input.eligibilityValues?.willingToRelocate,
+    input.eligibilityValues?.willingToTravel,
+    input.eligibilityValues?.preferredRelocationRegions,
+    input.eligibilityValues?.noticePeriodDays,
+    input.eligibilityValues?.availableStartDate,
+    input.applicationIdentityValues?.preferredEmail,
+    input.applicationIdentityValues?.preferredPhone,
+    input.applicationIdentityValues?.preferredLinkIds,
+  ];
 }

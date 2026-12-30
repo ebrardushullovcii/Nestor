@@ -7,7 +7,7 @@ import type { ResumeImportRun } from "@nestor/contracts";
  */
 const DETERMINISTIC_TEXT_STAGE = "shared_memory";
 
-export interface ResumeImportStageFallbackSummary {
+interface ResumeImportStageFallbackSummary {
   /** Stages that ran the built-in reader after losing their model call. */
   fallbackStageCount: number;
   /** Stages that were meant to use the configured model at all. */

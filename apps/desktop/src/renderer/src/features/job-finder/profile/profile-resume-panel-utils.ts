@@ -94,38 +94,12 @@ function parseMonthStart(value: string): Date | null {
   }
 
   const isoMonthMatch = trimmed.match(/^(\d{4})-(\d{2})(?:-\d{2})?$/);
-  if (isoMonthMatch) {
-    const yearValue = isoMonthMatch[1];
-    const monthValue = isoMonthMatch[2];
-
-    if (!yearValue || !monthValue) {
-      return null;
-    }
-
-    const year = Number.parseInt(yearValue, 10);
-    const monthIndex = Number.parseInt(monthValue, 10) - 1;
-
-    return Number.isFinite(year) && monthIndex >= 0 && monthIndex <= 11
-      ? new Date(Date.UTC(year, monthIndex, 1))
-      : null;
-  }
+  if (isoMonthMatch)
+    return numericMonthStart(isoMonthMatch[1], isoMonthMatch[2]);
 
   const slashMonthMatch = trimmed.match(/^(\d{2})\/(\d{4})$/);
-  if (slashMonthMatch) {
-    const monthValue = slashMonthMatch[1];
-    const yearValue = slashMonthMatch[2];
-
-    if (!monthValue || !yearValue) {
-      return null;
-    }
-
-    const monthIndex = Number.parseInt(monthValue, 10) - 1;
-    const year = Number.parseInt(yearValue, 10);
-
-    return Number.isFinite(year) && monthIndex >= 0 && monthIndex <= 11
-      ? new Date(Date.UTC(year, monthIndex, 1))
-      : null;
-  }
+  if (slashMonthMatch)
+    return numericMonthStart(slashMonthMatch[2], slashMonthMatch[1]);
 
   const monthYearMatch = trimmed
     .replace(/\./g, "")
@@ -254,4 +228,16 @@ export function getVisibleYearsExperience(input: {
     : (pendingYearsExperience ??
         estimatedYearsExperience ??
         input.profileYearsExperience);
+}
+
+function numericMonthStart(
+  yearValue: string | undefined,
+  monthValue: string | undefined,
+): Date | null {
+  if (!yearValue || !monthValue) return null;
+  const year = Number.parseInt(yearValue, 10);
+  const monthIndex = Number.parseInt(monthValue, 10) - 1;
+  return Number.isFinite(year) && monthIndex >= 0 && monthIndex <= 11
+    ? new Date(Date.UTC(year, monthIndex, 1))
+    : null;
 }

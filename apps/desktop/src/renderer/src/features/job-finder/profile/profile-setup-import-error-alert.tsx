@@ -16,7 +16,7 @@ const KEPT_RESUME_SENTENCE = /\s*Your current resume is unchanged\.\s*/u;
  * file that is. The generic "Your current resume is unchanged." sentence is
  * replaced by the named file so the retention is said once, not twice.
  */
-export function describeRejectedImport(
+function describeRejectedImport(
   message: string,
   keptResumeFileName: string | null,
 ): { message: string; kept: string | null } {
@@ -37,7 +37,7 @@ export function describeRejectedImport(
  * rejection with the same words is revealed again; ordinary re-renders while
  * the person edits never move the page.
  */
-export function revealArrivedAlert(element: HTMLElement): void {
+function revealArrivedAlert(element: HTMLElement): void {
   const view = element.ownerDocument.defaultView;
   if (!view) {
     return;
@@ -50,7 +50,10 @@ export function revealArrivedAlert(element: HTMLElement): void {
     revealBelowShellHeader(element, view);
     return;
   }
-  if (rect.bottom > view.innerHeight && typeof element.scrollIntoView === "function") {
+  if (
+    rect.bottom > view.innerHeight &&
+    typeof element.scrollIntoView === "function"
+  ) {
     element.scrollIntoView({
       behavior: getJobFinderScrollBehavior(view),
       block: "center",

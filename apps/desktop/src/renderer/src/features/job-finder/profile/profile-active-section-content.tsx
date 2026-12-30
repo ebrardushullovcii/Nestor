@@ -85,17 +85,15 @@ export function ProfileActiveSectionContent({
   requestedSourceFilter = null,
   sourceInstructionArtifacts,
 }: ProfileActiveSectionContentProps) {
+  const experienceFocus = getSectionRecordFocus(focusRecord, "experience");
+  const educationFocus = getSectionRecordFocus(focusRecord, "background");
   const content: Record<ProfileSection, ReactNode> = {
     basics: <ProfileCoreTab profileForm={profileForm} />,
     experience: (
       <ProfileExperienceTab
         experienceArray={experienceArray}
-        focusRecordId={
-          focusRecord?.section === "experience" ? focusRecord.recordId : null
-        }
-        focusRecordOpenSignal={
-          focusRecord?.section === "experience" ? focusRecord.signal : null
-        }
+        focusRecordId={experienceFocus?.recordId ?? null}
+        focusRecordOpenSignal={experienceFocus?.signal ?? null}
         profileForm={profileForm}
       />
     ),
@@ -103,12 +101,8 @@ export function ProfileActiveSectionContent({
       <ProfileBackgroundTab
         backgroundArrays={backgroundArrays}
         {...(experienceOptions ? { experienceOptions } : {})}
-        focusEducationRecordId={
-          focusRecord?.section === "background" ? focusRecord.recordId : null
-        }
-        focusEducationOpenSignal={
-          focusRecord?.section === "background" ? focusRecord.signal : null
-        }
+        focusEducationRecordId={educationFocus?.recordId ?? null}
+        focusEducationOpenSignal={educationFocus?.signal ?? null}
         {...(projectOptions ? { projectOptions } : {})}
         profileForm={profileForm}
       />
@@ -125,31 +119,11 @@ export function ProfileActiveSectionContent({
     answers: <ProfileAnswersTab />,
     sources: (
       <ProfileJobSourcesTab
-        accountEmail={
-          profileForm.getValues("applicationIdentity.preferredEmail")?.trim() ||
-          profileForm.getValues("identity.email")?.trim() || null
-        }
-        assistantStarterContext={{
-          targetRoles: parseListInput(
-            preferencesForm.getValues("targetRoles") ?? "",
-          ),
-          locations: parseListInput(
-            preferencesForm.getValues("locations") ?? "",
-          ),
-          workModes: preferencesForm.getValues("workModes") ?? [],
-          currentLocation:
-            profileForm.getValues("identity.currentLocation")?.trim() ||
-            [
-              profileForm.getValues("identity.currentCity"),
-              profileForm.getValues("identity.currentRegion"),
-              profileForm.getValues("identity.currentCountry"),
-            ]
-              .map((part) => (part ?? "").trim())
-              .filter(Boolean)
-              .join(", ") ||
-            null,
-          headline: profileForm.getValues("identity.headline")?.trim() || null,
-        }}
+        accountEmail={getProfileSourceAccountEmail(profileForm)}
+        assistantStarterContext={buildProfileSourceAssistantContext(
+          profileForm,
+          preferencesForm,
+        )}
         requestedFilter={requestedSourceFilter}
         isSourceDebugPending={isSourceDebugPending}
         isSourceInstructionPending={isSourceInstructionPending}
@@ -163,4 +137,43 @@ export function ProfileActiveSectionContent({
   };
 
   return content[activeSection];
+}
+
+function buildProfileSourceAssistantContext(
+  profileForm: ProfileActiveSectionContentProps["profileForm"],
+  preferencesForm: ProfileActiveSectionContentProps["preferencesForm"],
+) {
+  return {
+    targetRoles: parseListInput(preferencesForm.getValues("targetRoles") ?? ""),
+    locations: parseListInput(preferencesForm.getValues("locations") ?? ""),
+    workModes: preferencesForm.getValues("workModes") ?? [],
+    currentLocation:
+      profileForm.getValues("identity.currentLocation")?.trim() ||
+      [
+        profileForm.getValues("identity.currentCity"),
+        profileForm.getValues("identity.currentRegion"),
+        profileForm.getValues("identity.currentCountry"),
+      ]
+        .map((part) => (part ?? "").trim())
+        .filter(Boolean)
+        .join(", ") ||
+      null,
+    headline: profileForm.getValues("identity.headline")?.trim() || null,
+  };
+}
+
+function getProfileSourceAccountEmail(
+  profileForm: ProfileActiveSectionContentProps["profileForm"],
+) {
+  return (
+    profileForm.getValues("applicationIdentity.preferredEmail")?.trim() ||
+    profileForm.getValues("identity.email")?.trim() ||
+    null
+  );
+}
+function getSectionRecordFocus(
+  focusRecord: ProfileActiveSectionContentProps["focusRecord"],
+  section: "experience" | "background",
+) {
+  return focusRecord?.section === section ? focusRecord : null;
 }
