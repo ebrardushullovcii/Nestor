@@ -1,9 +1,6 @@
-import {
-  formatDate,
-  formatDateTime,
-  formatTime,
-} from "@renderer/lib/format-date";
-import { dayKey, weekdayShortName } from "./schedule-model";
+import { dayName } from "@renderer/lib/day-names";
+import { formatTime } from "@renderer/lib/format-date";
+import { dayKey } from "./schedule-calendar";
 
 /** The person's calendar day a moment falls on, as a whole day number. */
 function localDay(ms: number): number {
@@ -45,7 +42,7 @@ function describePassed(
 ): string {
   if (kind === "interview") return "Awaiting outcome";
   return passedDay && localDay(at) < localDay(now)
-    ? `Past due · ${formatDate(at, new Date(now))}`
+    ? `Past due · ${dayName(new Date(at), new Date(now))}`
     : "Past due";
 }
 
@@ -61,15 +58,10 @@ export function describeDueDateOnly(
 ) {
   const due = new Date(iso);
   const days = localDay(due.getTime()) - localDay(now);
-  const day = formatDate(due, new Date(now));
   const label =
     days < 0
       ? describePassed(due.getTime(), now, options)
-      : days === 0
-        ? "Today"
-        : days === 1
-          ? "Tomorrow"
-          : `${weekdayShortName(due)} ${day}`;
+      : dayName(due, new Date(now));
   return { date: dayKey(due), label, overdue: days < 0 };
 }
 
@@ -91,10 +83,9 @@ export function isDuePassed(
 
 /**
  * How soon the next thing is, by the person's calendar days rather than
- * 24-hour spans: "Today" (later today), "Tomorrow", "In 3 days"; "Due now"
- * only within 15 minutes of its time ("Started" for an interview still
- * likely going on); after that "Awaiting outcome" for an interview and
- * "Past due" (or "Past due · Nov 2" from an earlier day) for anything else.
+ * 24-hour spans. Upcoming entries show the day. The existing status words
+ * keep their timing: "Due now" close to the scheduled time, then "Started"
+ * or "Awaiting outcome" for an interview and "Past due" for other entries.
  * Never "Due now" hours after the time passed.
  */
 export function describeDue(
@@ -112,28 +103,25 @@ export function describeDue(
       return "Started";
     return describePassed(at, now, options);
   }
-  const days = localDay(at) - localDay(now);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Tomorrow";
-  return `In ${days} days`;
+  return dayName(new Date(at), new Date(now));
 }
 
-/**
- * The clock time to show under {@link describeDue}'s word, so the two read
- * as one "when": "10:00 AM" when the word already names the day (Today,
- * Tomorrow, Due now, Past due · Nov 2), "Nov 16, 10:00 AM" under "In 3 days"
- * and under "Awaiting outcome" for an interview from an earlier day.
- */
+/** The time under the status label, including the day when the label omits it. */
 export function describeDueTime(
   iso: string | null,
   now = Date.now(),
-  { kind }: DueOptions = {},
+  options: DueOptions = {},
 ): string {
   if (!iso) return "";
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return "";
-  const days = localDay(at) - localDay(now);
-  if (at > now && days > 1) return formatDateTime(at);
-  if (kind === "interview" && days < 0) return formatDateTime(at);
-  return formatTime(at);
+  const time = formatTime(at);
+  const earlierDay = localDay(at) < localDay(now);
+  const labelNamesDay =
+    options.kind !== "interview" &&
+    options.passedDay !== false &&
+    now - at > DUE_NOW_MS;
+  return earlierDay && !labelNamesDay
+    ? `${dayName(new Date(at), new Date(now))}, ${time}`
+    : time;
 }

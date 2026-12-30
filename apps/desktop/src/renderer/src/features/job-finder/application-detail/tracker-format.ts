@@ -11,10 +11,15 @@ import {
   type TrackerStatus,
   type TrackerStatusCounts,
 } from "@nestor/contracts";
-import { formatDate, formatDateTime } from "@renderer/lib/format-date";
+import {
+  formatDate,
+  formatDateTime,
+  formatTime,
+} from "@renderer/lib/format-date";
 import type { BadgeTone } from "../shared/job-finder-types";
 import { eventStatusLabel, isTrackedRoundKind } from "./event-outcome";
-import { describeDue, describeDueTime } from "./tracker-due-labels";
+import { dayName } from "@renderer/lib/day-names";
+import { describeDue } from "./tracker-due-labels";
 
 /** The board's columns and the list's status chips, in pipeline order. */
 export const STAGE_GROUPS: readonly {
@@ -268,9 +273,10 @@ export function formatEventDue(
   event: Pick<TrackerEvent, "dueAt" | "dueAtPrecision">,
 ): string {
   if (!event.dueAt) return "";
+  const day = dayName(new Date(event.dueAt), new Date());
   return event.dueAtPrecision === "day"
-    ? `Due ${formatDay(event.dueAt)}`
-    : formatWhen(event.dueAt);
+    ? `Due ${day.replace(/^(Today|Tomorrow|Yesterday)$/u, (word) => word.toLowerCase())}`
+    : `${day}, ${formatTime(event.dueAt)}`;
 }
 
 /**
@@ -303,7 +309,7 @@ export function describeNext(
         : Number.NaN;
       if (Number.isFinite(checkAtMs) && checkAtMs > now)
         return {
-          text: `Checks delivery after ${describeDueTime(row.receiptCheckAt!, now)}`,
+          text: `Checks delivery after ${formatTime(checkAtMs)} ${dayName(new Date(checkAtMs), new Date(now)).replace(/^(Today|Tomorrow|Yesterday)$/u, (word) => word.toLowerCase())}`,
           act: false,
         };
     }
