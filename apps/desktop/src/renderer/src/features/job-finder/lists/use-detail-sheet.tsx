@@ -4,7 +4,7 @@ import { useCallback, useContext, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 
-import { isStackedLayout } from "./list-pane";
+import { isStackedLayout } from "./list-detail-layout";
 import { DetailSheetForcedContext } from "./sheet-mode";
 
 /**

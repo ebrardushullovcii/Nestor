@@ -5,7 +5,7 @@ import { fetchJobDetail } from "./use-job-detail";
 import { affectsStageCounts } from "./use-stage-counts";
 import { useStoreList } from "./use-store-list";
 
-export type JobListFilter = Omit<JobListQueryInput, "cursor" | "limit">;
+type JobListFilter = Omit<JobListQueryInput, "cursor" | "limit">;
 
 function normalizeQueryText(text: string | undefined): string {
   return text ? text.trim().replace(/\s+/gu, " ") : "";
@@ -64,7 +64,8 @@ export function useJobList(
   >({
     key: queryKey,
     holdKey,
-    pauseUpdates: waitingForFilter || Boolean(reviewText && reviewText !== settled),
+    pauseUpdates:
+      waitingForFilter || Boolean(reviewText && reviewText !== settled),
     refreshOn: (change) => {
       if (change.stages.includes(queryFilter.stage)) return true;
       // Revising a submitted application can put it back in Shortlisted.
@@ -91,7 +92,9 @@ export function useJobList(
   });
   useLayoutEffect(() => {
     if (!list.loading)
-      shown.current = list.error ? null : { holdKey, minFit: queryFilter.minFit };
+      shown.current = list.error
+        ? null
+        : { holdKey, minFit: queryFilter.minFit };
   }, [holdKey, list.error, list.loading, queryFilter.minFit]);
   return list;
 }

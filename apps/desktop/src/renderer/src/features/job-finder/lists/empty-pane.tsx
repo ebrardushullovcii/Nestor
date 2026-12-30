@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "@renderer/lib/cn";
 
-import { useListDetailRegionId } from "./list-pane";
+import { useListDetailRegionId } from "./list-detail-layout";
 
 /**
  * What the list beside an empty details pane holds: rows to pick from, none

@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef } from "react";
 
 import { KeptRouteVisibilityContext } from "../shared/kept-route-visibility";
 
-import { prepareListRowTransition } from "./list-pane";
+import { prepareListRowTransition } from "./list-row-transition";
 
 function isTyping(target: EventTarget | null): boolean {
   return (
@@ -52,70 +52,89 @@ export function useListKeys(keys: ListKeys): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (visibility.isHidden() || event.defaultPrevented) return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        target.closest("button, a, [role='button']") &&
-        (event.key === "Enter" || event.key === " ")
-      ) {
-        return;
-      }
-      if (isTyping(target)) {
-        if (event.key === "Escape" && target instanceof HTMLElement)
-          target.blur();
-        return;
-      }
-      for (const modal of document.querySelectorAll('[aria-modal="true"]')) {
-        if (!modal.closest('[data-kept-route="hidden"]')) return;
-      }
-      const current = latest.current;
-      const key = event.key.toLowerCase();
-      const mod = event.ctrlKey || event.metaKey;
-      const index = current.rows.findIndex(
-        (row) => row.id === current.activeId,
-      );
-      const go = (delta: number) => {
-        const next = Math.max(
-          0,
-          Math.min(current.rows.length - 1, index + delta),
-        );
-        const row = current.rows[next];
-        if (row && row.id !== current.activeId) {
-          prepareListRowTransition(row.id);
-          current.setActiveId(row.id);
-        }
-        if (delta > 0 && next >= current.rows.length - 5) current.loadMore?.();
-      };
-      if (mod && key === "a") current.selectAll();
-      else if (mod && key === "z" && current.undo) current.undo();
-      else if (mod || event.altKey) return;
-      else if (key === "arrowdown" || key === "j") go(1);
-      else if (key === "arrowup" || key === "k") go(-1);
-      else if (key === "x" || key === " ") {
-        if (current.activeId !== null)
-          current.toggle(current.activeId, event.shiftKey);
-      } else if (key === "escape") current.clearSelection();
-      else if (key === "u" && current.undo) current.undo();
-      else if ((key === "o" || key === "enter") && current.open) {
-        if (current.activeId !== null) current.open(current.activeId);
-      } else if (key === "/" && current.filterSelector) {
-        const field = [
-          ...document.querySelectorAll<HTMLElement>(current.filterSelector),
-        ].find(
-          (node) =>
-            !node.closest('[data-kept-route="hidden"], [inert]') &&
-            !(node instanceof HTMLInputElement && node.disabled),
-        );
-        if (!field) return;
-        field.focus();
-      } else {
-        const action = current.actions?.[key];
-        if (!action) return;
-        action();
-      }
-      event.preventDefault();
+      if (!canHandleListKey(event)) return;
+      if (handleListKey(event, latest.current)) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [visibility]);
+}
+
+function canHandleListKey(event: KeyboardEvent) {
+  const target = event.target;
+  if (
+    target instanceof HTMLElement &&
+    target.closest("button, a, [role='button']") &&
+    (event.key === "Enter" || event.key === " ")
+  )
+    return false;
+  if (isTyping(target)) {
+    if (event.key === "Escape" && target instanceof HTMLElement) target.blur();
+    return false;
+  }
+  for (const modal of document.querySelectorAll('[aria-modal="true"]')) {
+    if (!modal.closest('[data-kept-route="hidden"]')) return false;
+  }
+  return true;
+}
+
+function handleListKey(event: KeyboardEvent, current: ListKeys) {
+  const key = event.key.toLowerCase();
+  const mod = event.ctrlKey || event.metaKey;
+  const index = current.rows.findIndex((row) => row.id === current.activeId);
+  if (mod && key === "a") current.selectAll();
+  else if (mod && key === "z" && current.undo) current.undo();
+  else if (mod || event.altKey) return false;
+  else
+    return handleUnmodifiedListKey({
+      key,
+      index,
+      shiftKey: event.shiftKey,
+      current,
+    });
+  return true;
+}
+
+function handleUnmodifiedListKey(input: {
+  key: string;
+  index: number;
+  shiftKey: boolean;
+  current: ListKeys;
+}) {
+  const { key, index, shiftKey, current } = input;
+  if (key === "arrowdown" || key === "j") stepList(current, index, 1);
+  else if (key === "arrowup" || key === "k") stepList(current, index, -1);
+  else if (key === "x" || key === " ") {
+    if (current.activeId !== null) current.toggle(current.activeId, shiftKey);
+  } else if (key === "escape") current.clearSelection();
+  else if (key === "u" && current.undo) current.undo();
+  else if ((key === "o" || key === "enter") && current.open) {
+    if (current.activeId !== null) current.open(current.activeId);
+  } else if (key === "/" && current.filterSelector) {
+    return focusListFilter(current.filterSelector);
+  } else {
+    const action = current.actions?.[key];
+    if (!action) return false;
+    action();
+  }
+  return true;
+}
+function stepList(current: ListKeys, index: number, delta: number) {
+  const next = Math.max(0, Math.min(current.rows.length - 1, index + delta));
+  const row = current.rows[next];
+  if (row && row.id !== current.activeId) {
+    prepareListRowTransition(row.id);
+    current.setActiveId(row.id);
+  }
+  if (delta > 0 && next >= current.rows.length - 5) current.loadMore?.();
+}
+function focusListFilter(selector: string) {
+  const field = [...document.querySelectorAll<HTMLElement>(selector)].find(
+    (node) =>
+      !node.closest('[data-kept-route="hidden"], [inert]') &&
+      !(node instanceof HTMLInputElement && node.disabled),
+  );
+  if (!field) return false;
+  field.focus();
+  return true;
 }
