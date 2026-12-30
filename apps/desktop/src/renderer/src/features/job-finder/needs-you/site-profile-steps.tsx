@@ -34,7 +34,7 @@ export function SiteProfileStepsNotice(props: {
   return (
     <section
       aria-label={title}
-      className="grid gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-3"
+      className="grid gap-2 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-3"
       data-needs-site-profile-steps
     >
       <h2 className="font-medium">{title}</h2>
@@ -72,7 +72,7 @@ export function SiteProfileStepsNotice(props: {
                 })
               }
               size="sm"
-              variant="outline"
+              variant="soft"
             >
               Open in Job sites
             </Button>

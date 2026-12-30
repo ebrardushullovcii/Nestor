@@ -7,6 +7,7 @@ import type {
 } from "./answer-progress-types";
 
 export function AnswerProgressHeading({
+  showTitle,
   summaryOnly,
   singleCompact,
   applications,
@@ -20,6 +21,7 @@ export function AnswerProgressHeading({
   setExpanded,
   onDismiss,
 }: {
+  showTitle: boolean;
   summaryOnly: boolean;
   singleCompact: { label: string; status: string } | null;
   applications: AnswerProgressApplication[];
@@ -48,7 +50,9 @@ export function AnswerProgressHeading({
             : undefined
         }
       >
-        <h4 className="font-medium">Applications continued from Needs you</h4>
+        {showTitle ? (
+          <h4 className="font-medium">Applications continued from Needs you</h4>
+        ) : null}
         {singleCompact ? (
           <p
             // One row: the role name gives way first, so a kept value never

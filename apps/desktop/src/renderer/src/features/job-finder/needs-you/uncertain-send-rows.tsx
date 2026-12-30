@@ -113,7 +113,7 @@ export function UncertainSendRows({
                     onClick={() => void settle(row.id, true)}
                     pending={settlingSent === true}
                     size="toolbar"
-                    variant="outline"
+                    variant="ghost"
                   >
                     Sent
                   </Button>
@@ -125,7 +125,7 @@ export function UncertainSendRows({
                     onClick={() => void settle(row.id, false)}
                     pending={settlingSent === false}
                     size="toolbar"
-                    variant="outline"
+                    variant="ghost"
                   >
                     Not sent
                   </Button>

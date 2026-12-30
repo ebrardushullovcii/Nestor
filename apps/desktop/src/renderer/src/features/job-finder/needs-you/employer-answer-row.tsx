@@ -33,7 +33,7 @@ export function employerAnswerRowRenderer({
 }) {
   const item = (row: EmployerAnswer) => (
     <li
-      className="grid gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) px-4 py-3"
+      className="grid gap-3 px-4 py-3"
       data-employer-answer={row.taskId}
       data-employer-answer-use={row.use}
       key={row.taskId}
@@ -59,11 +59,11 @@ export function employerAnswerRowRenderer({
           </span>
         </button>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-full border border-(--surface-panel-border) px-2.5 py-0.5 text-(length:--text-small) text-foreground-soft">
+          <span className="text-(length:--text-small) text-foreground-soft">
             {row.employer}
           </span>
           <span
-            className="rounded-full border border-(--surface-panel-border) px-2.5 py-0.5 text-(length:--text-small) text-foreground-soft"
+            className="text-(length:--text-small) text-foreground-soft"
             data-employer-answer-scope
           >
             {scopeLabel(row, row.use)}

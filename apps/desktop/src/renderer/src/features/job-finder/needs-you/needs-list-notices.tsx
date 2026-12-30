@@ -1,10 +1,6 @@
-import { Button } from "@renderer/components/ui/button";
 import type { NavigateFunction } from "react-router-dom";
 import type { useAiAccountNeeds } from "../shared/use-ai-account-needs";
 import { AiAccountNeedItem } from "./ai-account-need";
-import type { useAnswerProgress } from "./answer-progress";
-import { AnswerProgressRows } from "./answer-progress-rows";
-import type { NeedsViewProps } from "./needs-view-props";
 import { SiteProfileStepsNotice } from "./site-profile-steps";
 import { UncertainSendsCard } from "./uncertain-sends-card";
 import type {
@@ -12,16 +8,9 @@ import type {
   useApplicationNeeds,
 } from "./use-application-needs";
 import type { useNeedsTaskPage } from "./use-needs-task-page";
-import type { useTriage } from "./use-triage";
 
 export function NeedsListNotices({
-  showProgress,
-  progressError,
-  refreshAfterAnswer,
-  checkingProgress,
   queues,
-  progress,
-  props,
   tab,
   accountNeeds,
   navigateTo,
@@ -32,13 +21,7 @@ export function NeedsListNotices({
   list,
   uncertain,
 }: {
-  showProgress: boolean;
-  progressError: string | null;
-  refreshAfterAnswer: () => Promise<void>;
-  checkingProgress: boolean;
   queues: ReturnType<typeof useAnsweredQueues>;
-  progress: ReturnType<typeof useAnswerProgress>;
-  props: NeedsViewProps & { workbench: ReturnType<typeof useTriage> };
   tab: "tasks" | "saved";
   accountNeeds: ReturnType<typeof useAiAccountNeeds>;
   navigateTo: NavigateFunction;
@@ -57,28 +40,6 @@ export function NeedsListNotices({
 }) {
   return (
     <>
-      {showProgress && progressError ? (
-        <div className="flex flex-wrap items-center gap-2 text-sm" role="alert">
-          Couldn’t check application progress.{" "}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void refreshAfterAnswer()}
-          >
-            Try again
-          </Button>
-        </div>
-      ) : (
-        showProgress &&
-        (checkingProgress || queues.progress.length > 0) && (
-          <AnswerProgressRows
-            {...progress}
-            recipients={queues.progress}
-            onDismiss={() => props.followUp.dismiss(queues.progress)}
-            retained={props.followUp.retained}
-          />
-        )
-      )}
       {tab === "tasks"
         ? accountNeeds.map((need) => (
             <AiAccountNeedItem

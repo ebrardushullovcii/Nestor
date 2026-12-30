@@ -38,7 +38,7 @@ export function NeedsEmployerFilters({
             aria-pressed={!employer}
             onClick={() => setEmployerFilter("")}
             size="toolbar"
-            variant={!employer ? "primary" : "outline"}
+            variant={!employer ? "soft" : "ghost"}
           >
             All employers
           </Button>
@@ -53,7 +53,7 @@ export function NeedsEmployerFilters({
                 onClick={() => setEmployerFilter(selected ? "" : entry.company)}
                 size="toolbar"
                 title={`${entry.company}: ${entry.openTaskCount} unresolved across ${entry.waitingApplicationCount} waiting ${entry.waitingApplicationCount === 1 ? "application" : "applications"}`}
-                variant={selected ? "primary" : "outline"}
+                variant={selected ? "soft" : "ghost"}
               >
                 <span className="max-w-56 truncate">
                   {`${entry.company} · ${entry.openTaskCount} ${entry.openTaskCount === 1 ? "step" : "steps"}`}
@@ -72,7 +72,7 @@ export function NeedsEmployerFilters({
               onClick={() => setEmployerFilter("")}
               size="toolbar"
               title={employer}
-              variant="primary"
+              variant="soft"
             >
               <span className="max-w-56 truncate">{`${employer} ×`}</span>
             </Button>

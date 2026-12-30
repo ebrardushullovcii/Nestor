@@ -46,7 +46,7 @@ export function BrowserAnswerSheet({
             label="Copy"
             size="compact"
             text={allAnswersText(record)}
-            variant="outline"
+            variant="ghost"
           />
         ) : null
       }
@@ -61,7 +61,7 @@ export function BrowserAnswerSheet({
           </p>
           <ul
             aria-label="Profile details to copy"
-            className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) border border-(--surface-panel-border)"
+            className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) bg-(--surface-well)"
           >
             {profileDetails.map((answer) => (
               <AnswerRow
@@ -83,7 +83,7 @@ export function BrowserAnswerSheet({
       {answers.length > 0 ? (
         <ul
           aria-label="Prepared answers"
-          className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) border border-(--surface-panel-border)"
+          className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) bg-(--surface-well)"
         >
           {answers.map((answer, index) => (
             <AnswerRow
@@ -118,7 +118,7 @@ export function BrowserAnswerSheet({
               disabled={props.disabled}
               size="compact"
               text={letter.text}
-              variant="outline"
+              variant="ghost"
             />
           </div>
         </Disclosure>

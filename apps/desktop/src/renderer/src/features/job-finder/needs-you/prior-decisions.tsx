@@ -57,7 +57,7 @@ export function PriorDecisions(props: {
   return (
     <ul
       aria-label="Your earlier answers"
-      className="grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) p-3 text-(length:--text-small)"
+      className="grid gap-2 rounded-(--radius-field) bg-(--surface-well) p-3 text-(length:--text-small)"
       data-prior-decisions
     >
       {props.decisions.map((decision) => (
@@ -88,7 +88,7 @@ export function PriorDecisions(props: {
               disabled={props.disabled}
               onClick={() => props.onUse(decision.answer)}
               size="sm"
-              variant="outline"
+              variant="ghost"
             >
               Use this answer
             </Button>

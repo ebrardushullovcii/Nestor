@@ -26,7 +26,7 @@ export function Bucket(props: {
 }
 
 export const CARD_CLASS =
-  "grid min-w-0 gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5";
+  "grid min-w-0 gap-4 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) p-5";
 
 export function SelectBox(props: {
   label: string;

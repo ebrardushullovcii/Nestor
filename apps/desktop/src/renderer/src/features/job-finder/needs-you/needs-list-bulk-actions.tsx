@@ -69,7 +69,7 @@ export function NeedsListBulkActions({
                 }).userMessage
               : undefined
           }
-          variant="outline"
+          variant="ghost"
         >
           Try again
         </Button>
@@ -85,7 +85,7 @@ export function NeedsListBulkActions({
           onClick={() => void startWork()}
           size="toolbar"
           title={workError}
-          variant="outline"
+          variant="ghost"
         >
           Try again
         </Button>
@@ -107,7 +107,7 @@ export function NeedsListBulkActions({
     <Button
       aria-label={`Forget ${plural(selectedCount, "selected answer", "selected answers")}`}
       size="toolbar"
-      variant="outline"
+      variant="ghost"
       pending={busy}
       disabled={
         busy || resolvedSelection.pending || Boolean(resolvedSelection.error)

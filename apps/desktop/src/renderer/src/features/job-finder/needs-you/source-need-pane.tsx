@@ -72,7 +72,7 @@ export function SourceNeedPane({
         {isCaptcha ? "Open to verify" : "Open to sign in"}
       </Button>
       <Button
-        variant="outline"
+        variant="soft"
         disabled={check === "checking"}
         onClick={() => {
           setMessage(null);

@@ -64,7 +64,7 @@ export function Workbench(
                 Couldn’t refresh applications. {failed}
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="soft"
                   onClick={() => {
                     void ready.refresh();
                     void uncertain.refresh();
@@ -93,7 +93,7 @@ export function Workbench(
               <section
                 aria-label="Ready for you to send"
                 data-needs-group="ready"
-                className="grid min-w-0 gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
+                className="grid min-w-0 gap-2 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) p-4"
               >
                 {/* The same heading role as Check uncertain sends (T2). */}
                 <h2 className="text-sm font-medium text-foreground">
@@ -129,7 +129,7 @@ export function Workbench(
                       </div>
                       <Button
                         size="sm"
-                        variant="outline"
+                        variant="ghost"
                         pending={opening === row.id}
                         disabled={opening !== null}
                         onClick={() => void openReady(row.id)}

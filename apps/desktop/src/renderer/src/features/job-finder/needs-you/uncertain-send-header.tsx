@@ -118,7 +118,7 @@ export function UncertainSendHeader({
                   onClick={() => void checkAllWithAi(true)}
                   size="toolbar"
                   className="tabular-nums"
-                  variant="outline"
+                  variant="soft"
                 >
                   <Sparkles aria-hidden />
                   {`Check remaining (${uncheckedCount.toLocaleString()})`}
@@ -145,7 +145,7 @@ export function UncertainSendHeader({
               <Button
                 onClick={() => void checkAllWithAi(false)}
                 size="toolbar"
-                variant={allAiCheckedUnclear ? "ghost" : "outline"}
+                variant={allAiCheckedUnclear ? "ghost" : "soft"}
               >
                 <Sparkles aria-hidden />
                 Check all with AI

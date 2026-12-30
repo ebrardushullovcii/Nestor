@@ -1,4 +1,5 @@
 import type { ApplicationRow } from "@nestor/contracts";
+import { cn } from "@renderer/lib/cn";
 import { Button } from "@renderer/components/ui/button";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { useEffect, useRef, useState } from "react";
@@ -21,9 +22,11 @@ export function AnswerProgressRows({
   onDismiss,
   retained,
   defaultExpanded,
+  inDialog = false,
 }: AnswerProgressProps & {
   rows: Map<number, ApplicationRow> | null | undefined;
   retry: () => void;
+  inDialog?: boolean;
 }) {
   const { error, open } = useAnswerProgressNavigation(recipients, onLeave);
   const [expanded, setExpanded] = useState(Boolean(defaultExpanded));
@@ -63,13 +66,16 @@ export function AnswerProgressRows({
       data-answer-progress
       data-answer-progress-compact={summaryOnly ? "true" : undefined}
       aria-label="Applications continued from Needs you"
-      className={
-        summaryOnly
-          ? "flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2 text-sm"
-          : "grid min-w-0 gap-2 text-sm"
-      }
+      className={cn(
+        "min-w-0 gap-2 text-sm",
+        summaryOnly ? "flex flex-wrap items-center justify-between" : "grid",
+        summaryOnly &&
+          !inDialog &&
+          "rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel-shell) px-3 py-2",
+      )}
     >
       <AnswerProgressHeading
+        showTitle={!inDialog}
         summaryOnly={summaryOnly}
         singleCompact={singleCompact}
         applications={applications}
@@ -86,7 +92,7 @@ export function AnswerProgressRows({
       {summaryOnly ? null : rows === null ? (
         <div className="flex flex-wrap items-center gap-2" role="alert">
           Couldn’t check application progress.
-          <Button size="sm" variant="outline" onClick={retry}>
+          <Button size="sm" variant="soft" onClick={retry}>
             Try again
           </Button>
         </div>
@@ -181,7 +187,7 @@ function keptAnswerSummary({
     summaryOnly && firstKept?.row ? (
       <Button
         size="sm"
-        variant="outline"
+        variant="soft"
         data-answer-retained-open={firstKept.role.id}
         onClick={() => {
           if (keptApplications.length === 1)

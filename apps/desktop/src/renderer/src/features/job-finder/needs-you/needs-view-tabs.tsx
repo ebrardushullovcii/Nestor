@@ -30,7 +30,7 @@ export function SavedAnswersLink() {
         })
       }
       size="sm"
-      variant="outline"
+      variant="soft"
     >
       Saved answers
       <CountFigure

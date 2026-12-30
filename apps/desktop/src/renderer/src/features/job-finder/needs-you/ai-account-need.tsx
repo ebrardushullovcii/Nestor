@@ -39,7 +39,7 @@ export function AiAccountNeedItem({
   return (
     <section
       aria-label={TITLE[need.reason]}
-      className="grid gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-3"
+      className="grid gap-2 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-3"
       data-needs-ai-account={need.reason}
     >
       <h2 className="font-medium">{TITLE[need.reason]}</h2>
@@ -77,13 +77,13 @@ export function AiAccountNeedItem({
           </Button>
         ) : null}
         {onOpenSettings ? (
-          <Button size="sm" variant="outline" onClick={onOpenSettings}>
+          <Button size="sm" variant="soft" onClick={onOpenSettings}>
             Settings &gt; AI
           </Button>
         ) : null}
         <Button
           size="sm"
-          variant="outline"
+          variant="soft"
           disabled={checking}
           onClick={() => {
             setMessage(null);

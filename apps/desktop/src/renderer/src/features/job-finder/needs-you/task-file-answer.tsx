@@ -67,7 +67,7 @@ export function TaskFileAnswer({
         <OpenRoleForms {...{ pageRoles, busy, act, showToast }} />
         {isUploadRepairPrompt(task.prompt) ? (
           <Button
-            variant="outline"
+            variant="soft"
             disabled={busy || needsRole}
             onClick={() =>
               void act(async () => {

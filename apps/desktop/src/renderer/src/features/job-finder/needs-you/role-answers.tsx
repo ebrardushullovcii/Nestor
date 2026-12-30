@@ -203,7 +203,7 @@ export function RoleAnswers({
       <header className="flex flex-wrap items-center gap-3">
         <Button
           size="sm"
-          variant="outline"
+          variant="soft"
           disabled={busy}
           onClick={() => void leave()}
         >
@@ -264,7 +264,7 @@ export function RoleAnswers({
         </p>
       ) : null}
       {shown.fields.some((f) => !f.held) ? (
-        <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t border-(--surface-panel-border) bg-background py-3">
+        <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-2 border-t border-(--surface-panel-border) bg-(--surface-panel-shell) py-3">
           <span className="text-sm text-foreground-soft">
             {submit.length} of {shown.fields.length} answered
           </span>

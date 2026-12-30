@@ -38,7 +38,7 @@ export function NeedsWalkNotice({
               <Button
                 onClick={() => workThrough.skip()}
                 size="toolbar"
-                variant="outline"
+                variant="ghost"
               >
                 Skip
               </Button>
@@ -66,7 +66,7 @@ export function NeedsWalkNotice({
             onClick={resolvedSelection.retry}
             size="toolbar"
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             Check again
           </Button>

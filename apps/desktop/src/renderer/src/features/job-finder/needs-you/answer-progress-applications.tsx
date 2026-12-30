@@ -21,7 +21,10 @@ export function AnswerProgressApplications({
   open: (role: AnswerRecipient, { status }: ApplicationRow) => Promise<void>;
 }) {
   return (
-    <ul className="grid min-w-0 gap-2" aria-live="polite">
+    <ul
+      className="grid min-w-0 divide-y divide-(--surface-panel-border)"
+      aria-live="polite"
+    >
       {shownRows.map(({ role, row, resumed, kept }) => {
         const status = row && applicationOutcome(row);
         const review = row?.status.lane === "awaiting_approval";
@@ -31,7 +34,7 @@ export function AnswerProgressApplications({
           <li
             key={role.id}
             data-answer-application={role.id}
-            className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2"
+            className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-3"
           >
             <div className="grid min-w-0 flex-1 basis-44 break-words">
               <span className="text-foreground-muted">{label}</span>
@@ -53,12 +56,18 @@ export function AnswerProgressApplications({
                   <span className="font-medium">“{keptValue}”</span>
                 </span>
               ) : null}
-              <span className="font-medium">{describeRowStatus(row)}</span>
+              <span className="inline-flex items-center gap-2 font-medium">
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 rounded-full bg-primary"
+                />
+                {describeRowStatus(row)}
+              </span>
             </div>
             {row ? (
               <Button
                 size="sm"
-                variant="outline"
+                variant="ghost"
                 onClick={() => void open(role, row)}
               >
                 {review

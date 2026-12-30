@@ -55,7 +55,7 @@ export function OwnBrowserFinish(props: {
             <Button
               disabled={props.disabled}
               onClick={() => props.onOpen("nestor")}
-              variant="outline"
+              variant="soft"
             >
               Open in Nestor
             </Button>
@@ -121,7 +121,7 @@ export function OwnBrowserFinish(props: {
             <Button
               disabled={props.disabled}
               onClick={() => props.onSettle?.(true)}
-              variant="outline"
+              variant="soft"
             >
               <Check aria-hidden />
               It went through
@@ -129,7 +129,7 @@ export function OwnBrowserFinish(props: {
             <Button
               disabled={props.disabled}
               onClick={() => props.onSettle?.(false)}
-              variant="outline"
+              variant="soft"
             >
               <X aria-hidden />
               It didn’t go through
@@ -171,7 +171,7 @@ function BrowserHandoffNotes({
       ) : null}
       {noPreparedAnswers && !resourcesOnly ? (
         <li className="pl-9" data-own-browser-no-answers>
-          <p className="rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2 text-sm text-foreground-soft">
+          <p className="rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-sm text-foreground-soft">
             {hasFiles
               ? "No answers were recorded to copy. Fill the form in your browser and attach any requested files from the list below."
               : "No answers were recorded to copy. Fill the form in your browser."}

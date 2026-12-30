@@ -1,3 +1,4 @@
+import { dayName } from "@renderer/lib/day-names";
 import type { ApplicationDetails, ApplicationRow } from "@nestor/contracts";
 
 /** Only current, unresolved receipts count. Send history also contains superseded checks. */
@@ -30,10 +31,7 @@ function formatReceiptCheckedDay(iso?: string): string | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms) || ms > Date.now()) return null;
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
-  }).format(new Date(ms));
+  return dayName(new Date(ms), new Date());
 }
 
 /** True when AI already ran a receipt check on this uncertain row without being interrupted. */

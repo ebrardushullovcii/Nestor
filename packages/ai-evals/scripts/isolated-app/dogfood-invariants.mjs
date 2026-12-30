@@ -3048,6 +3048,44 @@ export function shouldSkipEmptySmoothnessPane(scrollSnap) {
   );
 }
 
+/** Continued progress opens over the queue (#786, D4) and returns focus on Escape. */
+async function probeNeedsAnswerProgress(page) {
+  const trigger = page.locator("[data-needs-progress-trigger]:visible");
+  if (!(await trigger.count())) return null;
+  const queue = page
+    .locator("[data-needs-workbench]:visible")
+    .or(page.getByRole("searchbox", { name: "Filter Needs you" }))
+    .first();
+  const dialog = page.getByRole("dialog", {
+    name: "Applications continued from Needs you",
+  });
+  try {
+    await trigger.focus();
+    const before = await queue.boundingBox();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "visible", timeout: 2_000 });
+    const after = await queue.boundingBox();
+    const moved = !before || !after || Math.abs(before.y - after.y) > 1;
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 2_000 });
+    const focusReturned = await trigger.evaluate((el) => el === document.activeElement);
+    return {
+      focusReturned,
+      failure: moved
+        ? "Opening continued applications moved the Needs you queue"
+        : !focusReturned
+          ? "Closing continued applications did not return focus to its button"
+          : null,
+    };
+  } catch (error) {
+    await page.keyboard.press("Escape").catch(() => {});
+    const detail = error instanceof Error ? error.message.split("\n")[0] : error;
+    return {
+      failure: `Could not open and close continued applications with the keyboard: ${detail}`,
+    };
+  }
+}
+
 /**
  * Permanent capability guard: when open Needs you tasks exist (> 0), the first
  * open task card must start inside the visible viewport (`top < vh - 40`),
@@ -9905,7 +9943,11 @@ export async function runGateB_ControlCrawler({
           ? !stillEuOpenAfter
           : !rejected && (saveClicked || controlKind === "button");
 
-        const ok = !rejected && persisted;
+        const answerProgress = await probeNeedsAnswerProgress(page);
+        const ok =
+          !rejected &&
+          persisted &&
+          (answerProgress === null || !answerProgress.failure);
         results.push(
           makeGateResult("gate_b_03_needs_you_uppercase_choice", {
             status: ok ? "PASS" : "FAIL",
@@ -9916,16 +9958,18 @@ export async function runGateB_ControlCrawler({
               saveClicked,
               rejected,
               persisted,
+              answerProgress,
               openBeforeCount: openBefore.length,
               openAfterCount: openAfter.length,
             },
             threshold:
-              'accepts uppercase NO without "not a valid answer" AND persists answer',
+              'accepts uppercase NO without "not a valid answer" AND persists answer; continued applications open without moving the Needs you queue',
             detail: rejected
               ? 'UI rejected uppercase NO choice with "not a valid answer"'
               : !persisted
                 ? "Clicked NO, but EU work authorization task remained open"
-                : `Uppercase NO choice (${controlKind}) accepted and persisted cleanly`,
+                : answerProgress?.failure ??
+                  `Uppercase NO choice (${controlKind}) accepted and persisted cleanly`,
           }),
         );
       } else {
@@ -17496,9 +17540,7 @@ export async function runGateC_GeometryVisual({
                   !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
                   (el.checkVisibility?.() ?? el.offsetParent !== null),
               );
-            const historySection = main.querySelector(
-              '[aria-label="Applications continued from Needs you"]',
-            );
+            const historySection = main.querySelector("[data-answer-progress]");
             const openTaskEls = [
               ...main.querySelectorAll(
                 '[data-card-key], section[aria-label="Ready for you to send"], section[aria-label="Check uncertain sends"], section[aria-label="Waiting applications"], [data-needs-group], article',

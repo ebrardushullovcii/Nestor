@@ -86,7 +86,7 @@ export function ProfileAnswersTab() {
           <Button
             onClick={() => void navigate(SAVED_ANSWERS_ROUTE)}
             size="sm"
-            variant="outline"
+            variant="soft"
           >
             Manage all saved answers
           </Button>

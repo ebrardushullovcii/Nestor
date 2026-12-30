@@ -36,7 +36,7 @@ export function StillNeeds(props: { lines: readonly StillNeedsLine[] }) {
     "shrink-0 rounded-sm font-medium text-foreground underline underline-offset-4 outline-none focus-ring";
   return (
     <div
-      className="grid gap-1.5 rounded-(--radius-field) bg-(--surface-panel-shell) px-3 py-2 text-(length:--text-small)"
+      className="grid gap-1.5 rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-(length:--text-small)"
       data-still-needs
     >
       <ul className="grid gap-1 text-foreground-soft">

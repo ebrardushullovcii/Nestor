@@ -48,7 +48,7 @@ export function AnswerTogetherFooter({
         {typeof error === "object" && (
           <Button
             className="mr-auto"
-            variant="outline"
+            variant="soft"
             disabled={busy}
             onClick={() => editSeparately(error.key)}
           >

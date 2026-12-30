@@ -33,7 +33,7 @@ export function ProfileStandingFacts({
         <ul className="grid gap-2">
           {standing.map((fact, index) => (
             <li
-              className="flex items-start justify-between gap-3 rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2"
+              className="flex items-start justify-between gap-3 border-b border-(--surface-panel-border) py-2 last:border-b-0"
               key={`${index}:${fact}`}
             >
               <span className="min-w-0 whitespace-pre-wrap break-words text-sm">

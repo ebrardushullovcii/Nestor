@@ -35,7 +35,7 @@ export function OtherRecipients({
           ? `Also answering for ${plural(chosen.length, "other role", "other roles")}`
           : `Also answer for other roles (${others.length})`}
       </summary>
-      <div className="mt-2 grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2">
+      <div className="mt-2 grid gap-2 rounded-(--radius-field) bg-(--surface-well) px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <p className="flex-1 text-xs text-foreground-soft">
             Only this answer goes to the roles you check. The choice applies to
@@ -45,7 +45,7 @@ export function OtherRecipients({
             <Button
               type="button"
               disabled={disabled}
-              variant="outline"
+              variant="ghost"
               size="toolbar"
               onClick={() =>
                 onChange(selected.size === others.length ? [] : others)

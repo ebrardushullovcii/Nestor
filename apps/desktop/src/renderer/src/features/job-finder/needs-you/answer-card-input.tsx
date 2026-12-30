@@ -59,7 +59,7 @@ export function AnswerCardInput({
           disabled={disabled || !value.trim()}
           onClick={() => save(value)}
           size="sm"
-          variant="primary"
+          variant="soft"
         >
           <Check /> {recheck ? "Save for recheck" : "Save answer"}
         </Button>

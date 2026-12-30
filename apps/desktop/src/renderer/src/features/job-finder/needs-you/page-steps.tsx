@@ -57,7 +57,7 @@ export function PageGroup(props: {
   return (
     <section
       aria-label={group.label}
-      className="grid gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
+      className="grid gap-4 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
     >
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-medium">

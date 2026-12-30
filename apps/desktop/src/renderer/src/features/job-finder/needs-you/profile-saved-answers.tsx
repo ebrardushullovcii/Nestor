@@ -51,7 +51,7 @@ export function ProfileSavedAnswers({
             disabled={busy}
             onClick={() => promote("all")}
             size="sm"
-            variant="outline"
+            variant="ghost"
           >
             {saved.siteScopedTotal === 1
               ? "Apply it everywhere"
@@ -84,12 +84,12 @@ export function ProfileSavedAnswers({
               : "No saved answers yet. They appear as you answer in Needs you."}
         </p>
       ) : (
-        <ul aria-label="Saved answers" className="grid gap-3">
+        <ul
+          aria-label="Saved answers"
+          className="surface-panel-shell divide-y divide-(--surface-panel-border) rounded-(--radius-panel) border border-(--surface-panel-border)"
+        >
           {saved.rows.map((row) => (
-            <li
-              className="grid gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) px-4 py-3"
-              key={row.id}
-            >
+            <li className="grid gap-3 px-4 py-3" key={row.id}>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <button
                   aria-expanded={openId === row.id}
@@ -115,7 +115,7 @@ export function ProfileSavedAnswers({
                   ) : null}
                 </button>
                 <div className="flex items-center gap-2">
-                  <span className="rounded-full border border-(--surface-panel-border) px-2.5 py-0.5 text-(length:--text-small) text-foreground-soft">
+                  <span className="text-(length:--text-small) text-foreground-soft">
                     {row.scope.siteOrigin
                       ? siteLabel(row.scope.siteOrigin)
                       : "Every site"}
@@ -126,7 +126,7 @@ export function ProfileSavedAnswers({
                       disabled={busy}
                       onClick={() => promote([row.id])}
                       size="sm"
-                      variant="outline"
+                      variant="ghost"
                     >
                       Apply everywhere
                     </Button>
