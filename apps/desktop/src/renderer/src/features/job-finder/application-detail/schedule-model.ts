@@ -3,13 +3,26 @@ import type {
   ScheduleUndatedItem,
   TrackerEvent,
 } from "@nestor/contracts";
-
 import {
   effectiveEventStatus,
   eventStatusLabel,
   isTrackedRoundKind,
 } from "./event-outcome";
 import { formatDate, formatTime } from "@renderer/lib/format-date";
+import {
+  dayKey,
+  parseDayKey,
+  addDays,
+  startOfWeek,
+  dayDistance,
+  pad,
+} from "./schedule-calendar";
+
+import {
+  relativeDayLabel,
+  weekdayShort,
+  shortDayTime,
+} from "./schedule-labels";
 
 /**
  * Pure grouping and wording for the Schedule screen: which entries are past
@@ -18,7 +31,9 @@ import { formatDate, formatTime } from "@renderer/lib/format-date";
  */
 
 export type ScheduleKind = "interview" | "assessment" | "reminder";
+
 export type ScheduleScope = "upcoming" | "past";
+
 export type ScheduleTypeFilter = "all" | ScheduleKind;
 
 export const SCHEDULE_KINDS: readonly ScheduleKind[] = [
@@ -76,60 +91,6 @@ export const UNDATED_TITLE: Record<ScheduleUndatedItem["status"], string> = {
   assessment: "Assessment due",
   offer: "Reply to the offer",
 };
-
-// ---------------------------------------------------------------------------
-// Days
-
-const pad = (value: number) => String(value).padStart(2, "0");
-
-/** The person's local calendar day, `YYYY-MM-DD`; sorts as text. */
-export function dayKey(date: Date): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-export function parseDayKey(key: string): Date {
-  const [year = 1970, month = 1, day = 1] = key.split("-").map(Number);
-  return new Date(year, month - 1, day);
-}
-
-export function startOfDay(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
-}
-
-/** Calendar days, safe across daylight-saving changes. */
-export function addDays(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-}
-
-/** Monday of the week holding `date`, at local midnight. */
-export function startOfWeek(date: Date): Date {
-  const day = startOfDay(date);
-  return addDays(day, -((day.getDay() + 6) % 7));
-}
-
-export function startOfMonth(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
-}
-
-export function addMonths(date: Date, months: number): Date {
-  return new Date(date.getFullYear(), date.getMonth() + months, 1);
-}
-
-/** Whole calendar days from `from` to `to` (negative in the past). */
-export function dayDistance(from: Date, to: Date): number {
-  return Math.round(
-    (startOfDay(to).getTime() - startOfDay(from).getTime()) / 86_400_000,
-  );
-}
-
-/** The next Monday strictly after `date`'s day. */
-export function nextMonday(date: Date): Date {
-  const day = startOfDay(date);
-  const ahead = (8 - day.getDay()) % 7 || 7;
-  return addDays(day, ahead);
-}
 
 // ---------------------------------------------------------------------------
 // Events
@@ -214,7 +175,7 @@ function compareDue(a: ScheduleEventItem, b: ScheduleEventItem): number {
   return aTime - bTime || a.event.id - b.event.id;
 }
 
-export interface AgendaDay {
+interface AgendaDay {
   key: string;
   date: Date;
   items: ScheduleEventItem[];
@@ -332,90 +293,13 @@ export function imminentEventId(
   return best?.id ?? null;
 }
 
-export function minutesUntil(event: TrackerEvent, now: Date): number {
+function minutesUntil(event: TrackerEvent, now: Date): number {
   const due = dueDate(event);
   if (!due) return 0;
   return Math.max(1, Math.ceil((due.getTime() - now.getTime()) / 60_000));
 }
 
-// ---------------------------------------------------------------------------
-// Wording
-
-/** A formatter rebuilt only when the device's time zone changes (as format-date does). */
-function cachedFormat(options: Intl.DateTimeFormatOptions) {
-  let built: { format: Intl.DateTimeFormat; zone: string } | null = null;
-  return {
-    format(date: Date): string {
-      const zone = `${new Date(0).getTimezoneOffset()}|${new Date(962409600000).getTimezoneOffset()}`;
-      if (built?.zone !== zone)
-        built = { format: new Intl.DateTimeFormat(undefined, options), zone };
-      return built.format.format(date);
-    },
-  };
-}
-
-const weekdayShort = cachedFormat({ weekday: "short" });
-const weekdayLong = cachedFormat({ weekday: "long" });
-const monthYear = cachedFormat({ month: "long", year: "numeric" });
-const fullDay = cachedFormat({
-  weekday: "long",
-  month: "long",
-  day: "numeric",
-  year: "numeric",
-});
-
-export function formatMonthYear(date: Date): string {
-  return monthYear.format(date);
-}
-
-export function formatFullDay(date: Date): string {
-  return fullDay.format(date);
-}
-
-export function weekdayShortName(date: Date): string {
-  return weekdayShort.format(date);
-}
-
-/** "Today", "Tomorrow", "Yesterday", a weekday within six days, else "Dec 29". */
-export function relativeDayLabel(date: Date, now: Date): string {
-  const distance = dayDistance(now, date);
-  if (distance === 0) return "Today";
-  if (distance === 1) return "Tomorrow";
-  if (distance === -1) return "Yesterday";
-  if (Math.abs(distance) <= 6) return weekdayShort.format(date);
-  return formatDate(date, now);
-}
-
-/** A day group's heading: a name, and its date in a muted second part. */
-export function dayHeading(
-  date: Date,
-  now: Date,
-): { label: string; detail: string } {
-  const distance = dayDistance(now, date);
-  const detail = formatDate(date, now);
-  if (distance === 0)
-    return { label: "Today", detail: `${weekdayShort.format(date)} ${detail}` };
-  if (distance === 1)
-    return {
-      label: "Tomorrow",
-      detail: `${weekdayShort.format(date)} ${detail}`,
-    };
-  if (distance === -1)
-    return {
-      label: "Yesterday",
-      detail: `${weekdayShort.format(date)} ${detail}`,
-    };
-  return { label: weekdayLong.format(date), detail };
-}
-
-/** "Tue 10:00", or "Dec 3 10:00" further away, or "Today 10:00". */
-export function shortDayTime(iso: string, now: Date): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return `${relativeDayLabel(date, now)} ${formatTime(date)}`;
-}
-
-export interface TimeCell {
+interface TimeCell {
   primary: string;
   secondary?: string;
 }
@@ -453,7 +337,7 @@ function dueDayName(due: Date, now: Date): string {
 }
 
 /** The one quiet cue on a row's second line, if any. */
-export type RowCue =
+type RowCue =
   | { kind: "imminent"; text: string }
   | { kind: "status"; text: string }
   | { kind: "moved"; text: string }
@@ -556,3 +440,21 @@ export function moveToDay(event: TrackerEvent, day: Date): string | null {
     isDateOnly(event),
   );
 }
+
+export {
+  dayKey,
+  parseDayKey,
+  addDays,
+  startOfWeek,
+  startOfMonth,
+  addMonths,
+  nextMonday,
+} from "./schedule-calendar";
+export {
+  formatMonthYear,
+  formatFullDay,
+  weekdayShortName,
+  relativeDayLabel,
+  dayHeading,
+  shortDayTime,
+} from "./schedule-labels";

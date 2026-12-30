@@ -1,6 +1,6 @@
+import { type ReactNode, useId } from "react";
 import { isWebPageUrl, type JobDetail } from "@nestor/contracts";
 import { ExternalLink } from "lucide-react";
-import { useId, type ReactNode } from "react";
 
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { CopyButton } from "../shared/copy-button";
@@ -50,7 +50,9 @@ function Fact(props: { label: string; children: ReactNode }) {
   return (
     <div className="contents">
       <dt className="text-foreground-soft">{props.label}</dt>
-      <dd className="min-w-0 wrap-anywhere text-foreground">{props.children}</dd>
+      <dd className="min-w-0 wrap-anywhere text-foreground">
+        {props.children}
+      </dd>
     </div>
   );
 }
@@ -76,6 +78,89 @@ export function JobPosting(props: {
 }) {
   const headingId = useId();
   const { job, formUrl: recordedFormUrl, hideFormLinks } = props;
+  const { sightings, isHiddenForm, listingUrl, applyUrl, formUrl } =
+    postingLinks({ recordedFormUrl, hideFormLinks, job });
+  const terms = [
+    formatEmploymentType(job.employmentType),
+    job.seniority,
+  ].filter((value): value is string => Boolean(value));
+  const posted = describeAge(job.postedAt);
+  const score = job.fit?.score ?? job.fitScore;
+  const fitSummary = job.fit?.summary || job.fitSummary;
+  const paragraphs = job.description.trim()
+    ? cleanDescription(job.description, job)
+    : job.summary
+      ? [job.summary]
+      : [];
+  const savedText = paragraphs.join("\n\n");
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="grid min-w-0 gap-4 text-sm"
+      data-job-posting
+      data-record-section="job"
+    >
+      <h3
+        className="font-display text-(length:--text-heading-3) font-semibold text-(--text-headline) outline-none"
+        id={headingId}
+        tabIndex={-1}
+      >
+        Job posting
+      </h3>
+      <dl className="grid min-w-0 grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)] gap-x-4 gap-y-2">
+        <JobPostingLinks
+          sightings={sightings}
+          isHiddenForm={isHiddenForm}
+          listingUrl={listingUrl}
+          applyUrl={applyUrl}
+          formUrl={formUrl}
+        />
+        <JobPostingFacts
+          job={job}
+          terms={terms}
+          posted={posted}
+          score={score}
+          fitSummary={fitSummary}
+        />
+      </dl>
+      {paragraphs.length > 0 ? (
+        <Disclosure
+          contentClassName="grid gap-3"
+          data-saved-description
+          key={job.id}
+          summary="Saved job description"
+          summaryClassName="-ml-2"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-foreground-muted">
+              Nestor’s copy of the listing. It stays here if the employer takes
+              the posting down.
+            </p>
+            <CopyButton label="Copy description" size="xs" text={savedText} />
+          </div>
+          <div className="grid max-w-prose gap-2.5 text-(length:--text-description) leading-6 text-foreground-soft">
+            {paragraphs.map((paragraph, index) => (
+              <p className="whitespace-pre-line wrap-anywhere" key={index}>
+                {paragraph}
+              </p>
+            ))}
+          </div>
+        </Disclosure>
+      ) : null}
+    </section>
+  );
+}
+
+function postingLinks({
+  recordedFormUrl,
+  hideFormLinks,
+  job,
+}: {
+  recordedFormUrl: string | null;
+  hideFormLinks: boolean;
+  job: JobDetail;
+}) {
   const form = recordedFormUrl ? URL.parse(recordedFormUrl) : null;
   const isHiddenForm = (url: string) =>
     hideFormLinks && isRecordedEmployerForm(url, form);
@@ -107,140 +192,123 @@ export function JobPosting(props: {
       : null;
   const formUrl =
     !hideFormLinks && recordedFormUrl !== listingUrl ? recordedFormUrl : null;
-  const terms = [formatEmploymentType(job.employmentType), job.seniority].filter(
-    (value): value is string => Boolean(value),
-  );
-  const posted = describeAge(job.postedAt);
-  const score = job.fit?.score ?? job.fitScore;
-  const fitSummary = job.fit?.summary || job.fitSummary;
-  const paragraphs = job.description.trim()
-    ? cleanDescription(job.description, job)
-    : job.summary
-      ? [job.summary]
-      : [];
-  const savedText = paragraphs.join("\n\n");
 
+  return { sightings, isHiddenForm, listingUrl, applyUrl, formUrl };
+}
+
+function JobPostingLinks({
+  sightings,
+  isHiddenForm,
+  listingUrl,
+  applyUrl,
+  formUrl,
+}: {
+  sightings: { sourceLabel: string; url: string }[];
+  isHiddenForm: (url: string) => boolean;
+  listingUrl: string;
+  applyUrl: string | null;
+  formUrl: string | null;
+}) {
   return (
-    <section
-      aria-labelledby={headingId}
-      className="grid min-w-0 gap-4 text-sm"
-      data-job-posting
-      data-record-section="job"
-    >
-      <h3
-        className="font-display text-(length:--text-heading-3) font-semibold text-(--text-headline) outline-none"
-        id={headingId}
-        tabIndex={-1}
-      >
-        Job posting
-      </h3>
-      <dl className="grid min-w-0 grid-cols-[minmax(6.5rem,auto)_minmax(0,1fr)] gap-x-4 gap-y-2">
-        <Fact label="Posted on">
-          {sightings.length > 1 ? (
-            <span className="flex min-w-0 flex-wrap gap-x-1.5">
-              {sightings.map((sighting, index) => (
-                <span className="min-w-0" key={sighting.url}>
-                  {isHiddenForm(sighting.url) ? (
-                    <span>{sighting.sourceLabel}</span>
-                  ) : (
-                    <button
-                      className="text-(--link) underline decoration-from-font underline-offset-4 outline-none hover:text-(--link-hover) focus-ring"
-                      onClick={() => openUrlInJobFinderBrowser(sighting.url)}
-                      title={sighting.url}
-                      type="button"
-                    >
-                      {sighting.sourceLabel}
-                    </button>
-                  )}
-                  {index < sightings.length - 1 ? (
-                    <>
-                      <span aria-hidden="true" className="text-foreground-muted">
-                        ,
-                      </span>
-                      {/* Keeps the next board's name apart when read aloud. */}{" "}
-                    </>
-                  ) : null}
-                </span>
-              ))}
-            </span>
-          ) : (
-            <span className="font-medium">{sightings[0]?.sourceLabel}</span>
-          )}
-        </Fact>
-        {!isHiddenForm(listingUrl) ? (
-          <Fact label="Original listing">
-            <PostingLink label="Original listing" url={listingUrl} />
-          </Fact>
-        ) : null}
-        {applyUrl ? (
-          <Fact label="Apply page">
-            <PostingLink label="Apply page" url={applyUrl} />
-          </Fact>
-        ) : null}
-        {/* The page Apply recorded the form on. It can be a job board's
-            form rather than the employer's own site. */}
-        {formUrl ? (
-          <Fact label="Application form">
-            <PostingLink label="Application form" url={formUrl} />
-          </Fact>
-        ) : null}
-        {job.location.trim() ? (
-          <Fact label="Location">{job.location}</Fact>
-        ) : null}
-        {job.workModes.length > 0 ? (
-          <Fact label="Work">{describeWorkModes(job.workModes)}</Fact>
-        ) : null}
-        {job.salaryText ? <Fact label="Salary">{job.salaryText}</Fact> : null}
-        {terms.length > 0 ? (
-          <Fact label="Role">{terms.join(" · ")}</Fact>
-        ) : null}
-        <Fact label={posted ? "Posted" : "Found"}>
-          {posted
-            ? `${formatDay(job.postedAt)} · ${posted}`
-            : formatDay(job.foundAt)}
-        </Fact>
-        {score !== null ? (
-          <Fact label="Fit">
-            <span className="grid min-w-0 gap-1">
-              <Fit
-                className="justify-self-start"
-                score={score}
-                stage={job.stage}
-                stale={job.fitStale === true}
-              />
-              {fitSummary ? (
-                <span className="max-w-prose text-foreground-soft">
-                  {fitSummary}
-                </span>
-              ) : null}
-            </span>
-          </Fact>
-        ) : null}
-      </dl>
-      {paragraphs.length > 0 ? (
-        <Disclosure
-          contentClassName="grid gap-3"
-          data-saved-description
-          key={job.id}
-          summary="Saved job description"
-          summaryClassName="-ml-2"
-        >
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-foreground-muted">
-              Nestor’s copy of the listing. It stays here if the employer takes
-              the posting down.
-            </p>
-            <CopyButton label="Copy description" size="xs" text={savedText} />
-          </div>
-          <div className="grid max-w-prose gap-2.5 text-(length:--text-description) leading-6 text-foreground-soft">
-            {paragraphs.map((paragraph, index) => (
-              <p className="whitespace-pre-line wrap-anywhere" key={index}>
-                {paragraph}
-              </p>
+    <>
+      <Fact label="Posted on">
+        {sightings.length > 1 ? (
+          <span className="flex min-w-0 flex-wrap gap-x-1.5">
+            {sightings.map((sighting, index) => (
+              <span className="min-w-0" key={sighting.url}>
+                {isHiddenForm(sighting.url) ? (
+                  <span>{sighting.sourceLabel}</span>
+                ) : (
+                  <button
+                    className="text-(--link) underline decoration-from-font underline-offset-4 outline-none hover:text-(--link-hover) focus-ring"
+                    onClick={() => openUrlInJobFinderBrowser(sighting.url)}
+                    title={sighting.url}
+                    type="button"
+                  >
+                    {sighting.sourceLabel}
+                  </button>
+                )}
+                {index < sightings.length - 1 ? (
+                  <>
+                    <span aria-hidden="true" className="text-foreground-muted">
+                      ,
+                    </span>
+                    {/* Keeps the next board's name apart when read aloud. */}{" "}
+                  </>
+                ) : null}
+              </span>
             ))}
-          </div>
-        </Disclosure>
+          </span>
+        ) : (
+          <span className="font-medium">{sightings[0]?.sourceLabel}</span>
+        )}
+      </Fact>
+      {!isHiddenForm(listingUrl) ? (
+        <Fact label="Original listing">
+          <PostingLink label="Original listing" url={listingUrl} />
+        </Fact>
       ) : null}
-    </section>
+      {applyUrl ? (
+        <Fact label="Apply page">
+          <PostingLink label="Apply page" url={applyUrl} />
+        </Fact>
+      ) : null}
+      {/* The page Apply recorded the form on. It can be a job board's
+    form rather than the employer's own site. */}
+      {formUrl ? (
+        <Fact label="Application form">
+          <PostingLink label="Application form" url={formUrl} />
+        </Fact>
+      ) : null}
+    </>
+  );
+}
+
+function JobPostingFacts({
+  job,
+  terms,
+  posted,
+  score,
+  fitSummary,
+}: {
+  job: JobDetail;
+  terms: string[];
+  posted: string | null;
+  score: number | null;
+  fitSummary: string | null;
+}) {
+  return (
+    <>
+      {job.location.trim() ? (
+        <Fact label="Location">{job.location}</Fact>
+      ) : null}
+      {job.workModes.length > 0 ? (
+        <Fact label="Work">{describeWorkModes(job.workModes)}</Fact>
+      ) : null}
+      {job.salaryText ? <Fact label="Salary">{job.salaryText}</Fact> : null}
+      {terms.length > 0 ? <Fact label="Role">{terms.join(" · ")}</Fact> : null}
+      <Fact label={posted ? "Posted" : "Found"}>
+        {posted
+          ? `${formatDay(job.postedAt)} · ${posted}`
+          : formatDay(job.foundAt)}
+      </Fact>
+      {score !== null ? (
+        <Fact label="Fit">
+          <span className="grid min-w-0 gap-1">
+            <Fit
+              className="justify-self-start"
+              score={score}
+              stage={job.stage}
+              stale={job.fitStale === true}
+            />
+            {fitSummary ? (
+              <span className="max-w-prose text-foreground-soft">
+                {fitSummary}
+              </span>
+            ) : null}
+          </span>
+        </Fact>
+      ) : null}
+    </>
   );
 }

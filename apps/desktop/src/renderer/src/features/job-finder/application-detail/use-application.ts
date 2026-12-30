@@ -1,7 +1,7 @@
 import type { TrackedApplication } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
-import { affectsTracker } from "./tracker-format";
+import { affectsTracker } from "./tracker-change-events";
 
 /** One application in full, kept current as it or its history changes. */
 export function useApplication(jobId: number | null) {
