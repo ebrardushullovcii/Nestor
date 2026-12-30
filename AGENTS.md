@@ -15,7 +15,7 @@ Local-first Electron monorepo (pnpm + turbo) with two modules: `Job Finder` and 
 - Never put personal resumes, credentials or authenticated browser state in the repo (fixtures, tests, docs, commits). Live-run evidence stays in the campaign folder outside the repo (`/Users/ebrardushullovci/Projects/nestor-agent-work` on the Mac, `D:\Projects-Personal\nestor-agent-work` on the PC). It may contain the owner's data, is never published, and never contains passwords, cookies, tokens or MFA codes. A test run leaves no copy of the app, Electron, `node_modules` or a profile database behind, there or in a temp folder (`docs/TESTING.md`, Disk use).
 - Preserve the user's dirty worktree: never reset, clean, revert, stash or delete their changes, and don't restore files another session deleted.
 - Durable knowledge goes in `docs/` and `docs/adr/`; edit docs only when asked or when your change makes one wrong, and write an ADR only when asked. Campaign state and evidence live in the campaign folder outside the repo.
-- **UI design rules (`docs/UI_DESIGN_RULES.md`):** Read `docs/UI_DESIGN_RULES.md` (`T1–T4`, `K1–K4`, `S1–S6`, `D1–D4`, `C1–C4`, `X1–X2`) before editing any renderer UI; run `pnpm structure:check` and `pnpm dogfood --area <areas>` after UI edits.
+- **UI design rules (`docs/UI_DESIGN_RULES.md`):** Read `docs/UI_DESIGN_RULES.md` (`T1–T4`, `K1–K4`, `S1–S6`, `D1–D4`, `C1–C7`, `X1–X2`) before editing any renderer UI; run `pnpm structure:check` and `pnpm dogfood --area <areas>` after UI edits.
 - Cite the exact `docs/UI_DESIGN_RULES.md` rule IDs on every visual/UX escape record (`escapes.jsonl`) and blind council finding.
 - Keep `features/live-assistant/` coordinated with Vigan — automated UI checks warn without failing on Live Assistant (`X2`).
 
