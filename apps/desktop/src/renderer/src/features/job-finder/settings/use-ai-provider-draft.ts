@@ -23,14 +23,8 @@ export function useAiProviderDraft(aiBridge: AiBridge | undefined) {
     state ? seedDraftFromState(state) : null,
   );
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [savingKey, setSavingKey] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [testResult, setTestResult] = useState<TestAiConnectionResult | null>(
-    null,
-  );
+  const { progress, updateProgress } = useAiProviderProgress();
+  const { setStatusMessage, setErrorMessage, setTestResult } = updateProgress;
 
   // Revision counters keep edits typed while a save is in flight from being
   // overwritten when the earlier save response resolves.
@@ -149,14 +143,7 @@ export function useAiProviderDraft(aiBridge: AiBridge | undefined) {
       hasPendingApiKey,
       hasUnsavedChanges,
     },
-    progress: {
-      saving,
-      savingKey,
-      testing,
-      statusMessage,
-      errorMessage,
-      testResult,
-    },
+    progress,
     latest: {
       stateRef,
       draftRef,
@@ -168,12 +155,7 @@ export function useAiProviderDraft(aiBridge: AiBridge | undefined) {
       setState,
       setDraft,
       setApiKeyInput,
-      setSaving,
-      setSavingKey,
-      setTesting,
-      setStatusMessage,
-      setErrorMessage,
-      setTestResult,
+      ...updateProgress,
     },
     edit: {
       updateDraft,
@@ -181,6 +163,36 @@ export function useAiProviderDraft(aiBridge: AiBridge | undefined) {
       handleQuickSwitchPaid,
       handleDiscardChanges,
       updateApiKeyInput,
+    },
+  };
+}
+
+function useAiProviderProgress() {
+  const [saving, setSaving] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<TestAiConnectionResult | null>(
+    null,
+  );
+
+  return {
+    progress: {
+      saving,
+      savingKey,
+      testing,
+      statusMessage,
+      errorMessage,
+      testResult,
+    },
+    updateProgress: {
+      setSaving,
+      setSavingKey,
+      setTesting,
+      setStatusMessage,
+      setErrorMessage,
+      setTestResult,
     },
   };
 }
