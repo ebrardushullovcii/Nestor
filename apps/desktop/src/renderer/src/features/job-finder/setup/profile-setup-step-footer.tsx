@@ -21,7 +21,7 @@ const CLEAN_CONTINUE_LABEL_BY_STEP: Record<string, string> = {
   targeting: "Continue to Extras",
 };
 
-export const PROFILE_SETUP_FINISH_LABEL = "Finish setup and find jobs";
+const PROFILE_SETUP_FINISH_LABEL = "Finish setup and find jobs";
 
 /**
  * One filled primary per step, and never more than two buttons:
@@ -38,7 +38,7 @@ export const PROFILE_SETUP_FINISH_LABEL = "Finish setup and find jobs";
  * - Extras, the last step, has nowhere to continue to, so Finish is its
  *   primary.
  */
-export function getProfileSetupStepFooterPrimary(input: {
+function getProfileSetupStepFooterPrimary(input: {
   canFinishSetup: boolean;
   currentStep: ProfileSetupStep;
   hasUnsavedChanges?: boolean;
@@ -74,7 +74,7 @@ export function getProfileSetupStepFooterPrimary(input: {
 }
 
 /** The outlined Finish beside the primary, or null where there is none. */
-export function getProfileSetupStepFooterFinish(input: {
+function getProfileSetupStepFooterFinish(input: {
   canFinishSetup: boolean;
   currentStep: ProfileSetupStep;
   onSaveAndFinish: () => void;
@@ -99,7 +99,7 @@ export function getProfileSetupStepFooterFinish(input: {
  * and what is still required, naming the items instead of counting them a
  * second time.
  */
-export function formatProfileSetupFinishReadiness(input: {
+function formatProfileSetupFinishReadiness(input: {
   canFinishSetup: boolean;
   remainingBlockerLabels: readonly string[];
 }): string {
@@ -254,55 +254,14 @@ export function ProfileSetupStepFooter(props: {
       className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:flex-nowrap sm:items-center sm:justify-between sm:px-5"
       data-profile-workspace-actions
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="grid min-w-0 gap-1">
-          {/* A dot and a colour carry the save state as well as the words. */}
-          <p
-            className={
-              showsUnsavedEdits && !saving
-                ? "flex items-center gap-2 text-sm font-medium leading-5 text-(--warning-text)"
-                : "flex items-center gap-2 text-sm leading-5 text-foreground-soft"
-            }
-            data-profile-save-state={
-              saving ? "saving" : props.hasUnsavedChanges ? "dirty" : "clean"
-            }
-          >
-            <span
-              aria-hidden="true"
-              className={
-                showsUnsavedEdits && !saving
-                  ? "size-2 shrink-0 rounded-full bg-(--warning-text)"
-                  : "size-2 shrink-0 rounded-full bg-(--disabled-foreground)"
-              }
-            />
-            {saving
-              ? "Saving…"
-              : props.hasUnsavedChanges
-                ? props.hasUserEdits === false
-                  ? // Right after an import the step is dirty because Job
-                    // Finder filled it in; that is not work left behind.
-                    "Filled in from your resume. Saved when you continue."
-                  : "Unsaved setup changes."
-                : "No unsaved changes."}
-          </p>
-          <p
-            className="min-w-0 max-w-prose break-words text-sm leading-5 text-foreground-soft"
-            data-profile-setup-finish-readiness
-            id="profile-setup-finish-blocker-summary"
-          >
-            {readinessMessage}
-          </p>
-          {props.validationMessage ? (
-            <p
-              className="text-sm leading-5 text-destructive"
-              id={PROFILE_SETUP_VALIDATION_ALERT_ID}
-              role="alert"
-            >
-              {props.validationMessage}
-            </p>
-          ) : null}
-        </div>
-      </div>
+      <SetupFooterStatus
+        saving={saving}
+        hasUnsavedChanges={props.hasUnsavedChanges}
+        showsUnsavedEdits={showsUnsavedEdits}
+        hasUserEdits={props.hasUserEdits}
+        validationMessage={props.validationMessage}
+        readinessMessage={readinessMessage}
+      />
 
       <div className="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
         {showsSaveOnly ? (
@@ -337,6 +296,74 @@ export function ProfileSetupStepFooter(props: {
             )}
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+function SetupFooterStatus({
+  saving,
+  showsUnsavedEdits,
+  hasUnsavedChanges,
+  hasUserEdits,
+  validationMessage,
+  readinessMessage,
+}: {
+  saving: boolean;
+  showsUnsavedEdits: boolean;
+  hasUnsavedChanges: boolean;
+  hasUserEdits: boolean | undefined;
+  validationMessage: string | null;
+  readinessMessage: string;
+}) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="grid min-w-0 gap-1">
+        {/* A dot and a colour carry the save state as well as the words. */}
+        <p
+          className={
+            showsUnsavedEdits && !saving
+              ? "flex items-center gap-2 text-sm font-medium leading-5 text-(--warning-text)"
+              : "flex items-center gap-2 text-sm leading-5 text-foreground-soft"
+          }
+          data-profile-save-state={
+            saving ? "saving" : hasUnsavedChanges ? "dirty" : "clean"
+          }
+        >
+          <span
+            aria-hidden="true"
+            className={
+              showsUnsavedEdits && !saving
+                ? "size-2 shrink-0 rounded-full bg-(--warning-text)"
+                : "size-2 shrink-0 rounded-full bg-(--disabled-foreground)"
+            }
+          />
+          {saving
+            ? "Saving…"
+            : hasUnsavedChanges
+              ? hasUserEdits === false
+                ? // Right after an import the step is dirty because Job
+                  // Finder filled it in; that is not work left behind.
+                  "Filled in from your resume. Saved when you continue."
+                : "Unsaved setup changes."
+              : "No unsaved changes."}
+        </p>
+        <p
+          className="min-w-0 max-w-prose break-words text-sm leading-5 text-foreground-soft"
+          data-profile-setup-finish-readiness
+          id="profile-setup-finish-blocker-summary"
+        >
+          {readinessMessage}
+        </p>
+        {validationMessage ? (
+          <p
+            className="text-sm leading-5 text-destructive"
+            id={PROFILE_SETUP_VALIDATION_ALERT_ID}
+            role="alert"
+          >
+            {validationMessage}
+          </p>
+        ) : null}
       </div>
     </div>
   );

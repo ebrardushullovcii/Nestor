@@ -24,8 +24,3 @@ export function shouldAutoOpenGuidedSetup(
 export function markGuidedSetupAutoOpenSpent(): void {
   guidedSetupAutoOpenSpent = true;
 }
-
-/** Test-only reset so one session's redirect cannot leak into the next case. */
-export function resetGuidedSetupAutoOpenForTests(): void {
-  guidedSetupAutoOpenSpent = false;
-}

@@ -1,5 +1,5 @@
 import type { UseFormReturn } from "react-hook-form";
-import { Button } from "@renderer/components/ui/button";
+
 import {
   Card,
   CardContent,
@@ -14,19 +14,11 @@ import type { ProfileBackgroundArrays } from "../profile/profile-field-array-typ
 import {
   ProfileAutoGrowTextarea,
   ProfileInput,
-  ProfileTextarea,
 } from "../shared/profile-form-primitives";
 import { ProfileOptionalSection } from "../profile/profile-optional-section";
-import { ProfileRecordCard } from "../profile/profile-record-card";
-import {
-  ProofBankProvenanceFields,
-  deriveExperienceOptionsFromForm,
-  deriveProjectOptionsFromForm,
-  describeActiveProofProvenance,
-  joinProfileSummaryParts,
-} from "../profile/profile-background-sections";
+
 import { PreferredApplicationLinksField } from "../profile/preferred-application-links-field";
-import type { RenderFooter } from "./profile-setup-step-sections";
+import { SetupProofBank } from "./setup-proof-bank";
 
 const PROFILE_SETUP_REVEAL_SCROLL_MARGIN_CLASS_NAME = Object.values(
   JOB_FINDER_REVEAL_SCROLL_MARGIN_CLASSES,
@@ -43,13 +35,6 @@ function ProfileSetupStorySection(props: {
   const differentiatorsId = "profile-setup-field-narrative-differentiators";
   const careerTransitionId = "profile-setup-field-narrative-career-transition";
   const motivationThemesId = "profile-setup-field-narrative-motivation-themes";
-  const experienceOptions = deriveExperienceOptionsFromForm(
-    props.profileForm.watch("records.experiences"),
-  );
-  const projectOptions = deriveProjectOptionsFromForm(
-    props.profileForm.watch("projects"),
-  );
-
   return (
     <section aria-labelledby="profile-setup-extras-story-heading">
       <div className="grid gap-1 border-b border-border/30 pb-4">
@@ -129,176 +114,7 @@ function ProfileSetupStorySection(props: {
           </Field>
         </div>
 
-        <div className="grid gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-foreground">
-                Saved evidence
-              </p>
-              <p className="text-sm text-foreground-soft">
-                Save an achievement with numbers once and reuse it everywhere.
-              </p>
-            </div>
-            <Button
-              disabled={props.isProfileSetupPending}
-              onClick={() =>
-                props.backgroundArrays.proofBankArray.append({
-                  id: `proof_${crypto.randomUUID().slice(0, 8)}`,
-                  title: "",
-                  claim: "",
-                  heroMetric: "",
-                  supportingContext: "",
-                  experienceId: "",
-                  employerName: "",
-                  roleTitle: "",
-                  roleFamilies: "",
-                  projectIds: "",
-                  linkIds: "",
-                })
-              }
-              type="button"
-              variant="secondary"
-            >
-              Add evidence
-            </Button>
-          </div>
-
-          {props.backgroundArrays.proofBankArray.fields.length > 0 ? (
-            props.backgroundArrays.proofBankArray.fields.map((entry, index) => (
-              <ProfileRecordCard
-                id={`proof-record-${entry.id}`}
-                key={entry.fieldKey}
-                summary={
-                  joinProfileSummaryParts([
-                    describeActiveProofProvenance({
-                      experienceId: props.profileForm.watch(
-                        `proofBank.${index}.experienceId`,
-                      ),
-                      employerName: props.profileForm.watch(
-                        `proofBank.${index}.employerName`,
-                      ),
-                      roleTitle: props.profileForm.watch(
-                        `proofBank.${index}.roleTitle`,
-                      ),
-                      projectIds: props.profileForm.watch(
-                        `proofBank.${index}.projectIds`,
-                      ),
-                      experienceOptions,
-                      projectOptions,
-                    }).summary,
-                    props.profileForm.watch(`proofBank.${index}.heroMetric`) ||
-                      props.profileForm.watch(`proofBank.${index}.claim`) ||
-                      props.profileForm.watch(
-                        `proofBank.${index}.supportingContext`,
-                      ),
-                  ]) || "Add the claim and strongest supporting detail."
-                }
-                title={
-                  props.profileForm.watch(`proofBank.${index}.title`)?.trim() ||
-                  `Proof ${index + 1}`
-                }
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
-                    Proof details
-                  </p>
-                  <Button
-                    disabled={props.isProfileSetupPending}
-                    onClick={() =>
-                      props.backgroundArrays.proofBankArray.remove(index)
-                    }
-                    size="compact"
-                    type="button"
-                    variant="ghost"
-                  >
-                    Remove
-                  </Button>
-                </div>
-                <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
-                  <Field>
-                    <FieldLabel htmlFor={`proof-record-${entry.id}-title`}>
-                      Title
-                    </FieldLabel>
-                    <ProfileInput
-                      id={`proof-record-${entry.id}-title`}
-                      {...props.profileForm.register(
-                        `proofBank.${index}.title`,
-                      )}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel
-                      htmlFor={`proof-record-${entry.id}-hero-metric`}
-                    >
-                      Hero metric
-                    </FieldLabel>
-                    <ProfileInput
-                      id={`proof-record-${entry.id}-hero-metric`}
-                      {...props.profileForm.register(
-                        `proofBank.${index}.heroMetric`,
-                      )}
-                    />
-                  </Field>
-                  <ProofBankProvenanceFields
-                    entryId={entry.id}
-                    experienceOptions={experienceOptions}
-                    index={index}
-                    profileForm={props.profileForm}
-                    projectOptions={projectOptions}
-                  />
-                  <Field className="md:col-span-2">
-                    <FieldLabel htmlFor={`proof-record-${entry.id}-claim`}>
-                      Claim
-                    </FieldLabel>
-                    <ProfileTextarea
-                      id={`proof-record-${entry.id}-claim`}
-                      rows={4}
-                      {...props.profileForm.register(
-                        `proofBank.${index}.claim`,
-                      )}
-                    />
-                  </Field>
-                  <Field className="md:col-span-2">
-                    <FieldLabel
-                      htmlFor={`proof-record-${entry.id}-supporting-context`}
-                    >
-                      Supporting context
-                    </FieldLabel>
-                    <ProfileTextarea
-                      id={`proof-record-${entry.id}-supporting-context`}
-                      rows={4}
-                      {...props.profileForm.register(
-                        `proofBank.${index}.supportingContext`,
-                      )}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel
-                      htmlFor={`proof-record-${entry.id}-role-families`}
-                    >
-                      Relevant role families
-                    </FieldLabel>
-                    <ProfileTextarea
-                      id={`proof-record-${entry.id}-role-families`}
-                      rows={4}
-                      {...props.profileForm.register(
-                        `proofBank.${index}.roleFamilies`,
-                      )}
-                    />
-                  </Field>
-                </div>
-              </ProfileRecordCard>
-            ))
-          ) : (
-            <p
-              className="text-sm leading-6 text-foreground-muted"
-              data-profile-setup-proof-bank-empty
-            >
-              Nothing saved yet — choose Add evidence to record an achievement
-              with numbers.
-            </p>
-          )}
-        </div>
+        <SetupProofBank {...props} />
       </div>
     </section>
   );
@@ -350,7 +166,6 @@ export function ProfileSetupExtrasStep(props: {
   backgroundArrays: ProfileBackgroundArrays;
   isProfileSetupPending: boolean;
   profileForm: UseFormReturn<ProfileEditorValues>;
-  renderFooter: RenderFooter;
 }) {
   return (
     <Card className="rounded-(--radius-panel) border-border/40">
@@ -381,7 +196,6 @@ export function ProfileSetupExtrasStep(props: {
             profileForm={props.profileForm}
           />
         </ProfileOptionalSection>
-        {props.renderFooter()}
       </CardContent>
     </Card>
   );

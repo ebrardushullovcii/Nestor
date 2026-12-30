@@ -3,12 +3,18 @@ import { ExternalLink } from "lucide-react";
 import type { JobCommandOutput } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
-import { createOpeningDraft, useDraftField } from "./opening-draft";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
+import type { createOpeningDraft } from "./opening-draft";
 
 type Preview = JobCommandOutput<"preview_source_lead">;
 type Check = Preview | "checking" | "failed";
 type Board = { url: string; label: string };
+
+import { OpeningAction, type useOpeningActions } from "./opening-actions";
+export {
+  OpeningAction,
+  useOpeningActions,
+  openingKey,
+} from "./opening-actions";
 
 // A preview belongs to this dialog. Leaving it ends the queue, including
 // when the person switches to a listing in the browser.
@@ -147,119 +153,6 @@ export function useStableOpeningsPager(
   };
 }
 
-export function openingKey(board: string, url: string) {
-  return JSON.stringify([board, url]);
-}
-
-export function useOpeningActions(
-  perform: (action: string, operation: () => Promise<void>) => Promise<void>,
-  setNotice: (message: string) => void,
-  openRoute: (route: string) => void,
-  draft?: ReturnType<typeof createOpeningDraft>,
-) {
-  const [state] = useState(() => draft ?? createOpeningDraft());
-  const [saved, setSavedJobs] = useDraftField(state.saved);
-  const [picks, setPicks] = useDraftField(state.picks);
-  const [saving, setSaving] = useState<string | null>(null);
-  const saveBoard = async (url: string, openingUrls: string[]) => {
-    const result = await window.nestor.jobs.run("save_source_openings", {
-      url,
-      openingUrls,
-    });
-    setSavedJobs((prev) => {
-      const next = new Map(prev);
-      for (const job of result.saved)
-        next.set(openingKey(url, job.url), job.id);
-      return next;
-    });
-    // Saved IDs take precedence over picks. Keep the snapshot so View saved
-    // stays available if a recheck no longer includes this listing.
-    return result;
-  };
-  const viewJob = (id: number) =>
-    void perform("open the saved job", async () => {
-      const job = await window.nestor.jobs.run("get_job", { id });
-      if (!job) {
-        setNotice(
-          "This job is no longer saved. Check the board again for current openings.",
-        );
-        setSavedJobs(
-          (prev) => new Map([...prev].filter(([, value]) => value !== id)),
-        );
-        setPicks(
-          (prev) => new Map([...prev].filter(([key]) => saved.get(key) !== id)),
-        );
-        return;
-      }
-      openRoute(savedJobHref(job.id, job.stage));
-    });
-  const saveJob = (board: string, url: string) =>
-    void perform("save this opening", async () => {
-      setSaving(url);
-      try {
-        const { saved, failed } = await saveBoard(board, [url]);
-        const job = saved[0];
-        if (!job) {
-          setNotice(
-            failed?.[0]?.reason ??
-              "The board didn’t return this opening. Check again or open the listing to see what changed.",
-          );
-          return;
-        }
-        setNotice(
-          job.added
-            ? "Saved to Found. Your job sites are unchanged."
-            : "Already saved. The job stayed in its current stage.",
-        );
-      } finally {
-        setSaving(null);
-      }
-    });
-  return { saved, saving, viewJob, saveJob, saveBoard, picks, setPicks };
-}
-
-type OpeningActions = ReturnType<typeof useOpeningActions>;
-
-export function OpeningAction({
-  opening,
-  board,
-  row,
-  disabled,
-  name = row.title,
-}: {
-  opening: OpeningActions;
-  name?: string;
-  board: string;
-  row: { url: string | null; title: string; savedJobId?: number | null };
-  disabled: boolean;
-}) {
-  const { saved, saving, viewJob, saveJob } = opening;
-  const url = row.url;
-  const id = (url && saved.get(openingKey(board, url))) || row.savedJobId;
-  return id != null ? (
-    <Button
-      size="sm"
-      variant="ghost"
-      disabled={disabled}
-      aria-label={`View saved job ${name}`}
-      onClick={() => viewJob(id)}
-    >
-      View saved
-    </Button>
-  ) : url ? (
-    <Button
-      size="sm"
-      variant="outline"
-      pending={saving === url}
-      disabled={disabled}
-      aria-label={`Save job ${name}`}
-      onClick={() => saveJob(board, url)}
-    >
-      Save job
-    </Button>
-  ) : null;
-}
-
 // Keep Button's standard muted disabled surface (`--disabled-surface-button`)
 // identically to Job sites pagination so disabled Next/Previous never look like
 // floating bare text beside their enabled sibling (K2).
@@ -278,7 +171,7 @@ export function SourceOpenings({
   answer: Check;
   refresh: () => void;
   visit: (url: string) => void;
-  opening: OpeningActions;
+  opening: ReturnType<typeof useOpeningActions>;
   disabled: boolean;
   checking: boolean;
 }) {
@@ -315,15 +208,7 @@ export function SourceOpenings({
     >
       <div className="flex flex-wrap items-center gap-2">
         <p className="mr-auto text-xs text-foreground-muted" role="status">
-          {answer === "checking"
-            ? "Checking public listings…"
-            : answer === "failed"
-              ? "Couldn’t reach the board. Try again or open the site."
-              : answer.count == null
-                ? "Couldn’t verify openings. Open the site to check."
-                : answer.count === 0
-                  ? "No openings reported by the board."
-                  : `${previewLabel(answer)} in the ${answer.evidence === "feed" ? "public feed" : "page data"}`}
+          {describePreview(answer)}
           {checked && ` · Checked at ${checked}`}
         </p>
         {answer !== "checking" && (
@@ -389,83 +274,91 @@ export function SourceOpenings({
               </div>
             </div>
           )}
+
           {rows.length === 0 ? (
             <p role="status">No openings match this filter.</p>
           ) : (
             <ul className="grid content-start gap-2">
-              {rows.slice(first, end).map((row, index) => {
-                const url = row.url;
-                return (
-                  <li className="flex items-center gap-2" key={first + index}>
-                    <div className="grid min-w-0 flex-1 gap-0.5">
-                      {url ? (
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          className="inline-flex max-w-full min-w-0 items-start gap-1 text-left font-medium hover:underline"
-                          title={row.title}
-                          onClick={() => visit(url)}
-                        >
-                          <span className="line-clamp-2 wrap-break-word">
-                            {row.title}
-                          </span>
-                          <ExternalLink
-                            className="mt-1 size-3 shrink-0"
-                            aria-hidden
-                          />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          aria-label={`Open site for ${row.title}`}
-                          className="inline-flex max-w-full min-w-0 items-start gap-1 text-left font-medium hover:underline"
-                          title={row.title}
-                          onClick={() => visit(site.url)}
-                        >
-                          <span className="line-clamp-2 wrap-break-word">
-                            {row.title} · Open site
-                          </span>
-                          <ExternalLink
-                            className="mt-1 size-3 shrink-0"
-                            aria-hidden
-                          />
-                        </button>
-                      )}
-                      {(() => {
-                        const meta = [
-                          row.location,
-                          postedDate(row.postedAt),
-                          row.unverified && "Unverified link",
-                          row.savedJobId != null && "Already saved",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ");
-                        // Single-line meta keeps every page row the same height;
-                        // the full multi-city list is on hover.
-                        return (
-                          <span
-                            className="truncate text-xs text-foreground-muted"
-                            title={meta}
-                          >
-                            {meta}
-                          </span>
-                        );
-                      })()}
-                    </div>
-                    <OpeningAction
-                      board={site.url}
-                      opening={opening}
-                      row={row}
-                      disabled={disabled}
-                    />
-                  </li>
-                );
-              })}
+              {rows.slice(first, end).map((row, index) => (
+                <SourceOpeningRow
+                  key={first + index}
+                  row={row}
+                  site={site}
+                  disabled={disabled}
+                  visit={visit}
+                  opening={opening}
+                />
+              ))}
             </ul>
           )}
         </>
       )}
     </section>
   );
+}
+
+function SourceOpeningRow({
+  row,
+  site,
+  disabled,
+  visit,
+  opening,
+}: {
+  row: Preview["openings"][number];
+  site: Board;
+  disabled: boolean;
+  visit: (url: string) => void;
+  opening: ReturnType<typeof useOpeningActions>;
+}) {
+  const { url } = row;
+  const meta = [
+    row.location,
+    postedDate(row.postedAt),
+    row.unverified && "Unverified link",
+    row.savedJobId != null && "Already saved",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <li className="flex items-center gap-2">
+      <div className="grid min-w-0 flex-1 gap-0.5">
+        <button
+          type="button"
+          disabled={disabled}
+          aria-label={url ? undefined : `Open site for ${row.title}`}
+          className="inline-flex max-w-full min-w-0 items-start gap-1 text-left font-medium hover:underline"
+          title={row.title}
+          onClick={() => visit(url || site.url)}
+        >
+          <span className="line-clamp-2 wrap-break-word">
+            {url ? row.title : `${row.title} · Open site`}
+          </span>
+          <ExternalLink className="mt-1 size-3 shrink-0" aria-hidden />
+        </button>
+        {/* Single-line meta keeps every page row the same height; the full
+            multi-city list is on hover. */}
+        <span className="truncate text-xs text-foreground-muted" title={meta}>
+          {meta}
+        </span>
+      </div>
+      <OpeningAction
+        board={site.url}
+        opening={opening}
+        row={row}
+        disabled={disabled}
+      />
+    </li>
+  );
+}
+
+function describePreview(answer: Check) {
+  return answer === "checking"
+    ? "Checking public listings…"
+    : answer === "failed"
+      ? "Couldn’t reach the board. Try again or open the site."
+      : answer.count == null
+        ? "Couldn’t verify openings. Open the site to check."
+        : answer.count === 0
+          ? "No openings reported by the board."
+          : `${previewLabel(answer)} in the ${answer.evidence === "feed" ? "public feed" : "page data"}`;
 }

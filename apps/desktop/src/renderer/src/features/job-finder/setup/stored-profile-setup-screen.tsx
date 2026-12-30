@@ -1,32 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import type {
-  CandidateProfile,
-  JobSearchPreferences,
-  ProfileSetupStep,
-  ResumeApplicationMode,
-} from "@nestor/contracts";
+import type { CandidateProfile, ProfileSetupStep } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
-import { describeFailure } from "../shared/describe-failure";
-import { ListReadError } from "../lists";
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
-import { PageHeaderStack } from "../shared/page-header";
+
 import { ProfileSetupScreen } from "./profile-setup-screen";
 import { GuidedSetupSkeleton } from "../lists/route-skeleton";
-import { requestFirstSearch } from "../shared/first-search";
+
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
-import { editorProfile, profileEdits } from "../profile/profile-edits";
-import {
-  hasProfileEdits,
-  nextSetupState,
-  resumeGuidedSetup,
-  setupStepDestination,
-  type SetupStepOptions,
-} from "../profile/guided-setup";
+import { editorProfile } from "../profile/profile-edits";
+import { resumeGuidedSetup } from "../profile/guided-setup";
 import { ProfileLeaveGuard } from "../profile/profile-leave-guard";
 import { useStoredProfile } from "../profile/use-stored-profile";
 import { useStoredSettings } from "../shared/use-stored-settings";
 import { useProfileWorkflow } from "../profile/use-profile-workflow";
+
+import { useStoredSetupStep } from "./use-stored-setup-step";
+import { bindStoredSetupStepSave } from "./save-stored-setup-step";
+import { GuidedSetupLoadError } from "./guided-setup-load-error";
 
 const IMPORT_GUARD =
   "Save this step before importing or refreshing from a resume.";
@@ -74,66 +64,12 @@ export function StoredProfileSetupScreen() {
   const initialLocationStep =
     (location.state as { initialStep?: ProfileSetupStep } | null)
       ?.initialStep ?? null;
-  const [localStep, setLocalStep] = useState<ProfileSetupStep | null>(
+
+  const { setupState, effectiveSetupState, setLocalStep } = useStoredSetupStep(
+    profile,
+    workflow,
     initialLocationStep,
   );
-  const setupState = workflow.state?.profileSetupState;
-  const latestImportRun = workflow.state?.latestResumeImportRun ?? null;
-  const persistedStepRef = useRef<ProfileSetupStep | undefined>(
-    setupState?.currentStep,
-  );
-  useEffect(() => {
-    const nextStep = setupState?.currentStep;
-    if (
-      persistedStepRef.current !== undefined &&
-      nextStep !== undefined &&
-      nextStep !== persistedStepRef.current
-    ) {
-      setLocalStep(null);
-    }
-    persistedStepRef.current = nextStep;
-  }, [setupState?.currentStep]);
-  const lastRunRef = useRef<{
-    initialized: boolean;
-    id: string | null;
-    status: string | null;
-  }>({
-    initialized: workflow.state !== null,
-    id: latestImportRun?.id ?? null,
-    status: latestImportRun?.status ?? null,
-  });
-  useEffect(() => {
-    if (!workflow.state) return;
-    const nextId = latestImportRun?.id ?? null;
-    const nextStatus = latestImportRun?.status ?? null;
-    const prev = lastRunRef.current;
-    // When a replacement import finishes cleanly (even if it lands on the same
-    // persisted step as before), release any local stepper view so setup opens
-    // on the new post-import step. A failed or canceled upload keeps the user
-    // on the current view so the refusal stays visible.
-    if (
-      prev.initialized &&
-      nextId !== null &&
-      nextStatus !== null &&
-      nextStatus !== "failed" &&
-      nextStatus !== "parsing" &&
-      (nextId !== prev.id || prev.status === "parsing")
-    ) {
-      setLocalStep(null);
-    }
-    lastRunRef.current = { initialized: true, id: nextId, status: nextStatus };
-  }, [workflow.state, latestImportRun?.id, latestImportRun?.status]);
-  const effectiveSetupState = useMemo(
-    () =>
-      setupState &&
-      localStep &&
-      (setupState.status !== "not_started" ||
-        profile?.baseResume.extractionStatus === "ready")
-        ? { ...setupState, currentStep: localStep }
-        : setupState,
-    [localStep, profile?.baseResume.extractionStatus, setupState],
-  );
-
   // Rendering the redirect unmounts the leave guard after a successful save.
   if (destination)
     return (
@@ -146,137 +82,38 @@ export function StoredProfileSetupScreen() {
     return <Navigate replace to="/job-finder/profile" />;
 
   const error = store.error ?? workflow.error;
-  if (!profile || !store.goals || !store.overview || !records || !setupState)
+  if (!(profile && store.goals && store.overview && records && setupState))
     return error ? (
-      // The Profile screen's frame (its locked header, then a card) holding
-      // the shared read-failure state: what failed in plain words, without
-      // Electron's IPC prefix, and Try again inside the layout.
-      <LockedScreenLayout
-        topContent={
-          <PageHeaderStack
-            description="Your profile is what Job Finder searches and applies with."
-            title="Guided setup"
-          />
-        }
-      >
-        <div className="surface-panel-shell grid min-h-64 place-items-center rounded-(--radius-panel) border border-(--surface-panel-border) p-10">
-          <ListReadError
-            error={error}
-            kept={null}
-            onRetry={() => {
-              void store.refresh();
-              void workflow.refresh();
-            }}
-            what="Your profile"
-          />
-        </div>
-      </LockedScreenLayout>
+      <GuidedSetupLoadError
+        error={error}
+        onRetry={() => {
+          void store.refresh();
+          void workflow.refresh();
+        }}
+      />
     ) : (
       <GuidedSetupSkeleton />
     );
 
   const overview = store.overview;
   const goals = store.goals;
-
-  async function saveStep(
-    nextProfile: CandidateProfile,
-    nextGoals: JobSearchPreferences,
-    nextStep: ProfileSetupStep,
-    options: SetupStepOptions & {
-      resumeApplicationMode?: ResumeApplicationMode;
-      baseline?: { profile: CandidateProfile; goals: JobSearchPreferences };
-    } = {},
-  ): Promise<boolean> {
-    const startedOnSetup = location.pathname === "/job-finder/profile/setup";
-    // Check the edits against what the draft was built on. After a held-back
-    // background change that is older than the store's newest values, and
-    // saving against those would overwrite the change.
-    const baseline = options.baseline ?? { profile: profile!, goals };
-    setSaving(true);
-    setRefused(null);
-    setSiteReadError(null);
-    try {
-      const edits = profileEdits({
-        overview,
-        records: records!,
-        goals,
-        beforeProfile: baseline.profile,
-        beforeGoals: baseline.goals,
-        nextProfile,
-        nextGoals,
-      });
-      if (hasProfileEdits(edits) && !(await store.save(edits))) {
-        setRefused("profile");
-        return false;
-      }
-      if (
-        options.resumeApplicationMode &&
-        options.resumeApplicationMode !==
-          settings.settings?.resumeApplicationMode &&
-        !(await settings.updateApplicationDefaults({
-          resumeApplicationMode: options.resumeApplicationMode,
-        }))
-      ) {
-        setRefused("settings");
-        return false;
-      }
-      let enabledSites = 0;
-      if (options.finishSetup) {
-        try {
-          const sites = await window.nestor.jobs.run("list_sites", {
-            limit: 1,
-          });
-          enabledSites = sites.enabledTotal;
-        } catch (error) {
-          setSiteReadError(
-            describeFailure(error, {
-              action: "check your job sites",
-              unknownSentence: "Try finishing setup again.",
-            }).userMessage,
-          );
-          return false;
-        }
-      }
-      const state = nextSetupState({
-        current: effectiveSetupState!,
-        profile: nextProfile,
-        goals: nextGoals,
-        enabledSites,
-        nextStep,
-        options,
-        now: new Date().toISOString(),
-      });
-      const saved = await workflow.saveSetupState(state);
-      if (!saved) {
-        setRefused("setup");
-        return false;
-      }
-      setLocalStep(null);
-      const savedState = saved.state.profileSetupState;
-      // The footer's save state is the one answer to "is this saved": a
-      // plain "Saved." toast used to outlive it and sit beside "Unsaved
-      // setup changes." on the next step. A toast stays only where it says
-      // something the footer cannot (a message, or leaving for Profile).
-      if (
-        !options.leaving &&
-        savedState.status !== "completed" &&
-        (options.message || options.openProfile)
-      )
-        showToast({
-          title: options.message ?? "Saved. Opening the full Profile editor.",
-          tone: "success",
-        });
-      if (savedState.status === "completed") requestFirstSearch();
-      // From the leave dialog the person is already going elsewhere.
-      if (!options.leaving)
-        setDestination(
-          setupStepDestination({ state: savedState, options, startedOnSetup }),
-        );
-      return true;
-    } finally {
-      setSaving(false);
-    }
-  }
+  const saveStep = bindStoredSetupStepSave({
+    store,
+    settings,
+    workflow,
+    profile,
+    records,
+    overview,
+    goals,
+    effectiveSetupState: effectiveSetupState!,
+    pathname: location.pathname,
+    setSaving,
+    setRefused,
+    setSiteReadError,
+    setLocalStep,
+    setDestination,
+    showToast,
+  });
 
   return (
     <>
@@ -289,26 +126,14 @@ export function StoredProfileSetupScreen() {
         actionState={{
           message: store.error ?? settings.error ?? workflow.message,
         }}
-        importError={workflow.importError}
-        onDismissImportError={workflow.clearImportError}
-        importResumeGuardMessage={dirty ? IMPORT_GUARD : null}
-        saveError={
-          refused === "profile"
-            ? store.error
-            : refused === "settings"
-              ? settings.error
-              : refused === "setup"
-                ? workflow.message
-                : siteReadError
-        }
-        isImportResumePending={workflow.isPending("import")}
+        saveError={setupSaveError(refused, {
+          store,
+          settings,
+          workflow,
+          siteReadError,
+        })}
         isProfileSetupPending={saving || workflow.isPending("setup")}
         isReviewItemPending={(id) => workflow.isPending(`review:${id}`)}
-        latestResumeImportReviewCandidates={
-          workflow.state!.latestResumeImportReviewCandidates
-        }
-        latestResumeImportRun={workflow.state!.latestResumeImportRun}
-        resumeImportProgress={workflow.importProgress}
         onApplyProfileSetupReviewAction={(id, action, options) =>
           void workflow.applyReviewAction(id, action, options)
         }
@@ -317,23 +142,7 @@ export function StoredProfileSetupScreen() {
             state: { forceFullProfile: true },
           })
         }
-        onImportResume={() => {
-          if (dirty) workflow.setMessage(IMPORT_GUARD);
-          else void workflow.importResume();
-        }}
-        onDropResume={(file) => {
-          if (dirty) workflow.setMessage(IMPORT_GUARD);
-          else void workflow.importResume({ droppedFile: file });
-        }}
-        onRetryInterruptedImport={() =>
-          void workflow.importResume({ retryInterrupted: true })
-        }
-        onAnalyzeProfileFromResume={() => {
-          if (dirty) workflow.setMessage(IMPORT_GUARD);
-          else void workflow.analyzeResume();
-        }}
-        isAnalyzeProfilePending={workflow.isPending("analyze")}
-        onCancelImportResume={() => workflow.cancelImportResume(true)}
+        {...setupResumeActions(workflow, dirty)}
         onProfileSurfaceDirtyChange={setDirty}
         onProfileSurfaceDraftEdited={() => {
           workflow.setMessage(null);
@@ -344,16 +153,20 @@ export function StoredProfileSetupScreen() {
             setupState.status === "not_started" &&
             profile.baseResume.extractionStatus !== "ready"
           ) {
-            void resumeGuidedSetup(workflow, navigate, location.pathname, step, {
-              importPending: workflow.isPending("import"),
-            });
+            void resumeGuidedSetup(
+              workflow,
+              navigate,
+              location.pathname,
+              step,
+              {
+                importPending: workflow.isPending("import"),
+              },
+            );
             return;
           }
           setLocalStep(step);
         }}
-        onSaveSetupStep={(nextProfile, nextGoals, nextStep, options) =>
-          saveStep(nextProfile, nextGoals, nextStep, options)
-        }
+        onSaveSetupStep={saveStep}
         onLeaveSaveChange={onLeaveSaveChange}
         profile={profile}
         profileSetupState={effectiveSetupState!}
@@ -364,4 +177,60 @@ export function StoredProfileSetupScreen() {
       />
     </>
   );
+}
+
+function setupSaveError(
+  refused: "profile" | "settings" | "setup" | null,
+  {
+    store,
+    settings,
+    workflow,
+    siteReadError,
+  }: {
+    store: ReturnType<typeof useStoredProfile>;
+    settings: ReturnType<typeof useStoredSettings>;
+    workflow: ReturnType<typeof useProfileWorkflow>;
+    siteReadError: string | null;
+  },
+) {
+  switch (refused) {
+    case "profile":
+      return store.error;
+    case "settings":
+      return settings.error;
+    case "setup":
+      return workflow.message;
+    default:
+      return siteReadError;
+  }
+}
+
+function setupResumeActions(
+  workflow: ReturnType<typeof useProfileWorkflow>,
+  dirty: boolean,
+) {
+  function runResumeAction(action: () => void) {
+    if (dirty) workflow.setMessage(IMPORT_GUARD);
+    else action();
+  }
+
+  return {
+    importError: workflow.importError,
+    onDismissImportError: workflow.clearImportError,
+    importResumeGuardMessage: dirty ? IMPORT_GUARD : null,
+    isImportResumePending: workflow.isPending("import"),
+    latestResumeImportReviewCandidates:
+      workflow.state!.latestResumeImportReviewCandidates,
+    latestResumeImportRun: workflow.state!.latestResumeImportRun,
+    resumeImportProgress: workflow.importProgress,
+    onImportResume: () => runResumeAction(() => void workflow.importResume()),
+    onDropResume: (file: File) =>
+      runResumeAction(() => void workflow.importResume({ droppedFile: file })),
+    onRetryInterruptedImport: () =>
+      void workflow.importResume({ retryInterrupted: true }),
+    onAnalyzeProfileFromResume: () =>
+      runResumeAction(() => void workflow.analyzeResume()),
+    isAnalyzeProfilePending: workflow.isPending("analyze"),
+    onCancelImportResume: () => workflow.cancelImportResume(true),
+  };
 }

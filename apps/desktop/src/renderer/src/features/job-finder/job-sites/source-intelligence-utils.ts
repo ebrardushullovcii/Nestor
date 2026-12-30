@@ -3,7 +3,7 @@ import type {
   SourceIntelligenceArtifact,
 } from "@nestor/contracts";
 
-export interface LearnedInstructionIntelligenceSummaryItem {
+interface LearnedInstructionIntelligenceSummaryItem {
   label: string;
   value: string;
 }
@@ -135,7 +135,7 @@ function formatApplySummary(
     : null;
 }
 
-export function buildIntelligenceSummaries(
+function buildIntelligenceSummaries(
   intelligence: SourceIntelligenceArtifact | null,
 ): LearnedInstructionIntelligenceSummary[] {
   if (!intelligence) {

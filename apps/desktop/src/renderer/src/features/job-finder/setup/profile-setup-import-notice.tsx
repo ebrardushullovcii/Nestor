@@ -48,7 +48,7 @@ export function isInterruptedResumeImport(
   return isInterruptedResumeImportRun(run ?? null);
 }
 
-export type ProfileSetupImportNoticeModel = {
+type ProfileSetupImportNoticeModel = {
   kind: "interrupted" | "failed" | "read_without_ai" | "partial";
   key: string;
   message: string;
@@ -87,7 +87,7 @@ function withAccountRefusal(
  * to say so only on the Import step, which setup skips after an import, so
  * both looked like a clean result.
  */
-export function buildProfileSetupImportNotice(input: {
+function buildProfileSetupImportNotice(input: {
   latestResumeImportRun: ResumeImportRun | null;
   profile: CandidateProfile;
   /** An AI account refusing calls now, if any. */
@@ -160,7 +160,7 @@ function buildImportNotice(input: {
   };
 }
 
-export function ProfileSetupImportNotice(props: {
+interface ImportNoticeProps {
   latestResumeImportRun: ResumeImportRun | null;
   profile: CandidateProfile;
   isImportResumePending: boolean;
@@ -173,7 +173,9 @@ export function ProfileSetupImportNotice(props: {
   onRetryInterruptedImport?: (() => void) | undefined;
   onAnalyzeProfileFromResume?: (() => void) | undefined;
   onOpenNeedsYou?: (() => void) | undefined;
-}) {
+}
+
+export function ProfileSetupImportNotice(props: ImportNoticeProps) {
   const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -191,15 +193,11 @@ export function ProfileSetupImportNotice(props: {
       />
     );
   const visibleImportError = props.importError?.trim() || null;
-  const visibleNotice =
-    notice &&
-    !dismissedKeys.has(notice.key) &&
-    !readNoticeDismissed(notice.key) &&
-    // The upload's own error already says it ("Could not import your
-    // resume. <reason>"); the same reason twice is noise.
-    !visibleImportError?.includes(notice.message)
-      ? notice
-      : null;
+  const visibleNotice = undismissedImportNotice(
+    notice,
+    dismissedKeys,
+    visibleImportError,
+  );
   if (!visibleImportError && !visibleNotice) {
     return null;
   }
@@ -211,7 +209,6 @@ export function ProfileSetupImportNotice(props: {
         ? props.onRetryInterruptedImport
         : props.onImportResume
       : props.onAnalyzeProfileFromResume;
-
   return (
     <div className="grid gap-2">
       {visibleImportError ? (
@@ -240,63 +237,99 @@ export function ProfileSetupImportNotice(props: {
           onDismiss={props.onDismissImportError}
         />
       ) : null}
+
       {visibleNotice ? (
-        <div
-          className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-4 py-3 text-sm leading-6 text-foreground"
-          data-profile-setup-import-notice={visibleNotice.kind}
-          role="status"
-        >
-          <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
-            <span
-              aria-hidden="true"
-              className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
-            />
-            <p className="min-w-0 flex-1">{visibleNotice.message}</p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {visibleNotice.openNeedsYou && props.onOpenNeedsYou ? (
-              <Button
-                onClick={props.onOpenNeedsYou}
-                size="compact"
-                type="button"
-              >
-                Open Needs you
-              </Button>
-            ) : null}
-            {onAction ? (
-              <Button
-                disabled={Boolean(props.importDisabledReason)}
-                onClick={onAction}
-                pending={
-                  visibleNotice.kind !== "read_without_ai" &&
-                  visibleNotice.kind !== "partial"
-                    ? props.isImportResumePending
-                    : props.isAnalyzeProfilePending
-                }
-                size="compact"
-                type="button"
-                variant="outline"
-              >
-                {visibleNotice.actionLabel}
-              </Button>
-            ) : null}
-            <Button
-              aria-label="Dismiss this notice"
-              onClick={() => {
-                persistNoticeDismissed(visibleNotice.key);
-                setDismissedKeys(
-                  (current) => new Set([...current, visibleNotice.key]),
-                );
-              }}
-              size="icon-sm"
-              type="button"
-              variant="ghost"
-            >
-              <X className="size-4" />
-            </Button>
-          </div>
-        </div>
+        <ImportStatusNotice
+          {...props}
+          visibleNotice={visibleNotice}
+          onAction={onAction}
+          onDismiss={() => {
+            persistNoticeDismissed(visibleNotice.key);
+            setDismissedKeys(
+              (current) => new Set([...current, visibleNotice.key]),
+            );
+          }}
+        />
       ) : null}
     </div>
   );
+}
+
+function ImportStatusNotice(
+  props: Pick<
+    ImportNoticeProps,
+    | "onOpenNeedsYou"
+    | "importDisabledReason"
+    | "isImportResumePending"
+    | "isAnalyzeProfilePending"
+  > & {
+    visibleNotice: ProfileSetupImportNoticeModel;
+    onAction: (() => void) | undefined;
+    onDismiss: () => void;
+  },
+) {
+  const { visibleNotice, onAction } = props;
+  return (
+    <div
+      className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-4 py-3 text-sm leading-6 text-foreground"
+      data-profile-setup-import-notice={visibleNotice.kind}
+      role="status"
+    >
+      <div className="flex min-w-0 flex-1 basis-80 items-start gap-2">
+        <span
+          aria-hidden="true"
+          className="mt-2 size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+        />
+        <p className="min-w-0 flex-1">{visibleNotice.message}</p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {visibleNotice.openNeedsYou && props.onOpenNeedsYou ? (
+          <Button onClick={props.onOpenNeedsYou} size="compact" type="button">
+            Open Needs you
+          </Button>
+        ) : null}
+        {onAction ? (
+          <Button
+            disabled={Boolean(props.importDisabledReason)}
+            onClick={onAction}
+            pending={
+              visibleNotice.kind !== "read_without_ai" &&
+              visibleNotice.kind !== "partial"
+                ? props.isImportResumePending
+                : props.isAnalyzeProfilePending
+            }
+            size="compact"
+            type="button"
+            variant="outline"
+          >
+            {visibleNotice.actionLabel}
+          </Button>
+        ) : null}
+        <Button
+          aria-label="Dismiss this notice"
+          onClick={props.onDismiss}
+          size="icon-sm"
+          type="button"
+          variant="ghost"
+        >
+          <X className="size-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function undismissedImportNotice(
+  notice: ProfileSetupImportNoticeModel | null,
+  dismissedKeys: ReadonlySet<string>,
+  visibleImportError: string | null,
+) {
+  return notice &&
+    !dismissedKeys.has(notice.key) &&
+    !readNoticeDismissed(notice.key) &&
+    // The upload's own error already says it ("Could not import your
+    // resume. <reason>"); the same reason twice is noise.
+    !visibleImportError?.includes(notice.message)
+    ? notice
+    : null;
 }
