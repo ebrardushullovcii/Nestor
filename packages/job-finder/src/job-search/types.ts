@@ -1,37 +1,15 @@
-import type { BrowserAgentPermissions } from "@nestor/contracts";
 import type {
-  CandidateProfile,
-  EligibilityConflictBehavior,
-  JobDiscoveryTarget,
-  JobSearchPreferences,
   JobSearchRecord,
   JobSearchSettingsInput,
   JobSearchStatus,
-  SourceInstructionArtifact,
-  SavedOptionFallback,
-  SavedFitAnswer,
 } from "@nestor/contracts";
 import type { JobStore } from "@nestor/db/job-store";
 
-import type { JobSearchEngine } from "./engine";
+import type { JobSearchEngine } from "./engine-contract";
+import type { JobSearchContext } from "./search-context";
 import type { AiAccessWatch } from "../shared/ai-access-watch";
 
-export interface JobSearchContext {
-  browserPermissions?: BrowserAgentPermissions;
-  readIntendedAccountEmail?: () => string | null | Promise<string | null>;
-  readBrowserPermissions?: () =>
-    | BrowserAgentPermissions
-    | Promise<BrowserAgentPermissions>;
-  profile: CandidateProfile;
-  searchPreferences: JobSearchPreferences;
-  sources: readonly JobDiscoveryTarget[];
-  sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
-  remoteCountsAsAnyLocation?: boolean;
-  eligibilityConflictBehavior?: EligibilityConflictBehavior;
-  countryOptionFallbacks?: readonly SavedOptionFallback[];
-  /** The person's confirmed saved answers: eligibility facts for fit. */
-  savedAnswers?: readonly SavedFitAnswer[];
-}
+export type { JobSearchContext } from "./search-context";
 
 export interface JobSearchRunnerDeps {
   store: JobStore;
