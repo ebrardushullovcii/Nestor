@@ -1,7 +1,10 @@
 import type { ChangeEventHandler } from "react";
 import { CheckboxField } from "../shared/checkbox-field";
 import { FieldLabel } from "@renderer/components/ui/field";
-import { ProfileInput, ProfileTextarea } from "../shared/profile-form-primitives";
+import {
+  ProfileInput,
+  ProfileTextarea,
+} from "../shared/profile-form-primitives";
 import type {
   LearnedInstructionIntelligenceSummary,
   LearnedInstructionField,

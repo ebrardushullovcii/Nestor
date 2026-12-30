@@ -1234,7 +1234,9 @@ html:has([data-window-controls]):not([data-assistant-sidebar="docked"])
     max-width: 150px;
   }
 }
-[data-kept-route="hidden"] .browser-address.is-working .browser-address-status-dot,
+[data-kept-route="hidden"]
+  .browser-address.is-working
+  .browser-address-status-dot,
 [data-kept-route="hidden"] .browser-spin {
   animation: none;
 }

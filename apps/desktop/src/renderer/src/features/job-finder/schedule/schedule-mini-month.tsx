@@ -221,10 +221,7 @@ export function UndatedDisclosure(props: {
         </span>
       </button>
       {open ? (
-        <div
-          className="flex min-h-0 flex-1 flex-col gap-1"
-          id={listId}
-        >
+        <div className="flex min-h-0 flex-1 flex-col gap-1" id={listId}>
           <ul className="grid min-h-0 flex-1 min-w-0 gap-0.5 overflow-y-auto overscroll-contain">
             {shown.map((item) => (
               // Company (wrapping up to 2 lines, never clipped) + Set date on top,

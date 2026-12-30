@@ -9,7 +9,7 @@ import {
 import { useHasOpenJobFinderOverlays } from "../shared/job-finder-overlay-ownership";
 import { focusVisibleListSearch } from "./list-search-focus";
 
-export interface UseJobFinderShellShortcutsInput {
+interface UseJobFinderShellShortcutsInput {
   isOverlayOpen: boolean;
   isSearchOpen: boolean;
   onOpenGlobalSearch: () => void;

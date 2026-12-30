@@ -49,8 +49,13 @@ function ActivityRow(props: {
           summaryClassName="px-2 py-2 hover:bg-secondary"
           summary={
             <span className="grid min-w-0 gap-1 break-words">
-              <strong className="font-semibold text-foreground tabular-nums">{item.title}</strong>
-              <span className="line-clamp-3 text-(length:--text-small) font-normal text-foreground-soft" title={detail}>
+              <strong className="font-semibold text-foreground tabular-nums">
+                {item.title}
+              </strong>
+              <span
+                className="line-clamp-3 text-(length:--text-small) font-normal text-foreground-soft"
+                title={detail}
+              >
                 {detail}
               </span>
             </span>
@@ -58,7 +63,11 @@ function ActivityRow(props: {
         >
           <ul className="grid divide-y divide-(--surface-panel-border) pl-4">
             {item.postings.map((posting) => (
-              <ActivityRow key={posting.id} item={posting} onOpen={props.onOpen} />
+              <ActivityRow
+                key={posting.id}
+                item={posting}
+                onOpen={props.onOpen}
+              />
             ))}
           </ul>
         </Disclosure>
@@ -82,7 +91,10 @@ function ActivityRow(props: {
             {item.badge}
           </StatusBadge>
         </span>
-        <span className="line-clamp-3 wrap-anywhere text-(length:--text-small) text-foreground-soft" title={detail}>
+        <span
+          className="line-clamp-3 wrap-anywhere text-(length:--text-small) text-foreground-soft"
+          title={detail}
+        >
           {detail}
         </span>
       </button>
@@ -219,7 +231,11 @@ export function ActivityPanel(props: {
     ) : (
       <ActivityPanelSkeleton />
     );
-  const { running, waiting, finished } = toActivityItems(props.feed, offline, clearedIds);
+  const { running, waiting, finished } = toActivityItems(
+    props.feed,
+    offline,
+    clearedIds,
+  );
   const { moreQueuedApplications = 0, moreQueuedResumes = 0 } = props.feed;
   const waitingCount =
     waiting.length + moreQueuedApplications + moreQueuedResumes;

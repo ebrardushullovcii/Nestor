@@ -155,8 +155,8 @@ export function CompanionUpdateBanner() {
           </p>
           {openFailed ? (
             <p className="text-xs text-foreground-soft">
-              Couldn’t open {browserLabel}. Open its extensions page yourself and
-              click Reload on Nestor Companion.
+              Couldn’t open {browserLabel}. Open its extensions page yourself
+              and click Reload on Nestor Companion.
             </p>
           ) : null}
         </div>

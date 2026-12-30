@@ -39,7 +39,7 @@ function roomBelowDestinations(region: HTMLElement | null): number {
 }
 
 /** A computer that runs Faster comfortably: 16 GB of memory and 8 cores. */
-export function isStrongComputer(device: {
+function isStrongComputer(device: {
   memoryGb?: number | undefined;
   cores?: number | undefined;
 }): boolean {
@@ -98,63 +98,7 @@ export function SpeedTip({ collapsed = false }: { collapsed?: boolean }) {
     [],
   );
 
-  useEffect(() => {
-    if (tipSeen() || inSetup) return;
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let stopListening: (() => void) | undefined;
-    const check = () => {
-      // Hosts without the bridge (tests of other screens) show no tip.
-      if (!window.nestor?.ping || !window.nestor.jobs?.run) return;
-      void Promise.all([
-        window.nestor.ping(),
-        window.nestor.jobs.run("get_settings", {}),
-        window.nestor.jobs.run("stage_counts", {}),
-      ]).then(
-        ([device, settings, counts]) => {
-          if (
-            !live ||
-            tipSeen() ||
-            !isStrongComputer(device) ||
-            speedLevelOf(settings) !== "standard" ||
-            hasCustomSpeedLimits(settings)
-          )
-            return;
-          const searched =
-            counts.found +
-              counts.hidden +
-              counts.shortlisted +
-              counts.resume +
-              counts.applied >
-            0;
-          if (!searched) {
-            // Before the first search: wait for jobs to arrive.
-            stopListening ??= window.nestor.jobs.onChange?.((change) => {
-              if (!change.stages.includes("found")) return;
-              stopListening?.();
-              stopListening = undefined;
-              timer = setTimeout(check, SHOW_AFTER_MS);
-            });
-            return;
-          }
-          // Not over a destination: a window this short shows it another time.
-          if (!fits()) return;
-          // Seen once shown: it never comes back.
-          markTipSeen();
-          setShown(true);
-        },
-        () => undefined,
-      );
-    };
-    afterFirstScreen(() => {
-      timer = setTimeout(check, SHOW_AFTER_MS);
-    });
-    return () => {
-      live = false;
-      if (timer) clearTimeout(timer);
-      stopListening?.();
-    };
-  }, [fits, inSetup]);
+  useSpeedTipEligibility({ fits, inSetup, setShown });
 
   // A window made shorter, or a sidebar opened or folded, while the note is
   // up: it leaves rather than sit over a destination.
@@ -268,4 +212,72 @@ export function SpeedTip({ collapsed = false }: { collapsed?: boolean }) {
       )}
     </div>
   );
+}
+
+function useSpeedTipEligibility({
+  fits,
+  inSetup,
+  setShown,
+}: {
+  fits: () => boolean;
+  inSetup: boolean;
+  setShown: (shown: boolean) => void;
+}) {
+  useEffect(() => {
+    if (tipSeen() || inSetup) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopListening: (() => void) | undefined;
+    const check = () => {
+      // Hosts without the bridge (tests of other screens) show no tip.
+      if (!window.nestor?.ping || !window.nestor.jobs?.run) return;
+      void Promise.all([
+        window.nestor.ping(),
+        window.nestor.jobs.run("get_settings", {}),
+        window.nestor.jobs.run("stage_counts", {}),
+      ]).then(
+        ([device, settings, counts]) => {
+          if (
+            !live ||
+            tipSeen() ||
+            !isStrongComputer(device) ||
+            speedLevelOf(settings) !== "standard" ||
+            hasCustomSpeedLimits(settings)
+          )
+            return;
+          const searched =
+            counts.found +
+              counts.hidden +
+              counts.shortlisted +
+              counts.resume +
+              counts.applied >
+            0;
+          if (!searched) {
+            // Before the first search: wait for jobs to arrive.
+            stopListening ??= window.nestor.jobs.onChange?.((change) => {
+              if (!change.stages.includes("found")) return;
+              stopListening?.();
+              stopListening = undefined;
+              timer = setTimeout(check, SHOW_AFTER_MS);
+            });
+            return;
+          }
+          // Not over a destination: a window this short shows it another time.
+          if (!fits()) return;
+          // Seen once shown: it never comes back.
+          markTipSeen();
+          setShown(true);
+        },
+        () => undefined,
+      );
+    };
+    afterFirstScreen(() => {
+      timer = setTimeout(check, SHOW_AFTER_MS);
+    });
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+      stopListening?.();
+    };
+  }, [fits, inSetup]);
 }

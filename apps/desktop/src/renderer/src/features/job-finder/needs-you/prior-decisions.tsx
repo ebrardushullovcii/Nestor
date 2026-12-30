@@ -72,7 +72,10 @@ export function PriorDecisions(props: {
             {decision.roles.length > 1 ? "those roles only" : "one role only"}):
           </p>
           {decision.prompt !== props.question.prompt ? (
-            <p className="line-clamp-2 text-foreground-muted" title={decision.prompt}>
+            <p
+              className="line-clamp-2 text-foreground-muted"
+              title={decision.prompt}
+            >
               Asked: {decision.prompt}
             </p>
           ) : null}

@@ -46,16 +46,18 @@ export function cleanFormLabel(label: string): string {
     if (parts[parts.length - 1]?.toLowerCase() !== trimmed.toLowerCase())
       parts.push(trimmed);
   }
-  const joined = (parts.join(" — ") || label.trim()).replace(/\s*[-–—=]+$/u, "");
+  const joined = (parts.join(" — ") || label.trim()).replace(
+    /\s*[-–—=]+$/u,
+    "",
+  );
   // Raw keys ("first_name", "phoneCountry") read as words.
-  const words = /^[\p{L}\d]+(?:[_.-][\p{L}\d]+)+$|^\p{Ll}+(?:\p{Lu}\p{Ll}*)+$/u.test(
-    joined,
-  )
-    ? joined
-        .replace(/[_.-]+/gu, " ")
-        .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
-        .toLowerCase()
-    : joined;
+  const words =
+    /^[\p{L}\d]+(?:[_.-][\p{L}\d]+)+$|^\p{Ll}+(?:\p{Lu}\p{Ll}*)+$/u.test(joined)
+      ? joined
+          .replace(/[_.-]+/gu, " ")
+          .replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
+          .toLowerCase()
+      : joined;
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
@@ -90,7 +92,8 @@ export function splitAnswerSheetRow(item: string): {
   });
   const marked = /^(.+?)(?::|\?)\s*(.+)$/u.exec(item);
   if (marked?.[1] && marked[2] && !/^\/\//u.test(marked[2])) {
-    const question = item.charAt(marked[1].length) === "?" ? `${marked[1]}?` : marked[1];
+    const question =
+      item.charAt(marked[1].length) === "?" ? `${marked[1]}?` : marked[1];
     return row(question, marked[2]);
   }
   const starred = /^(.+?)\s*\*\s+(.+)$/u.exec(item);

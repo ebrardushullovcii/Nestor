@@ -8,7 +8,7 @@ import {
 const MOUSE_BACK_BUTTON = 3;
 const MOUSE_FORWARD_BUTTON = 4;
 
-export interface HistoryNavigationKeyLike {
+interface HistoryNavigationKeyLike {
   altKey: boolean;
   ctrlKey: boolean;
   key: string;
@@ -17,9 +17,7 @@ export interface HistoryNavigationKeyLike {
 }
 
 /** -1 for Alt+Left, 1 for Alt+Right, otherwise null. */
-export function historyStepForKey(
-  event: HistoryNavigationKeyLike,
-): -1 | 1 | null {
+function historyStepForKey(event: HistoryNavigationKeyLike): -1 | 1 | null {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
     return null;
   }
@@ -29,7 +27,7 @@ export function historyStepForKey(
 }
 
 /** -1 for the mouse's back button, 1 for forward, otherwise null. */
-export function historyStepForMouseButton(button: number): -1 | 1 | null {
+function historyStepForMouseButton(button: number): -1 | 1 | null {
   if (button === MOUSE_BACK_BUTTON) return -1;
   if (button === MOUSE_FORWARD_BUTTON) return 1;
   return null;

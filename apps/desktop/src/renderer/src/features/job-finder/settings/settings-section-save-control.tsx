@@ -74,9 +74,7 @@ export function SettingsSectionSaveControl({
   }
 
   return (
-    <div
-      className="grid min-w-0 max-w-full justify-items-end gap-1.5"
-    >
+    <div className="grid min-w-0 max-w-full justify-items-end gap-1.5">
       {/* Once saved, the confirmation alone stands; a greyed button beside
           it said nothing more. */}
       {hasSaved && !isOutstanding ? null : (
@@ -91,37 +89,14 @@ export function SettingsSectionSaveControl({
           {buttonLabel}
         </Button>
       )}
-      {isSavePending ? null : hasFailed ? (
-        <p
-          className="min-w-0 max-w-80 break-words text-right text-xs leading-4 text-destructive"
-          data-settings-save-state="failed"
+      {!isSavePending ? (
+        <SaveFeedback
+          state={saveState}
           id={feedbackId}
-          role="status"
-        >
-          {saveState.message}
-        </p>
-      ) : hasSaved ? (
-        <p
-          className="min-w-0 max-w-80 break-words text-right text-xs leading-4 text-(--success-text)"
-          data-settings-save-state="saved"
-          id={feedbackId}
-          role="status"
-        >
-          {saveState.message}
-        </p>
-      ) : (
-        <p
-          className={
-            isOutstanding
-              ? "min-w-0 max-w-80 break-words text-right text-xs leading-4 text-foreground-soft"
-              : "sr-only"
-          }
-          data-settings-save-state={isOutstanding ? "dirty" : "clean"}
-          id={feedbackId}
-        >
-          {isOutstanding ? "Not saved yet." : "No unsaved changes."}
-        </p>
-      )}
+          hasSaved={hasSaved}
+          outstanding={isOutstanding}
+        />
+      ) : null}
       {/* When a change takes effect matters while there is one to save. */}
       {effect && !isSavePending && isOutstanding ? (
         <p
@@ -132,5 +107,49 @@ export function SettingsSectionSaveControl({
         </p>
       ) : null}
     </div>
+  );
+}
+
+function SaveFeedback({
+  state: saveState,
+  id: feedbackId,
+  hasSaved,
+  outstanding: isOutstanding,
+}: {
+  state: SettingsSectionSaveState;
+  id: string;
+  hasSaved: boolean;
+  outstanding: boolean;
+}) {
+  return saveState.status === "failed" ? (
+    <p
+      className="min-w-0 max-w-80 break-words text-right text-xs leading-4 text-destructive"
+      data-settings-save-state="failed"
+      id={feedbackId}
+      role="status"
+    >
+      {saveState.message}
+    </p>
+  ) : hasSaved ? (
+    <p
+      className="min-w-0 max-w-80 break-words text-right text-xs leading-4 text-(--success-text)"
+      data-settings-save-state="saved"
+      id={feedbackId}
+      role="status"
+    >
+      {saveState.message}
+    </p>
+  ) : (
+    <p
+      className={
+        isOutstanding
+          ? "min-w-0 max-w-80 break-words text-right text-xs leading-4 text-foreground-soft"
+          : "sr-only"
+      }
+      data-settings-save-state={isOutstanding ? "dirty" : "clean"}
+      id={feedbackId}
+    >
+      {isOutstanding ? "Not saved yet." : "No unsaved changes."}
+    </p>
   );
 }

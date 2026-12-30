@@ -18,7 +18,8 @@ function readKept(draftId: string): KeptMap {
   try {
     const raw = window.localStorage.getItem(STORAGE_PREFIX + draftId);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return {};
     const kept: KeptMap = {};
     for (const [key, value] of Object.entries(parsed)) {
       if (typeof value === "string") kept[key] = value;
@@ -60,7 +61,8 @@ export function useKeptProposals(draftId: string) {
   // Switching drafts reads that draft's marks.
   const kept = state.draftId === draftId ? state.kept : readKept(draftId);
   useEffect(() => {
-    if (state.draftId !== draftId) setState({ draftId, kept: readKept(draftId) });
+    if (state.draftId !== draftId)
+      setState({ draftId, kept: readKept(draftId) });
   }, [draftId, state.draftId]);
   const isKept = useCallback(
     (groupKey: string, fingerprint: string) => kept[groupKey] === fingerprint,
@@ -125,7 +127,9 @@ export function ProposalCardActions(props: {
         data-proposal-actions
       >
         <Button
-          aria-label={props.kept ? `Undo keep for ${subject}` : `Keep ${subject}`}
+          aria-label={
+            props.kept ? `Undo keep for ${subject}` : `Keep ${subject}`
+          }
           aria-pressed={props.kept}
           data-keep-proposal
           onClick={props.onToggleKept}
@@ -197,12 +201,7 @@ export function ProposalCardActions(props: {
           >
             {props.regenerating ? "Regenerating…" : "Regenerate"}
           </Button>
-          <Button
-            onClick={cancel}
-            size="toolbar"
-            type="button"
-            variant="ghost"
-          >
+          <Button onClick={cancel} size="toolbar" type="button" variant="ghost">
             Cancel
           </Button>
         </form>

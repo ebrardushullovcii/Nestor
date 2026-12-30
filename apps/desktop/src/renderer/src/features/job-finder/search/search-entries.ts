@@ -84,3 +84,7 @@ export function searchJobFinderEntries(
     return groupedEntries.length > 0 ? [{ entries: groupedEntries, kind }] : [];
   });
 }
+
+export function entryKey(entry: JobFinderGlobalSearchEntry): string {
+  return `${entry.kind}:${entry.id}`;
+}

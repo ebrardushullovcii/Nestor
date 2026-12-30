@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   ResumeTemplateDefinition,
   ResumeTemplateId,
@@ -40,47 +40,10 @@ export function ResumeThemePickerFull(props: {
   } = props;
   const previewBoxRef = useRef<HTMLDivElement | null>(null);
   const heroVisualTags = getResumeTemplateVisualTags(heroTemplate).slice(0, 2);
-  // The preview sits far down Settings; its sample resume is laid out only
-  // once its box comes near the screen. The box keeps a page's ratio either
-  // way, so nothing moves when it fills in.
-  const [isPreviewNear, setIsPreviewNear] = useState(
-    () => typeof IntersectionObserver === "undefined",
+  const { isPreviewNear, heroPreviewHtml } = useTemplatePreview(
+    heroTemplate.id,
+    previewBoxRef,
   );
-  // The catalog preview runs the full 2,300-line template engine. Building it
-  // inline in JSX regenerated the whole document — and forced the iframe to
-  // re-parse it — on every unrelated render of this screen, so saving the
-  // appearance theme re-rendered a resume that has nothing to do with it.
-  const heroPreviewHtml = useMemo(
-    () =>
-      isPreviewNear
-        ? renderResumeTemplateCatalogPreviewHtml(heroTemplate.id, {
-            layout: "panel",
-          })
-        : "",
-    [heroTemplate.id, isPreviewNear],
-  );
-
-  useEffect(() => {
-    const box = previewBoxRef.current;
-    if (isPreviewNear || !box) return undefined;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setIsPreviewNear(true);
-        }
-      },
-      {
-        // The page's own scroller, so the margin starts the preview a little
-        // before it scrolls into view (a viewport margin stops at its clip).
-        root: box.closest<HTMLElement>(
-          "[data-locked-screen-scroll-area], main",
-        ),
-        rootMargin: "600px 0px",
-      },
-    );
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [isPreviewNear]);
 
   return (
     <div
@@ -201,6 +164,55 @@ export function ResumeThemePickerFull(props: {
       </div>
     </div>
   );
+}
+
+function useTemplatePreview(
+  templateId: ResumeTemplateId,
+  previewBoxRef: RefObject<HTMLDivElement | null>,
+) {
+  // The preview sits far down Settings; its sample resume is laid out only
+  // once its box comes near the screen. The box keeps a page's ratio either
+  // way, so nothing moves when it fills in.
+  const [isPreviewNear, setIsPreviewNear] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  // The catalog preview runs the full 2,300-line template engine. Building it
+  // inline in JSX regenerated the whole document — and forced the iframe to
+  // re-parse it — on every unrelated render of this screen, so saving the
+  // appearance theme re-rendered a resume that has nothing to do with it.
+  const heroPreviewHtml = useMemo(
+    () =>
+      isPreviewNear
+        ? renderResumeTemplateCatalogPreviewHtml(templateId, {
+            layout: "panel",
+          })
+        : "",
+    [templateId, isPreviewNear],
+  );
+
+  useEffect(() => {
+    const box = previewBoxRef.current;
+    if (isPreviewNear || !box) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsPreviewNear(true);
+        }
+      },
+      {
+        // The page's own scroller, so the margin starts the preview a little
+        // before it scrolls into view (a viewport margin stops at its clip).
+        root: box.closest<HTMLElement>(
+          "[data-locked-screen-scroll-area], main",
+        ),
+        rootMargin: "600px 0px",
+      },
+    );
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [isPreviewNear, previewBoxRef]);
+
+  return { isPreviewNear, heroPreviewHtml };
 }
 
 /** The thumbnail document: flush paper, no rounded tinted shell. */

@@ -15,7 +15,10 @@ import {
   CalendarPopoverButton,
   type MiniMonthProps,
 } from "./schedule-mini-month";
-import type { ScheduleScope, ScheduleTypeFilter } from "../application-detail/schedule-model";
+import type {
+  ScheduleScope,
+  ScheduleTypeFilter,
+} from "../application-detail/schedule-model";
 
 const TYPE_OPTIONS: readonly { value: ScheduleTypeFilter; label: string }[] = [
   { value: "all", label: "All types" },

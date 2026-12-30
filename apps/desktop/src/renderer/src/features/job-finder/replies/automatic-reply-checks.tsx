@@ -166,12 +166,12 @@ export function AutomaticReplyChecks({
             Refresh
           </button>
         </p>
-      ) : (
-        sharedPause ? null : (
-          <p role="status" className="min-h-[21px] text-foreground-soft">
-            {schedule ? status(schedule, board, mailboxAvailability) : "Loading setting…"}
-          </p>
-        )
+      ) : sharedPause ? null : (
+        <p role="status" className="min-h-[21px] text-foreground-soft">
+          {schedule
+            ? status(schedule, board, mailboxAvailability)
+            : "Loading setting…"}
+        </p>
       )}
     </div>
   );

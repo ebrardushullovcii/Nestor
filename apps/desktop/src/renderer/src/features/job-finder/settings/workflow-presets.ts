@@ -15,7 +15,7 @@ import {
 export type WorkflowPresetId = "apply_at_scale" | "curated_high_craft";
 export type WorkflowPresetSurface = "onboarding" | "settings";
 
-export interface WorkflowPresetDefinition {
+interface WorkflowPresetDefinition {
   id: WorkflowPresetId;
   title: string;
   tagline: string;
@@ -54,7 +54,7 @@ export const WORKFLOW_PRESETS: readonly WorkflowPresetDefinition[] = [
   },
 ];
 
-export interface WorkflowPresetPatch {
+interface WorkflowPresetPatch {
   applicationDefaults: UpdateApplicationDefaultsInput;
   workspaceBehavior?: UpdateWorkspaceBehaviorInput;
   aiBehavior: UpdateAiBehaviorInput;

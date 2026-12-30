@@ -5,9 +5,7 @@ import type { HomeSummary } from "@nestor/contracts";
  * date falls in the window, whatever it stands at now. Home's header,
  * pipeline and Settings' cost per application all count this one number.
  */
-export function sentInLastThirtyDays(
-  recent: HomeSummary["recent"],
-): number {
+export function sentInLastThirtyDays(recent: HomeSummary["recent"]): number {
   return Object.entries(recent)
     .filter(([status]) => status !== "applying" && status !== "not_sent")
     .reduce((sum, [, count]) => sum + count, 0);

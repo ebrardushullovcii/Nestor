@@ -1,6 +1,8 @@
 import type { OpenApplicationResult } from "@nestor/contracts";
 
-export function openedApplicationMessage(result: OpenApplicationResult): string {
+export function openedApplicationMessage(
+  result: OpenApplicationResult,
+): string {
   if (result.reopenedStep) {
     const { current, saved } = result.reopenedStep;
     return `Answers restored. The site opened at step ${current.index} of ${current.total}. You left off at step ${saved.index}.`;

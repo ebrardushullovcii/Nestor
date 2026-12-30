@@ -7,7 +7,10 @@ import { useToast } from "@renderer/components/ui/toast";
 import { useTrackerChangeToast } from "../application-detail/application-detail";
 import { describeError } from "../application-detail/use-application";
 
-import { DateTimeFields, DEFAULT_TIME } from "../application-detail/schedule-event-fields";
+import {
+  DateTimeFields,
+  DEFAULT_TIME,
+} from "../application-detail/schedule-event-fields";
 import {
   addDays,
   dueDate,

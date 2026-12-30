@@ -12,6 +12,8 @@ import { describeStatus } from "./tracker-format";
 import {
   describeApplyReason,
   describeStructuredFailure,
+  type ApplyReasonCopy,
+  type StructuredOutcomeCopy,
 } from "../shared/apply-failure";
 import { isRecordedEmployerForm } from "./job-posting";
 import { isTrackedRoundKind } from "./event-outcome";
@@ -74,7 +76,7 @@ function applicationStopDetails({
   row: TrackerRow;
   reason: TrackerRow["reason"];
 }) {
-  const structuredOutcome =
+  const structuredOutcome: StructuredOutcomeCopy | null =
     work && (couldNotApply || endedByStop)
       ? describeStructuredFailure(work)
       : null;
@@ -88,7 +90,7 @@ function applicationStopDetails({
   // next step; a machine code never reaches the screen.
   // The site refused Nestor's browser: the page is the person's to finish.
   const handedToOwnBrowser = reason === "own_browser" || reason === "blocked";
-  const stopCopy =
+  const stopCopy: ApplyReasonCopy | null =
     endedByStop && !structuredOutcome && reason !== "declined"
       ? describeApplyReason(stopReason, "stopped")
       : null;

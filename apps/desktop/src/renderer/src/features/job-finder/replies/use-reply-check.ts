@@ -94,7 +94,8 @@ export function useReplyCheck(enabled: boolean) {
       .then((next) => {
         if (!mountedRef.current || !next || seq !== seqRef.current) return;
         setState(next);
-        if (next.status === "running" || next.ambiguousCount === 0) setAmbiguous([]);
+        if (next.status === "running" || next.ambiguousCount === 0)
+          setAmbiguous([]);
         if (next.status !== "running") setChecking(false);
       })
       .catch(() => undefined);
@@ -111,56 +112,57 @@ export function useReplyCheck(enabled: boolean) {
     if (enabled) loadStatus();
   }, [enabled, loadStatus]);
 
-  const checkReplies = useCallback(async (): Promise<CheckRepliesResult | null> => {
-    if (checking) return null;
-    const seq = ++seqRef.current;
-    setChecking(true);
-    setDismissedAt(null);
-    setState((current) => ({
-      ...current,
-      status: "running",
-      error: null,
-    }));
-    try {
-      const result = await window.nestor.tracker.run("check_replies", {});
-      if (!mountedRef.current) return result;
-      seqRef.current = Math.max(seqRef.current, seq) + 1;
-      setState(result);
-      setAmbiguous(result.ambiguous);
-      setChecking(false);
-
-      if (result.status === "unavailable" || result.status === "failed") {
-        showToast({
-          title: result.summary ?? "Couldn't check replies",
-          tone: "warning",
-        });
-      } else if (result.undoId !== null && result.updatedApplications > 0) {
-        const title = `Checked replies · updated ${result.updatedApplications} ${result.updatedApplications === 1 ? "application" : "applications"}`;
-        const ambiguousNote =
-          result.ambiguousCount > 0
-            ? `${result.ambiguousCount} ${result.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${result.ambiguousCount === 1 ? "was" : "were"} left unchanged.`
-            : undefined;
-        showChange(title, result, ambiguousNote);
-      } else {
-        showToast({
-          title: result.summary ?? "No new employer replies found.",
-          tone: result.ambiguousCount > 0 ? "warning" : "success",
-        });
-      }
-      return result;
-    } catch (error) {
-      if (mountedRef.current) {
+  const checkReplies =
+    useCallback(async (): Promise<CheckRepliesResult | null> => {
+      if (checking) return null;
+      const seq = ++seqRef.current;
+      setChecking(true);
+      setDismissedAt(null);
+      setState((current) => ({
+        ...current,
+        status: "running",
+        error: null,
+      }));
+      try {
+        const result = await window.nestor.tracker.run("check_replies", {});
+        if (!mountedRef.current) return result;
+        seqRef.current = Math.max(seqRef.current, seq) + 1;
+        setState(result);
+        setAmbiguous(result.ambiguous);
         setChecking(false);
-        setState((current) => ({
-          ...current,
-          status: "failed",
-          error: describeError(error),
-        }));
+
+        if (result.status === "unavailable" || result.status === "failed") {
+          showToast({
+            title: result.summary ?? "Couldn't check replies",
+            tone: "warning",
+          });
+        } else if (result.undoId !== null && result.updatedApplications > 0) {
+          const title = `Checked replies · updated ${result.updatedApplications} ${result.updatedApplications === 1 ? "application" : "applications"}`;
+          const ambiguousNote =
+            result.ambiguousCount > 0
+              ? `${result.ambiguousCount} ${result.ambiguousCount === 1 ? "email" : "emails"} could match multiple roles and ${result.ambiguousCount === 1 ? "was" : "were"} left unchanged.`
+              : undefined;
+          showChange(title, result, ambiguousNote);
+        } else {
+          showToast({
+            title: result.summary ?? "No new employer replies found.",
+            tone: result.ambiguousCount > 0 ? "warning" : "success",
+          });
+        }
+        return result;
+      } catch (error) {
+        if (mountedRef.current) {
+          setChecking(false);
+          setState((current) => ({
+            ...current,
+            status: "failed",
+            error: describeError(error),
+          }));
+        }
+        showToast({ title: describeError(error), tone: "warning" });
+        return null;
       }
-      showToast({ title: describeError(error), tone: "warning" });
-      return null;
-    }
-  }, [checking, showChange, showToast]);
+    }, [checking, showChange, showToast]);
 
   const isRunning = checking || state.status === "running";
   const noticeKey = state.finishedAt ?? state.startedAt ?? state.status;

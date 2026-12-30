@@ -1,15 +1,17 @@
 import { describeApplicationStatus, type JobStage } from "@nestor/contracts";
 import { STAGE_LABEL } from "../lists/job-format";
 import type { JobFinderGlobalSearchEntry } from "./search-entries";
-import { JOB_FINDER_ROUTE_PATHS, savedJobHref } from "../shared/job-finder-route-hrefs";
+import {
+  JOB_FINDER_ROUTE_PATHS,
+  savedJobHref,
+} from "../shared/job-finder-route-hrefs";
 
 /**
  * Every screen, so "set" then Enter opens Settings. The extra words are what
  * a person might type for it.
  */
 function screen(
-  id: string,
-  title: string,
+  [id, title]: readonly [id: string, title: string],
   subtitle: string,
   href: string,
   words: readonly string[],
@@ -25,59 +27,51 @@ function screen(
 }
 
 export const SCREEN_ENTRIES: readonly JobFinderGlobalSearchEntry[] = [
-  screen("home", "Home", "Your next step", "/job-finder/home", ["start"]),
+  screen(["home", "Home"], "Your next step", "/job-finder/home", ["start"]),
   screen(
-    "profile",
-    "Profile",
+    ["profile", "Profile"],
     "Experience and documents",
     JOB_FINDER_ROUTE_PATHS.profile,
     ["resume", "experience"],
   ),
   screen(
-    "job-sources",
-    "Job sites",
+    ["job-sources", "Job sites"],
     "Profile",
     JOB_FINDER_ROUTE_PATHS.profileSources,
     ["sources", "boards", "feeds"],
   ),
   screen(
-    "discovery",
-    "Find jobs",
+    ["discovery", "Find jobs"],
     "Search and triage",
     JOB_FINDER_ROUTE_PATHS.discovery,
     ["discover", "search now"],
   ),
   screen(
-    "review-queue",
-    "Shortlisted",
+    ["review-queue", "Shortlisted"],
     "Resumes and applying",
     JOB_FINDER_ROUTE_PATHS.reviewQueue,
     ["review", "approve"],
   ),
   screen(
-    "applications",
-    "Applications",
+    ["applications", "Applications"],
     "Where each application stands",
     JOB_FINDER_ROUTE_PATHS.applications,
     ["tracker", "interviews"],
   ),
   screen(
-    "schedule",
-    "Schedule",
+    ["schedule", "Schedule"],
     "Interviews, assignments and follow-ups",
     JOB_FINDER_ROUTE_PATHS.schedule,
     ["calendar", "assessments", "reminders", "deadlines", "follow ups"],
   ),
   screen(
-    "settings",
-    "Settings",
+    ["settings", "Settings"],
     "Applying, AI, appearance",
     JOB_FINDER_ROUTE_PATHS.settings,
     ["preferences", "options"],
   ),
   screen(
-    "settings-applying",
-    "Applying settings",
+    ["settings-applying", "Applying settings"],
     "Settings",
     `${JOB_FINDER_ROUTE_PATHS.settings}#settings-application-authority`,
     ["send for me", "fill in"],
@@ -170,11 +164,7 @@ export async function searchSavedJobs(
               ? ("application" as const)
               : ("job" as const),
           metadata: [],
-          subtitle: [
-            row.company,
-            row.location,
-            STAGE_LABEL[row.stage],
-          ]
+          subtitle: [row.company, row.location, STAGE_LABEL[row.stage]]
             .filter(Boolean)
             .join(" · "),
           title: row.title,

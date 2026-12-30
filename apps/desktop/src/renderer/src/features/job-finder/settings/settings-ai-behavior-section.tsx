@@ -10,10 +10,7 @@ import {
   type UpdateAiBehaviorInput,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import {
-  ChoiceCards,
-  type ChoiceCardOption,
-} from "../shared/choice-cards";
+import { ChoiceCards, type ChoiceCardOption } from "../shared/choice-cards";
 import { ToggleField } from "../shared/toggle-field";
 import { useAiBehaviorSliceSave } from "./settings-ai-behavior-draft";
 import { SettingsSectionHeading } from "./settings-section-heading";

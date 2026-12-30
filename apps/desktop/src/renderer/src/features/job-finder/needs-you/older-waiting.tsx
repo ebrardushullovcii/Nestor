@@ -78,7 +78,10 @@ export function OlderWaiting(props: {
             className="flex min-w-0 flex-wrap items-center gap-2 text-sm"
             role="status"
           >
-            <Check aria-hidden className="size-4 shrink-0 text-foreground-soft" />
+            <Check
+              aria-hidden
+              className="size-4 shrink-0 text-foreground-soft"
+            />
             <span className="min-w-0 break-words">{props.result.label}</span>
             {props.result.undoId ? (
               <Button
@@ -94,7 +97,11 @@ export function OlderWaiting(props: {
                 Undo
               </Button>
             ) : null}
-            <Button onClick={() => props.setResult(null)} size="sm" variant="ghost">
+            <Button
+              onClick={() => props.setResult(null)}
+              size="sm"
+              variant="ghost"
+            >
               Done
             </Button>
           </div>

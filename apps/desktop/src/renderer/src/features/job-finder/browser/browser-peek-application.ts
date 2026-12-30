@@ -21,7 +21,6 @@ type Check = {
  * across that gap, but never carry it over to a replacement handoff. */
 export function useBrowserApplicationCheck(state: DesktopBrowserState) {
   const [checks, setChecks] = useState<Check[]>([]);
-  const [result, setResult] = useState<{ check: Check; notice: Notice }>();
   const { activeTabId, attention, tabs } = state;
   const handoff = attention?.handoff;
   const bound = !!handoff;
@@ -46,9 +45,84 @@ export function useBrowserApplicationCheck(state: DesktopBrowserState) {
     setChecks((items) => items.filter((item) => !removed.includes(item)));
   }, [active, checks, replaced, tabs]);
 
+  const result = useApplicationCheckOutcome(check, bound, state.presentation);
+
+  async function start(resume: () => Promise<boolean>) {
+    if (!activeTabId || !attention || !handoff?.applicationId || handoff.source)
+      return;
+    const { applicationId, id: taskId } = handoff;
+    const request: Check = {
+      tabId: activeTabId,
+      applicationId,
+      taskId,
+      title: attention.title,
+    };
+    pending.current.set(activeTabId, request);
+    setChecks((items) => [
+      ...items.filter((item) => item.tabId !== activeTabId),
+      request,
+    ]);
+    const finish = (update: Pick<Check, "failure" | "jobId">) =>
+      setChecks((items) =>
+        items.map((item) => (item === request ? { ...item, ...update } : item)),
+      );
+    try {
+      const tasks = window.nestor.needsYou;
+      const need = await tasks.run("get_need", { id: taskId });
+      if (pending.current.get(activeTabId) !== request) return;
+      const row = need?.applications.find((app) => app.id === applicationId);
+      if (!row) {
+        finish({
+          failure: {
+            text: "This step is no longer waiting. Check Applications.",
+          },
+        });
+        return;
+      }
+      if (state.automationPaused && !(await resume())) {
+        finish({
+          failure: { text: "Nestor couldn’t resume. Try again.", retry: true },
+        });
+        return;
+      }
+      if (pending.current.get(activeTabId) !== request) return;
+      // check_need reports whether the task closed, not what Apply did.
+      await tasks.run("check_need", { id: taskId });
+      finish({ jobId: row.jobId });
+    } catch (error) {
+      finish({
+        failure: {
+          retry: true,
+          text: describeFailure(error, {
+            unknownSentence: "Couldn’t check right now. Try again.",
+          }).userMessage,
+        },
+      });
+    } finally {
+      if (pending.current.get(activeTabId) === request)
+        pending.current.delete(activeTabId);
+    }
+  }
+
+  const notice =
+    check?.failure ??
+    (result && result.check === check ? result.notice : checking);
+  return {
+    start,
+    current: check ? { ...check, ...notice } : null,
+    dismiss: () => setChecks((items) => items.filter((item) => item !== check)),
+  };
+}
+
+function useApplicationCheckOutcome(
+  check: Check | undefined,
+  bound: boolean,
+  presentation: DesktopBrowserState["presentation"],
+) {
+  const [result, setResult] = useState<{ check: Check; notice: Notice }>();
   useEffect(() => {
     setResult(undefined);
-    if (!check?.jobId || state.presentation === "minimized") return;
+    if (!check?.jobId || presentation === "minimized") return;
     const { jobId, applicationId, taskId } = check;
     let latest = 0;
     const refresh = async () => {
@@ -116,71 +190,7 @@ export function useBrowserApplicationCheck(state: DesktopBrowserState) {
       latest++;
       unsubscribe();
     };
-  }, [check, bound, state.presentation]);
+  }, [check, bound, presentation]);
 
-  async function start(resume: () => Promise<boolean>) {
-    if (!activeTabId || !attention || !handoff?.applicationId || handoff.source)
-      return;
-    const { applicationId, id: taskId } = handoff;
-    const request: Check = {
-      tabId: activeTabId,
-      applicationId,
-      taskId,
-      title: attention.title,
-    };
-    pending.current.set(activeTabId, request);
-    setChecks((items) => [
-      ...items.filter((item) => item.tabId !== activeTabId),
-      request,
-    ]);
-    const finish = (update: Pick<Check, "failure" | "jobId">) =>
-      setChecks((items) =>
-        items.map((item) => (item === request ? { ...item, ...update } : item)),
-      );
-    try {
-      const tasks = window.nestor.needsYou;
-      const need = await tasks.run("get_need", { id: taskId });
-      if (pending.current.get(activeTabId) !== request) return;
-      const row = need?.applications.find((app) => app.id === applicationId);
-      if (!row) {
-        finish({
-          failure: {
-            text: "This step is no longer waiting. Check Applications.",
-          },
-        });
-        return;
-      }
-      if (state.automationPaused && !(await resume())) {
-        finish({
-          failure: { text: "Nestor couldn’t resume. Try again.", retry: true },
-        });
-        return;
-      }
-      if (pending.current.get(activeTabId) !== request) return;
-      // check_need reports whether the task closed, not what Apply did.
-      await tasks.run("check_need", { id: taskId });
-      finish({ jobId: row.jobId });
-    } catch (error) {
-      finish({
-        failure: {
-          retry: true,
-          text: describeFailure(error, {
-            unknownSentence: "Couldn’t check right now. Try again.",
-          }).userMessage,
-        },
-      });
-    } finally {
-      if (pending.current.get(activeTabId) === request)
-        pending.current.delete(activeTabId);
-    }
-  }
-
-  const notice =
-    check?.failure ??
-    (result && result.check === check ? result.notice : checking);
-  return {
-    start,
-    current: check ? { ...check, ...notice } : null,
-    dismiss: () => setChecks((items) => items.filter((item) => item !== check)),
-  };
+  return result;
 }

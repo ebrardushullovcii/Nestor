@@ -178,10 +178,7 @@ export function useFindEmptyState(input: {
   return { counts, firstRead, paused, firstRowsComing, noJobsYet, empty };
 }
 
-function searchHasWork(
-  running: boolean,
-  paused: PausedSearch | null,
-) {
+function searchHasWork(running: boolean, paused: PausedSearch | null) {
   return running && !paused;
 }
 

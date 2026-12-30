@@ -92,7 +92,18 @@ export function useNeedsSelection(options: {
     return () => {
       live = false;
     };
-  }, [selection, setSelection, rows, loading, tab, text, kind, employer, key, attempt]);
+  }, [
+    selection,
+    setSelection,
+    rows,
+    loading,
+    tab,
+    text,
+    kind,
+    employer,
+    key,
+    attempt,
+  ]);
   const shown = new Set(rows.map((row) => row.id));
   const current = checked.key === key && checked.source === selection;
   return {

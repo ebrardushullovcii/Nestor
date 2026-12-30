@@ -14,7 +14,7 @@ export interface ResumeThemePickerRecommendationContext {
   totalIncludedBulletCount: number;
 }
 
-export interface ResumeThemePickerRecommendation {
+interface ResumeThemePickerRecommendation {
   templateId: ResumeTemplateId;
   reason: string;
 }
@@ -153,69 +153,17 @@ export function buildResumeThemePickerRecommendations(input: {
   > = [];
 
   for (const theme of input.themes) {
-    let score = 0;
-    let reason: string | null = null;
-
-    switch (theme.id) {
-      case "timeline_longform":
-        if (hasLongHistorySignal) {
-          score = 5;
-          reason =
-            "This draft has a long work history, so the longform timeline gives recruiters a snapshot before the full chronology.";
-        }
-        break;
-      case "technical_matrix":
-        if (isTechnicalRole) {
-          score = 4;
-          reason =
-            "This role reads technical, so the skills-first systems variant should land faster without leaving the apply-safe lane.";
-        }
-        break;
-      case "project_showcase":
-        if (context.hasProjects) {
-          score = 4;
-          reason =
-            "You already have project proof in this draft, so the proof-led layout can earn more attention early.";
-        }
-        break;
-      case "career_pivot":
-        if (
-          context.hasProjects &&
-          (isTechnicalRole || isProductOrDesignRole) &&
-          !hasLongHistorySignal
-        ) {
-          score = 4;
-          reason =
-            "The draft has bridgeable project proof, so the hybrid pivot layout connects transferable experience to the target role early.";
-        }
-        break;
-      case "credentials_focus":
-        if (
-          context.hasCertifications &&
-          (context.hasFormalEducation || isCredentialSensitiveRole)
-        ) {
-          score = 4;
-          reason =
-            "Formal proof matters here, so moving certifications and education higher can improve trust quickly.";
-        }
-        break;
-      case "compact_exec":
-        if (hasDenseSignal) {
-          score = 3;
-          reason =
-            "This draft is dense, and the tighter executive variant keeps more signal visible before page pressure becomes a problem.";
-        }
-        break;
-      case "modern_split":
-        if (isProductOrDesignRole && !isTechnicalRole) {
-          score = 2;
-          reason =
-            "The role leans product or design, so the sharper summary-led variant may read as more intentional.";
-        }
-        break;
-      default:
-        break;
-    }
+    const { score, reason } = scoreResumeTheme(theme.id, context, {
+      canFeaturePivot:
+        context.hasProjects &&
+        (isTechnicalRole || isProductOrDesignRole) &&
+        !hasLongHistorySignal,
+      hasDenseSignal,
+      hasLongHistorySignal,
+      isTechnicalRole,
+      isProductOrDesignRole,
+      isCredentialSensitiveRole,
+    });
 
     if (score > 0 && reason) {
       scoredRecommendations.push({
@@ -250,4 +198,87 @@ export function buildResumeThemePickerRecommendations(input: {
     )
     .slice(0, 3)
     .map(({ templateId, reason }) => ({ templateId, reason }));
+}
+
+function scoreResumeTheme(
+  id: ResumeTemplateDefinition["id"],
+  context: ResumeThemePickerRecommendationContext,
+  signals: {
+    canFeaturePivot: boolean;
+    hasDenseSignal: boolean;
+    hasLongHistorySignal: boolean;
+    isTechnicalRole: boolean;
+    isProductOrDesignRole: boolean;
+    isCredentialSensitiveRole: boolean;
+  },
+) {
+  const {
+    canFeaturePivot,
+    hasDenseSignal,
+    hasLongHistorySignal,
+    isTechnicalRole,
+    isProductOrDesignRole,
+    isCredentialSensitiveRole,
+  } = signals;
+  let score = 0;
+  let reason: string | null = null;
+
+  switch (id) {
+    case "timeline_longform":
+      if (hasLongHistorySignal) {
+        score = 5;
+        reason =
+          "This draft has a long work history, so the longform timeline gives recruiters a snapshot before the full chronology.";
+      }
+      break;
+    case "technical_matrix":
+      if (isTechnicalRole) {
+        score = 4;
+        reason =
+          "This role reads technical, so the skills-first systems variant should land faster without leaving the apply-safe lane.";
+      }
+      break;
+    case "project_showcase":
+      if (context.hasProjects) {
+        score = 4;
+        reason =
+          "You already have project proof in this draft, so the proof-led layout can earn more attention early.";
+      }
+      break;
+    case "career_pivot":
+      if (canFeaturePivot) {
+        score = 4;
+        reason =
+          "The draft has bridgeable project proof, so the hybrid pivot layout connects transferable experience to the target role early.";
+      }
+      break;
+    case "credentials_focus":
+      if (
+        context.hasCertifications &&
+        (context.hasFormalEducation || isCredentialSensitiveRole)
+      ) {
+        score = 4;
+        reason =
+          "Formal proof matters here, so moving certifications and education higher can improve trust quickly.";
+      }
+      break;
+    case "compact_exec":
+      if (hasDenseSignal) {
+        score = 3;
+        reason =
+          "This draft is dense, and the tighter executive variant keeps more signal visible before page pressure becomes a problem.";
+      }
+      break;
+    case "modern_split":
+      if (isProductOrDesignRole && !isTechnicalRole) {
+        score = 2;
+        reason =
+          "The role leans product or design, so the sharper summary-led variant may read as more intentional.";
+      }
+      break;
+    default:
+      break;
+  }
+
+  return { score, reason };
 }

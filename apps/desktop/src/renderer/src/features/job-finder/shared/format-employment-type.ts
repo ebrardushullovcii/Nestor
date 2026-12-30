@@ -44,7 +44,9 @@ export function formatEmploymentType(
   // Already written for people ("Full-time, permanent", "Contract to hire").
   const isMachineValue =
     /^[A-Za-z0-9_-]+$/u.test(text) &&
-    (text.includes("_") || text === text.toLowerCase() || text === text.toUpperCase());
+    (text.includes("_") ||
+      text === text.toLowerCase() ||
+      text === text.toUpperCase());
   if (!isMachineValue) return text;
 
   const lower = text.toLowerCase();

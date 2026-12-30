@@ -11,10 +11,12 @@ function comesBefore(a: LinkedJob, b: LinkedJob, sort: JobSort) {
       : a.id > b.id;
   if (sort === "best_fit") {
     const earlier = (row: LinkedJob) =>
-      row.stage === "shortlisted" && row.resume?.state === "failed" &&
+      row.stage === "shortlisted" &&
+      row.resume?.state === "failed" &&
       Boolean(row.resume.postingResult);
     if (earlier(a) !== earlier(b)) return earlier(b);
-    if (a.fitScore !== b.fitScore) return (a.fitScore ?? -1) > (b.fitScore ?? -1);
+    if (a.fitScore !== b.fitScore)
+      return (a.fitScore ?? -1) > (b.fitScore ?? -1);
     const freshA = a.postedAt ?? a.foundAt;
     const freshB = b.postedAt ?? b.foundAt;
     if (freshA !== freshB) return freshA > freshB;
@@ -36,7 +38,9 @@ export function linkedJobOrder<Row extends LinkedJob>(
   const linked = rows[0];
   if (!linked || linked.id !== linkedId || rows.length === 1)
     return { rows, pinned: false };
-  const at = rows.findIndex((row, i) => i > 0 && comesBefore(linked, row, sort));
+  const at = rows.findIndex(
+    (row, i) => i > 0 && comesBefore(linked, row, sort),
+  );
   if (at === 1) return { rows, pinned: false };
   if (at === -1 && hasMore) return { rows, pinned: true };
   const ordered = rows.slice(1);

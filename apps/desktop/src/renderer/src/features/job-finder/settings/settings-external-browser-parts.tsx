@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import type {
   BrowserCompanionBridge,
   CompanionPairedBrowser,
@@ -8,16 +8,9 @@ import type {
 } from "@nestor/contracts";
 import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@renderer/components/ui/select";
+
 import { cn } from "@renderer/lib/cn";
 import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
-import { SettingsRow } from "@renderer/components/settings-row";
 
 export type Tone = "positive" | "warning" | "neutral" | "danger";
 export type Feedback = { tone: Tone; text: string } | null;
@@ -304,79 +297,6 @@ export function PairedBrowserRow(props: {
 }
 
 /** Which installed browser and profile Nestor opens applications in. */
-export function ProfilePickerRow(props: {
-  profiles: readonly DetectedExternalBrowserProfile[];
-  selected: DetectedExternalBrowserProfile | undefined;
-  loading: boolean;
-  onChoose: (key: string) => void;
-}) {
-  const labelId = useId();
-  return (
-    <SettingsRow
-      label="Your browser"
-      labelId={labelId}
-      description="The browser and profile Nestor should use when an application runs outside the built-in browser."
-      footer={
-        props.selected?.isDefaultSystemBrowser ? (
-          // A note, not a callout: body text beside a small info dot, as the
-          // AI status line does, never a full-width tinted box (C2).
-          <p
-            className="flex items-start gap-2 text-(length:--text-small) leading-5 text-foreground-soft"
-            data-testid="external-browser-daily-hint"
-          >
-            <span
-              aria-hidden="true"
-              className="mt-2 size-1.5 shrink-0 rounded-full bg-(--info-text)"
-            />
-            <span>
-              This is your daily default browser — Nestor tabs will open in the
-              background, or pick a separate Chrome profile instead.
-            </span>
-          </p>
-        ) : null
-      }
-      control={
-        props.profiles.length === 0 ? (
-          <p className="max-w-64 text-(length:--text-small) leading-5 text-foreground-soft">
-            {props.loading
-              ? "Looking for browsers…"
-              : "No supported browsers found on this computer."}
-          </p>
-        ) : (
-          <Select
-            onValueChange={props.onChoose}
-            {...(props.selected ? { value: props.selected.key } : {})}
-          >
-            <SelectTrigger
-              aria-labelledby={labelId}
-              className="w-80"
-              {...(props.selected
-                ? { title: profileOptionLabel(props.selected) }
-                : {})}
-            >
-              <SelectValue placeholder="Choose a browser…" />
-            </SelectTrigger>
-            <SelectContent>
-              {props.profiles.map((profile) => (
-                <SelectItem key={profile.key} value={profile.key}>
-                  <span className="min-w-0 truncate">
-                    {profileOptionLabel(profile)}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )
-      }
-    />
-  );
-}
-
-/**
- * The three places an application can run, as pressable cards. Pressed
- * buttons rather than radios: App & device keeps one picker semantics, the
- * same as Appearance and Speed.
- */
 export function ModePicker(props: {
   value: ExternalBrowserMode;
   connected: boolean;

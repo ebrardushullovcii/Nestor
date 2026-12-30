@@ -1,249 +1,29 @@
-import type {
-  DailyRunState,
-  JobFinderSettings,
-  UpdateAiBehaviorInput,
-  UpdateApplicationDefaultsInput,
-  UpdateWorkspaceBehaviorInput,
-} from "@nestor/contracts";
 import { Check, Sparkles, Zap } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
 
 import { cn } from "@renderer/lib/cn";
-import { describeFailure } from "../shared/describe-failure";
-import {
-  WORKFLOW_PRESETS,
-  detectActiveWorkflowPreset,
-  resolveCurrentResumeApproach,
-  resolveWorkflowPresetPatch,
-  type WorkflowPresetId,
-  type WorkflowPresetSurface,
-} from "./workflow-presets";
 
-type SaveFeedback = {
-  status: "idle" | "saving" | "saved" | "failed";
-  message: string | null;
-};
+import { WORKFLOW_PRESETS } from "./workflow-presets";
+
+import type { WorkflowPresetPickerProps } from "./workflow-preset-picker-props";
+import { useWorkflowPreset } from "./use-workflow-preset";
 
 /**
  * 1-click Dual-Persona starting setups for Onboarding and Settings > Applying.
  * Populates ordinary editable Settings only — zero rigid mode locks and zero
  * withheld tools (ADR 0079).
  */
-export function WorkflowPresetPicker(props: {
-  surface: WorkflowPresetSurface;
-  settings?: JobFinderSettings | null;
-  onUpdateApplicationDefaults?: (
-    input: UpdateApplicationDefaultsInput,
-  ) => Promise<boolean | void> | void;
-  onUpdateAiBehavior?: (
-    input: UpdateAiBehaviorInput,
-  ) => Promise<boolean | void> | void;
-  onUpdateWorkspaceBehavior?: (
-    input: UpdateWorkspaceBehaviorInput,
-  ) => Promise<boolean | void> | void;
-  className?: string;
-}) {
+
+export function WorkflowPresetPicker(props: WorkflowPresetPickerProps) {
   const { surface } = props;
-  const [loadedSettings, setLoadedSettings] =
-    useState<JobFinderSettings | null>(props.settings ?? null);
-  const [dailyRun, setDailyRun] = useState<DailyRunState | null>(null);
-  const [tailoringMode, setTailoringMode] = useState<
-    "conservative" | "balanced" | "aggressive" | null
-  >(null);
-  const [savingId, setSavingId] = useState<WorkflowPresetId | null>(null);
-  const [feedback, setFeedback] = useState<SaveFeedback>({
-    status: "idle",
-    message: null,
-  });
-
-  const hasSettingsProp = props.settings !== undefined;
-  const effectiveSettings = hasSettingsProp ? props.settings! : loadedSettings;
-  const currentApproach = resolveCurrentResumeApproach(
+  const {
     effectiveSettings,
-    tailoringMode,
-  );
-  const mountedRef = useRef(true);
-
-  const refreshAuxiliaryState = useCallback(async () => {
-    const nestor = window.nestor as Partial<typeof window.nestor> | undefined;
-    if (!hasSettingsProp && nestor?.jobs?.run) {
-      try {
-        const nextSettings = await nestor.jobs.run("get_settings", {});
-        if (mountedRef.current && nextSettings && typeof nextSettings === "object") {
-          setLoadedSettings(nextSettings);
-        }
-      } catch {
-        // Ignore in minimal test harnesses without full settings bridge.
-      }
-    }
-    if (nestor?.jobs?.run) {
-      try {
-        const goals = await nestor.jobs.run("get_profile_goals", {});
-        const nextTailoringMode =
-          goals &&
-          typeof goals === "object" &&
-          "tailoringMode" in goals &&
-          (goals.tailoringMode === "conservative" ||
-            goals.tailoringMode === "balanced" ||
-            goals.tailoringMode === "aggressive")
-            ? goals.tailoringMode
-            : null;
-        if (mountedRef.current) {
-          setTailoringMode(nextTailoringMode);
-        }
-      } catch {
-        // Ignore when goals bridge is unavailable.
-      }
-    }
-    if (nestor?.dailyRun?.getState) {
-      try {
-        const nextDaily = await nestor.dailyRun.getState();
-        if (mountedRef.current) setDailyRun(nextDaily);
-      } catch {
-        // Ignore when dailyRun bridge is unavailable.
-      }
-    }
-  }, [hasSettingsProp]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    const nestor = window.nestor as Partial<typeof window.nestor> | undefined;
-    void refreshAuxiliaryState();
-    const offJobs = nestor?.jobs?.onChange?.((change) => {
-      if (change.cause === "settings" || change.cause === "profile") {
-        void refreshAuxiliaryState();
-      }
-    });
-    const offDaily = nestor?.dailyRun?.onChange?.((next) => {
-      if (mountedRef.current) setDailyRun(next);
-    });
-    return () => {
-      mountedRef.current = false;
-      offJobs?.();
-      offDaily?.();
-    };
-  }, [refreshAuxiliaryState]);
-
-  const activePreset = detectActiveWorkflowPreset({
-    settings: effectiveSettings,
     dailyRun,
-    currentResumeApproach: currentApproach,
-  });
-
-  const applyPreset = async (presetId: WorkflowPresetId) => {
-    if (savingId !== null) return;
-    setSavingId(presetId);
-    setFeedback({ status: "saving", message: null });
-
-    const nestor = window.nestor as Partial<typeof window.nestor> | undefined;
-    const patch = resolveWorkflowPresetPatch(presetId, {
-      surface,
-      currentResumeApproach: currentApproach,
-    });
-
-    try {
-      // 1. Application automation mode (Send for me / Fill in for me)
-      if (props.onUpdateApplicationDefaults) {
-        const saved = await props.onUpdateApplicationDefaults(
-          patch.applicationDefaults,
-        );
-        if (saved === false) {
-          throw new Error("Could not save application mode.");
-        }
-      } else if (nestor?.jobs?.run) {
-        const updated = await nestor.jobs.run("patch_settings", {
-          fields: {
-            applicationAutomationMode:
-              patch.applicationDefaults.applicationAutomationMode,
-          },
-        });
-        if (updated && typeof updated === "object") {
-          setLoadedSettings(updated);
-        }
-      }
-
-      // 2. Write resumes on shortlist (only when the preset sets it, e.g. Curated high-craft)
-      if (patch.workspaceBehavior) {
-        if (props.onUpdateWorkspaceBehavior) {
-          const saved = await props.onUpdateWorkspaceBehavior(
-            patch.workspaceBehavior,
-          );
-          if (saved === false) {
-            throw new Error("Could not save resume shortlist setting.");
-          }
-        } else if (nestor?.jobs?.run) {
-          const updated = await nestor.jobs.run("patch_settings", {
-            fields: {
-              writeResumesOnShortlist:
-                patch.workspaceBehavior.writeResumesOnShortlist,
-            },
-          });
-          if (updated && typeof updated === "object") {
-            setLoadedSettings(updated);
-          }
-        }
-      }
-
-      // 3. Search selectivity + resume tailoring level (preserving Settings choice when asked)
-      if (props.onUpdateAiBehavior) {
-        const saved = await props.onUpdateAiBehavior(patch.aiBehavior);
-        if (saved === false) {
-          throw new Error("Could not save search selectivity or resume level.");
-        }
-      } else if (nestor?.jobs?.run) {
-        if (patch.resumeApproach) {
-          const approachResult = await nestor.jobs.run("set_resume_approach", {
-            approach: patch.resumeApproach,
-          });
-          if (approachResult?.settings) {
-            setLoadedSettings(approachResult.settings);
-          }
-        }
-        const selectivity = patch.aiBehavior.aiBehavior?.jobSearch?.selectivity;
-        if (selectivity) {
-          const updated = await nestor.jobs.run("patch_settings", {
-            fields: {
-              "aiBehavior.jobSearch.selectivity": selectivity,
-            },
-          });
-          if (updated && typeof updated === "object") {
-            setLoadedSettings(updated);
-          }
-        }
-      }
-
-      if (
-        patch.resumeApproach &&
-        patch.resumeApproach !== "original_resume"
-      ) {
-        setTailoringMode(patch.resumeApproach);
-      }
-
-      // 4. Daily run schedule & fit defaults (never imposes an implicit send cap)
-      if (nestor?.dailyRun?.update) {
-        const updatedDaily = await nestor.dailyRun.update(patch.dailyRun);
-        setDailyRun(updatedDaily);
-      }
-
-      const label =
-        WORKFLOW_PRESETS.find((preset) => preset.id === presetId)?.title ??
-        "preset";
-      setFeedback({
-        status: "saved",
-        message: `Applied “${label}”. Every setting stays freely editable.`,
-      });
-    } catch (error) {
-      setFeedback({
-        status: "failed",
-        message: describeFailure(error, {
-          unknownSentence: "Could not apply that preset. Try again.",
-        }).userMessage,
-      });
-    } finally {
-      setSavingId(null);
-    }
-  };
-
+    activePreset,
+    savingId,
+    currentApproach,
+    feedback,
+    applyPreset,
+  } = useWorkflowPreset(props);
   return (
     <section
       aria-labelledby={`workflow-presets-heading-${surface}`}
@@ -256,9 +36,7 @@ export function WorkflowPresetPicker(props: {
       data-workflow-presets={surface}
     >
       <div className="grid gap-1">
-        <div
-          className="flex flex-wrap items-center justify-between gap-2"
-        >
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h4
             className="text-sm font-semibold text-foreground"
             id={`workflow-presets-heading-${surface}`}
@@ -277,9 +55,7 @@ export function WorkflowPresetPicker(props: {
         </p>
       </div>
 
-      <div
-        className="grid gap-2.5 sm:grid-cols-2"
-      >
+      <div className="grid gap-2.5 sm:grid-cols-2">
         {WORKFLOW_PRESETS.map((preset) => {
           const isActive = activePreset === preset.id;
           const isBusy = savingId === preset.id;

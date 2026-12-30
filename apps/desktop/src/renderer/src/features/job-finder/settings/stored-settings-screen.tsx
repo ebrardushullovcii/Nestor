@@ -3,15 +3,9 @@ import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
 import { useNavigate } from "react-router-dom";
 import type { DesktopBrowserState } from "@nestor/contracts";
 import { ListReadError } from "../lists";
-import {
-  SettingsFooter,
-  type SettingsSaveNote,
-} from "./settings-footer";
+import { SettingsFooter, type SettingsSaveNote } from "./settings-footer";
 import { SettingsLayout } from "./settings-layout";
-import {
-  SettingsScreen,
-  useSettingsPane,
-} from "./settings-screen";
+import { SettingsScreen, useSettingsPane } from "./settings-screen";
 import { listLocalResumeTemplates } from "../../../../../shared/job-finder-resume-catalog";
 import { ScreenReadWarning } from "../lists/screen-read-warning";
 import { useStoredSettings } from "../shared/use-stored-settings";
@@ -23,15 +17,14 @@ interface BrowserStateCacheEntry {
   json: string;
 }
 
-const browserStateCacheByBridge = new WeakMap<
-  object,
-  BrowserStateCacheEntry
->();
+const browserStateCacheByBridge = new WeakMap<object, BrowserStateCacheEntry>();
 
 function useBrowserState(): DesktopBrowserState | null {
   const [state, setState] = useState<DesktopBrowserState | null>(() => {
     const browser = window.nestor?.browser;
-    return browser ? (browserStateCacheByBridge.get(browser)?.value ?? null) : null;
+    return browser
+      ? (browserStateCacheByBridge.get(browser)?.value ?? null)
+      : null;
   });
   const shownRef = useRef(false);
   const loadedRef = useRef(false);

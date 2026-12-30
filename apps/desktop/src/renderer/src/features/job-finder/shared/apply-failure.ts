@@ -1,7 +1,7 @@
 import type { ApplicationDetails } from "@nestor/contracts";
 import { classifyFailure, plainBrowserFailureText } from "./describe-failure";
 
-interface StructuredOutcomeCopy {
+export interface StructuredOutcomeCopy {
   kind:
     | "employer_refusal"
     | "software_error"
@@ -147,7 +147,7 @@ function browserReason(text: string): string | null {
   return plain.message.split(/(?<=[.!?])\s+/u, 1)[0]!.trim() || GENERIC;
 }
 
-interface ApplyReasonCopy {
+export interface ApplyReasonCopy {
   cause: string;
   /** What the person can do next, in the words of the buttons beside it. */
   recovery: string | null;

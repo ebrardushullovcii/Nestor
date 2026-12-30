@@ -13,22 +13,25 @@ import {
 import { cn } from "@renderer/lib/cn";
 import type { SettingsPaneId } from "./settings-section-anchor";
 
-const PANES: readonly { id: SettingsPaneId; label: string; Icon: LucideIcon }[] =
-  (
-    [
-      ["ai-behavior", Sparkles],
-      ["application-defaults", FileText],
-      ["application-authority", Send],
-      ["app-device", Monitor],
-    ] as const satisfies readonly (readonly [
-      JobFinderSettingsSection,
-      LucideIcon,
-    ])[]
-  ).map(([section, Icon]) => ({
-    id: `settings-${section}`,
-    label: JOB_FINDER_SETTINGS_SECTIONS[section].label,
-    Icon,
-  }));
+const PANES: readonly {
+  id: SettingsPaneId;
+  label: string;
+  Icon: LucideIcon;
+}[] = (
+  [
+    ["ai-behavior", Sparkles],
+    ["application-defaults", FileText],
+    ["application-authority", Send],
+    ["app-device", Monitor],
+  ] as const satisfies readonly (readonly [
+    JobFinderSettingsSection,
+    LucideIcon,
+  ])[]
+).map(([section, Icon]) => ({
+  id: `settings-${section}`,
+  label: JOB_FINDER_SETTINGS_SECTIONS[section].label,
+  Icon,
+}));
 
 /**
  * The inside of the Settings popup: sections on the left (across the top

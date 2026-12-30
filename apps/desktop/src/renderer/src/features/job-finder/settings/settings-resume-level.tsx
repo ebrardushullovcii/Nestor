@@ -5,10 +5,7 @@ import type {
   TailoringMode,
 } from "@nestor/contracts";
 
-import {
-  ChoiceCards,
-  type ChoiceCardOption,
-} from "../shared/choice-cards";
+import { ChoiceCards, type ChoiceCardOption } from "../shared/choice-cards";
 import {
   RESUME_APPROACH_OPTIONS,
   STRONG_REWRITE_WARNING,
@@ -63,8 +60,8 @@ const tailoringModeCache = createReadCache<TailoringMode>();
 function useSavedResumeLevel(
   settings: JobFinderSettings,
 ): ResumeApproach | null {
-  const [tailoringMode, setTailoringMode] = useState<TailoringMode | null>(
-    () => tailoringModeCache.read(window.nestor?.jobs),
+  const [tailoringMode, setTailoringMode] = useState<TailoringMode | null>(() =>
+    tailoringModeCache.read(window.nestor?.jobs),
   );
   useEffect(() => {
     const jobs = window.nestor?.jobs;
@@ -129,22 +126,16 @@ export function SettingsResumeLevel(props: {
       setSaveFailed(true);
     };
     try {
-      void Promise.resolve(props.onUpdateResumeApproach(next)).then(
-        (ok) => {
-          if (ok === false) revert();
-        },
-        revert,
-      );
+      void Promise.resolve(props.onUpdateResumeApproach(next)).then((ok) => {
+        if (ok === false) revert();
+      }, revert);
     } catch {
       revert();
     }
   };
 
   return (
-    <div
-      className="grid min-w-0 gap-3"
-      data-settings-resume-level
-    >
+    <div className="grid min-w-0 gap-3" data-settings-resume-level>
       {shown ? (
         <ChoiceCards
           aria-label="Resume level"
@@ -154,7 +145,10 @@ export function SettingsResumeLevel(props: {
           value={shown}
         />
       ) : (
-        <p className="text-(length:--text-small) text-foreground-soft" role="status">
+        <p
+          className="text-(length:--text-small) text-foreground-soft"
+          role="status"
+        >
           Reading your resume level…
         </p>
       )}

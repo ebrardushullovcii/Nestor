@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { useClearBrowserReconnectError } from "./use-companion-reconnect-clear";
-import { workThrough, type SiteCheck, type WorkItem } from "../shared/work-through";
+import {
+  workThrough,
+  type SiteCheck,
+  type WorkItem,
+} from "../shared/work-through";
 
 /**
  * A job site search could not read until the person finishes a sign-in or

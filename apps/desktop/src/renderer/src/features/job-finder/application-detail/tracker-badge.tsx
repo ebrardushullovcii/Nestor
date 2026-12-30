@@ -25,7 +25,10 @@ export function TrackerBadge(props: {
   if (label !== UNCONFIRMED.label) return badge;
   return (
     <HintTip content={UNCONFIRMED.hint}>
-      <span className="inline-flex min-w-0 rounded-(--radius-badge) focus-ring" tabIndex={props.detail ? 0 : undefined}>
+      <span
+        className="inline-flex min-w-0 rounded-(--radius-badge) focus-ring"
+        tabIndex={props.detail ? 0 : undefined}
+      >
         {badge}
       </span>
     </HintTip>
