@@ -1,3 +1,5 @@
+import type { Dispatch, SetStateAction } from "react";
+
 import type {
   ResumeCommandOutputs,
   ResumeDraft,
@@ -32,7 +34,7 @@ export interface ResumeEditorFocusRequest extends ResumePreviewTarget {
  * preview (`focusRequest`) opens its section, scrolls to its field and puts
  * the caret there.
  */
-export function ResumeEditor(props: {
+interface ResumeEditorProps {
   draft: ResumeDraft;
   disabled: boolean;
   onChange: (draft: ResumeDraft, field?: string) => void;
@@ -41,7 +43,9 @@ export function ResumeEditor(props: {
   focusRequest?: ResumeEditorFocusRequest | null | undefined;
   /** The field that took focus, so the preview can outline it. */
   onActiveTargetChange?: ((targetId: string) => void) | undefined;
-}) {
+}
+
+export function ResumeEditor(props: ResumeEditorProps) {
   const { draft } = props;
   const [openSectionId, setOpenSectionId] = useState<string | null>(
     draft.sections[0]?.id ?? null,
@@ -145,29 +149,7 @@ export function ResumeEditor(props: {
         props.className,
       )}
     >
-      {props.templates.length > 1 ? (
-        <label className="flex items-center gap-2 px-1 pt-2 pb-3 text-sm text-foreground-soft">
-          Template
-          <select
-            className="h-8 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-sm text-foreground"
-            disabled={props.disabled}
-            onChange={(event) => {
-              const template = props.templates.find(
-                (entry) => entry.id === event.target.value,
-              );
-              if (template)
-                props.onChange({ ...draft, templateId: template.id });
-            }}
-            value={draft.templateId}
-          >
-            {props.templates.map((template) => (
-              <option key={template.id} value={template.id}>
-                {template.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
+      {<ResumeTemplateField props={props} draft={draft} />}
       <ResumeIdentityEditor
         disabled={props.disabled}
         identity={draft.identity}
@@ -177,6 +159,87 @@ export function ResumeEditor(props: {
         }
         selectionKey={active?.key ?? 0}
       />
+      {
+        <ResumeEditorSections
+          draft={draft}
+          props={props}
+          openSectionId={openSectionId}
+          selected={selected}
+          changeSection={changeSection}
+          deleteSection={deleteSection}
+          moveSection={moveSection}
+          select={select}
+          setOpenSectionId={setOpenSectionId}
+          active={active}
+        />
+      }
+      <ResumeAddSectionControl
+        disabled={props.disabled}
+        existingSections={draft.sections}
+        onAdd={addSection}
+      />
+    </div>
+  );
+}
+
+function ResumeTemplateField({
+  props,
+  draft,
+}: {
+  props: Parameters<typeof ResumeEditor>[0];
+  draft: ResumeDraft;
+}) {
+  return props.templates.length > 1 ? (
+    <label className="flex items-center gap-2 px-1 pt-2 pb-3 text-sm text-foreground-soft">
+      Template
+      <select
+        className="h-8 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-sm text-foreground"
+        disabled={props.disabled}
+        onChange={(event) => {
+          const template = props.templates.find(
+            (entry) => entry.id === event.target.value,
+          );
+          if (template) props.onChange({ ...draft, templateId: template.id });
+        }}
+        value={draft.templateId}
+      >
+        {props.templates.map((template) => (
+          <option key={template.id} value={template.id}>
+            {template.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  ) : null;
+}
+
+interface ResumeEditorSectionsProps {
+  draft: ResumeDraft;
+  props: Parameters<typeof ResumeEditor>[0];
+  openSectionId: string | null;
+  selected: { sectionId: string | null; entryId: string | null };
+  changeSection: (next: ResumeDraftSection) => void;
+  deleteSection: (sectionId: string) => void;
+  moveSection: (index: number, delta: number) => void;
+  select: (sectionId: string, entryId: string | null) => void;
+  setOpenSectionId: Dispatch<SetStateAction<string | null>>;
+  active: ResumeEditorFocusRequest | null;
+}
+
+function ResumeEditorSections({
+  draft,
+  props,
+  openSectionId,
+  selected,
+  changeSection,
+  deleteSection,
+  moveSection,
+  select,
+  setOpenSectionId,
+  active,
+}: ResumeEditorSectionsProps) {
+  return (
+    <>
       {draft.sections.map((section, index) => (
         <ResumeSectionEditor
           disabled={props.disabled}
@@ -214,11 +277,6 @@ export function ResumeEditor(props: {
           workHistoryReviewSuggestions={[]}
         />
       ))}
-      <ResumeAddSectionControl
-        disabled={props.disabled}
-        existingSections={draft.sections}
-        onAdd={addSection}
-      />
-    </div>
+    </>
   );
 }

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useToast } from "@renderer/components/ui/toast";
 
 /** The imported resume file the Original level sends as it is. */
-export interface OriginalFile {
+interface OriginalFile {
   id: string;
   fileName: string;
   fileType: string;
@@ -13,7 +13,7 @@ export interface OriginalFile {
   importedAt: string;
 }
 
-export interface OriginalResumeFileState {
+interface OriginalResumeFileState {
   file: OriginalFile | null;
   /** Read once; null while reading or when there is no saved file. */
   status: "idle" | "loading" | "ready" | "missing";

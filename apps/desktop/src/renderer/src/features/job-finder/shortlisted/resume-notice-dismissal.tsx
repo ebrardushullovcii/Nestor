@@ -43,12 +43,6 @@ export function useResumeNoticeDismissals() {
 }
 
 /** Tests start from no closed notices. */
-export function resetResumeNoticeDismissals() {
-  dismissed.clear();
-  version += 1;
-  for (const listener of listeners) listener();
-}
-
 /** The × on a resume pane notice, as on Shortlisted's own notices. */
 export function ResumeNoticeDismissButton(props: {
   /** What the notice is, after "Dismiss": "stale resume notice". */

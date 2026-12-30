@@ -1,10 +1,12 @@
+import { useIdentityFieldFocus } from "./use-resume-identity-field-focus";
+
 import type { ResumeDraftIdentity } from "@nestor/contracts";
 import { getResumeIdentityTargetId } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 // Keep exactly what the person typed while they type: a trailing space is the
 // separator before the next word. Fields are trimmed when they lose focus.
@@ -125,98 +127,7 @@ export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
   // <details>, leaving focus on the body. Open the element itself first, then
   // focus in the same commit, and check again on the next frame in case the
   // pane that held focus was hidden after it.
-  useLayoutEffect(() => {
-    const targetId = props.selectedTargetId;
-    if (!targetId?.startsWith("identity:")) {
-      return;
-    }
-
-    setIsOpen(true);
-
-    const focusTarget = () => {
-      const container = containerRef.current;
-      if (!container) {
-        return null;
-      }
-      if (!container.open) {
-        container.open = true;
-      }
-      const target = container.querySelector<HTMLElement>(
-        `[data-resume-editor-target="${targetId}"]`,
-      );
-      if (target && document.activeElement !== target) {
-        target.focus({ preventScroll: true });
-      }
-      return target;
-    };
-
-    focusTarget();
-
-    const alignScroll = (target: HTMLElement, container: HTMLElement) => {
-      const scrollRegion =
-        container.closest<HTMLElement>(
-          "[data-resume-workspace-scroll-region]",
-        ) ??
-        container.closest<HTMLElement>("[data-resume-editor-scroll-region]") ??
-        container.closest<HTMLElement>("[data-resume-preview-scroll-region]");
-      if (!scrollRegion) {
-        return;
-      }
-
-      const regionTop = scrollRegion.scrollTop;
-      const regionBottom = regionTop + scrollRegion.clientHeight;
-      const regionRect = scrollRegion.getBoundingClientRect();
-      const targetRect = target.getBoundingClientRect();
-      const targetTop =
-        scrollRegion.scrollTop + targetRect.top - regionRect.top;
-      const targetBottom = targetTop + targetRect.height;
-
-      if (targetTop < regionTop) {
-        scrollRegion.scrollTop = Math.max(0, targetTop - 24);
-        return;
-      }
-
-      if (targetBottom > regionBottom) {
-        scrollRegion.scrollTop = targetBottom - scrollRegion.clientHeight + 24;
-      }
-    };
-
-    // Chromium 131+ implements closed <details> via `content-visibility: hidden`
-    // on `::details-content`, which does not unlock focusability until after a
-    // full frame commit when transitioning from closed -> open (especially when
-    // the parent editor pane simultaneously switches from display:none -> flex).
-    // Focus immediately, then re-verify across the next two animation frames.
-    let frame2 = 0;
-    const frame1 = window.requestAnimationFrame(() => {
-      const target = focusTarget();
-      const container = containerRef.current;
-      if (target && container) {
-        alignScroll(target, container);
-      }
-      if (!target || document.activeElement !== target) {
-        frame2 = window.requestAnimationFrame(() => {
-          const retryTarget = focusTarget();
-          const retryContainer = containerRef.current;
-          if (retryTarget && retryContainer) {
-            alignScroll(retryTarget, retryContainer);
-          }
-        });
-      }
-    });
-
-    const settleTimer = window.setTimeout(() => {
-      const active = document.activeElement;
-      if (!active || active === document.body) {
-        focusTarget();
-      }
-    }, 60);
-
-    return () => {
-      window.cancelAnimationFrame(frame1);
-      if (frame2) window.cancelAnimationFrame(frame2);
-      window.clearTimeout(settleTimer);
-    };
-  }, [props.selectedTargetId, props.selectionKey]);
+  useIdentityFieldFocus({ props, setIsOpen, containerRef });
 
   return (
     <Disclosure
@@ -260,147 +171,15 @@ export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
 
         {/* A headline is a sentence and a location a few words: the
             headline takes two thirds, so it reads whole at 1280×720. */}
-        <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-          <Field>
-            <FieldLabel htmlFor="resume_identity_headline">Headline</FieldLabel>
-            <Input
-              id="resume_identity_headline"
-              {...targetProps(getResumeIdentityTargetId("headline"))}
-              disabled={props.disabled}
-              value={identity.headline ?? ""}
-              onBlur={trimOnBlur("headline")}
-              onChange={(event) =>
-                updateIdentity({
-                  headline: normalizeNullableText(event.currentTarget.value),
-                })
-              }
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="resume_identity_location">Location</FieldLabel>
-            <Input
-              id="resume_identity_location"
-              {...targetProps(getResumeIdentityTargetId("location"))}
-              disabled={props.disabled}
-              value={identity.location ?? ""}
-              onBlur={trimOnBlur("location")}
-              onChange={(event) =>
-                updateIdentity({
-                  location: normalizeNullableText(event.currentTarget.value),
-                })
-              }
-            />
-          </Field>
-        </div>
-
-        <div className="grid gap-3 md:grid-cols-2">
-          <Field>
-            <FieldLabel htmlFor="resume_identity_email">Email</FieldLabel>
-            <Input
-              id="resume_identity_email"
-              {...targetProps(getResumeIdentityTargetId("email"))}
-              disabled={props.disabled}
-              value={identity.email ?? ""}
-              onBlur={trimOnBlur("email")}
-              onChange={(event) =>
-                updateIdentity({
-                  email: normalizeNullableText(event.currentTarget.value),
-                })
-              }
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="resume_identity_phone">Phone</FieldLabel>
-            <Input
-              id="resume_identity_phone"
-              {...targetProps(getResumeIdentityTargetId("phone"))}
-              disabled={props.disabled}
-              value={identity.phone ?? ""}
-              onBlur={trimOnBlur("phone")}
-              onChange={(event) =>
-                updateIdentity({
-                  phone: normalizeNullableText(event.currentTarget.value),
-                })
-              }
-            />
-          </Field>
-        </div>
-
-        <div className="grid gap-3 md:grid-cols-2">
-          <Field>
-            <FieldLabel htmlFor="resume_identity_portfolio">
-              Portfolio URL
-            </FieldLabel>
-            <Input
-              id="resume_identity_portfolio"
-              {...targetProps(getResumeIdentityTargetId("portfolioUrl"))}
-              disabled={props.disabled}
-              value={identity.portfolioUrl ?? ""}
-              onBlur={trimOnBlur("portfolioUrl")}
-              onChange={(event) =>
-                updateIdentity({
-                  portfolioUrl: normalizeNullableText(
-                    event.currentTarget.value,
-                  ),
-                })
-              }
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="resume_identity_linkedin">
-              LinkedIn URL
-            </FieldLabel>
-            <Input
-              id="resume_identity_linkedin"
-              {...targetProps(getResumeIdentityTargetId("linkedinUrl"))}
-              disabled={props.disabled}
-              value={identity.linkedinUrl ?? ""}
-              onBlur={trimOnBlur("linkedinUrl")}
-              onChange={(event) =>
-                updateIdentity({
-                  linkedinUrl: normalizeNullableText(event.currentTarget.value),
-                })
-              }
-            />
-          </Field>
-        </div>
-
-        <div className="grid gap-3 md:grid-cols-2">
-          <Field>
-            <FieldLabel htmlFor="resume_identity_github">GitHub URL</FieldLabel>
-            <Input
-              id="resume_identity_github"
-              {...targetProps(getResumeIdentityTargetId("githubUrl"))}
-              disabled={props.disabled}
-              value={identity.githubUrl ?? ""}
-              onBlur={trimOnBlur("githubUrl")}
-              onChange={(event) =>
-                updateIdentity({
-                  githubUrl: normalizeNullableText(event.currentTarget.value),
-                })
-              }
-            />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="resume_identity_website">
-              Personal website URL
-            </FieldLabel>
-            <Input
-              id="resume_identity_website"
-              {...targetProps(getResumeIdentityTargetId("personalWebsiteUrl"))}
-              disabled={props.disabled}
-              value={identity.personalWebsiteUrl ?? ""}
-              onBlur={trimOnBlur("personalWebsiteUrl")}
-              onChange={(event) =>
-                updateIdentity({
-                  personalWebsiteUrl: normalizeNullableText(
-                    event.currentTarget.value,
-                  ),
-                })
-              }
-            />
-          </Field>
-        </div>
+        {
+          <ResumeIdentityContactFields
+            targetProps={targetProps}
+            props={props}
+            identity={identity}
+            trimOnBlur={trimOnBlur}
+            updateIdentity={updateIdentity}
+          />
+        }
 
         <Field>
           <FieldLabel htmlFor="resume_identity_additional_links">
@@ -422,5 +201,165 @@ export function ResumeIdentityEditor(props: ResumeIdentityEditorProps) {
         </Field>
       </div>
     </Disclosure>
+  );
+}
+
+interface ResumeIdentityContactFieldsProps {
+  targetProps: (targetId: string) => { "data-resume-editor-target": string };
+  props: ResumeIdentityEditorProps;
+  identity: ResumeDraftIdentity;
+  trimOnBlur: (field: IdentityTextField) => () => void;
+  updateIdentity: (patch: Partial<ResumeDraftIdentity>) => void;
+}
+
+function ResumeIdentityContactFields({
+  targetProps,
+  props,
+  identity,
+  trimOnBlur,
+  updateIdentity,
+}: ResumeIdentityContactFieldsProps) {
+  return (
+    <>
+      <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <Field>
+          <FieldLabel htmlFor="resume_identity_headline">Headline</FieldLabel>
+          <Input
+            id="resume_identity_headline"
+            {...targetProps(getResumeIdentityTargetId("headline"))}
+            disabled={props.disabled}
+            value={identity.headline ?? ""}
+            onBlur={trimOnBlur("headline")}
+            onChange={(event) =>
+              updateIdentity({
+                headline: normalizeNullableText(event.currentTarget.value),
+              })
+            }
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="resume_identity_location">Location</FieldLabel>
+          <Input
+            id="resume_identity_location"
+            {...targetProps(getResumeIdentityTargetId("location"))}
+            disabled={props.disabled}
+            value={identity.location ?? ""}
+            onBlur={trimOnBlur("location")}
+            onChange={(event) =>
+              updateIdentity({
+                location: normalizeNullableText(event.currentTarget.value),
+              })
+            }
+          />
+        </Field>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="resume_identity_email">Email</FieldLabel>
+          <Input
+            id="resume_identity_email"
+            {...targetProps(getResumeIdentityTargetId("email"))}
+            disabled={props.disabled}
+            value={identity.email ?? ""}
+            onBlur={trimOnBlur("email")}
+            onChange={(event) =>
+              updateIdentity({
+                email: normalizeNullableText(event.currentTarget.value),
+              })
+            }
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="resume_identity_phone">Phone</FieldLabel>
+          <Input
+            id="resume_identity_phone"
+            {...targetProps(getResumeIdentityTargetId("phone"))}
+            disabled={props.disabled}
+            value={identity.phone ?? ""}
+            onBlur={trimOnBlur("phone")}
+            onChange={(event) =>
+              updateIdentity({
+                phone: normalizeNullableText(event.currentTarget.value),
+              })
+            }
+          />
+        </Field>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="resume_identity_portfolio">
+            Portfolio URL
+          </FieldLabel>
+          <Input
+            id="resume_identity_portfolio"
+            {...targetProps(getResumeIdentityTargetId("portfolioUrl"))}
+            disabled={props.disabled}
+            value={identity.portfolioUrl ?? ""}
+            onBlur={trimOnBlur("portfolioUrl")}
+            onChange={(event) =>
+              updateIdentity({
+                portfolioUrl: normalizeNullableText(event.currentTarget.value),
+              })
+            }
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="resume_identity_linkedin">
+            LinkedIn URL
+          </FieldLabel>
+          <Input
+            id="resume_identity_linkedin"
+            {...targetProps(getResumeIdentityTargetId("linkedinUrl"))}
+            disabled={props.disabled}
+            value={identity.linkedinUrl ?? ""}
+            onBlur={trimOnBlur("linkedinUrl")}
+            onChange={(event) =>
+              updateIdentity({
+                linkedinUrl: normalizeNullableText(event.currentTarget.value),
+              })
+            }
+          />
+        </Field>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="resume_identity_github">GitHub URL</FieldLabel>
+          <Input
+            id="resume_identity_github"
+            {...targetProps(getResumeIdentityTargetId("githubUrl"))}
+            disabled={props.disabled}
+            value={identity.githubUrl ?? ""}
+            onBlur={trimOnBlur("githubUrl")}
+            onChange={(event) =>
+              updateIdentity({
+                githubUrl: normalizeNullableText(event.currentTarget.value),
+              })
+            }
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="resume_identity_website">
+            Personal website URL
+          </FieldLabel>
+          <Input
+            id="resume_identity_website"
+            {...targetProps(getResumeIdentityTargetId("personalWebsiteUrl"))}
+            disabled={props.disabled}
+            value={identity.personalWebsiteUrl ?? ""}
+            onBlur={trimOnBlur("personalWebsiteUrl")}
+            onChange={(event) =>
+              updateIdentity({
+                personalWebsiteUrl: normalizeNullableText(
+                  event.currentTarget.value,
+                ),
+              })
+            }
+          />
+        </Field>
+      </div>
+    </>
   );
 }

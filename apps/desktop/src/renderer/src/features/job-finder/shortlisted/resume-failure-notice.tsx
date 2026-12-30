@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { StoredResume } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
@@ -14,18 +15,7 @@ import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
  * Uses only structured evidence captured at failure time (`recoverableRead`,
  * `postingResult`, `failure`, and `previousLevel`/`levelChangeId`).
  */
-export function ResumeFailureNotice({
-  resume,
-  canApply,
-  hasApplication,
-  applyHasTakenOver,
-  paused,
-  busy,
-  onRestorePrevious,
-  onOpenNeedsYou,
-  onOpenAiSettings,
-  onDismiss,
-}: {
+interface ResumeFailureNoticeProps {
   resume: StoredResume | null;
   canApply: boolean;
   hasApplication: boolean;
@@ -37,7 +27,20 @@ export function ResumeFailureNotice({
   onOpenAiSettings?: () => void;
   /** Closes this notice; the pane shows it again once the failure changes. */
   onDismiss?: (() => void) | undefined;
-}) {
+}
+
+export function ResumeFailureNotice({
+  resume,
+  canApply,
+  hasApplication,
+  applyHasTakenOver,
+  paused,
+  busy,
+  onRestorePrevious,
+  onOpenNeedsYou,
+  onOpenAiSettings,
+  onDismiss,
+}: ResumeFailureNoticeProps) {
   if (!resume || applyHasTakenOver) return null;
 
   const dismissAction = onDismiss ? (
@@ -83,6 +86,40 @@ export function ResumeFailureNotice({
     );
   }
 
+  return (
+    renderPostingReadFailure({
+      resume,
+      canApply,
+      hasApplication,
+      restoreAction,
+      dismissAction,
+    }) ??
+    renderResumeAccessFailure({
+      resume,
+      restoreAction,
+      dismissAction,
+      onOpenAiSettings,
+      onOpenNeedsYou,
+    }) ??
+    renderResumeWriteFailure({ resume, paused, restoreAction, dismissAction })
+  );
+}
+
+interface RenderPostingReadFailureInput {
+  resume: StoredResume;
+  restoreAction: ReactNode;
+  dismissAction: ReactNode;
+  canApply: boolean;
+  hasApplication: boolean;
+}
+
+function renderPostingReadFailure({
+  resume,
+  canApply,
+  hasApplication,
+  restoreAction,
+  dismissAction,
+}: RenderPostingReadFailureInput) {
   if (resume.state === "failed" && resume.recoverableRead) {
     const info = resume.failure ? describeResumeFailure(resume.failure) : null;
     return (
@@ -95,7 +132,10 @@ export function ResumeFailureNotice({
         <div className={FAILURE_NOTICE_BODY_CLASS}>
           {info ? (
             <p className="flex items-start gap-1.5 font-medium text-foreground">
-              <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+              <span
+                aria-hidden="true"
+                className="flex h-lh shrink-0 items-center"
+              >
                 <span className="size-1.5 rounded-full bg-(--warning-text)" />
               </span>
               <span>{info.heading}</span>
@@ -119,6 +159,23 @@ export function ResumeFailureNotice({
     );
   }
 
+  return null;
+}
+interface RenderResumeAccessFailureInput {
+  resume: StoredResume;
+  restoreAction: ReactNode;
+  dismissAction: ReactNode;
+  onOpenAiSettings?: (() => void) | undefined;
+  onOpenNeedsYou?: (() => void) | undefined;
+}
+
+function renderResumeAccessFailure({
+  resume,
+  restoreAction,
+  dismissAction,
+  onOpenAiSettings,
+  onOpenNeedsYou,
+}: RenderResumeAccessFailureInput) {
   if (resume.state === "failed" && resume.failure?.kind === "ai_access") {
     const info = describeResumeFailure(resume.failure);
     const routeFailure = resume.failure.accessReason === "route";
@@ -135,14 +192,15 @@ export function ResumeFailureNotice({
       >
         <div className={FAILURE_NOTICE_BODY_CLASS}>
           <p className="flex items-start gap-1.5 font-medium text-foreground">
-            <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+            <span
+              aria-hidden="true"
+              className="flex h-lh shrink-0 items-center"
+            >
               <span className="size-1.5 rounded-full bg-(--warning-text)" />
             </span>
             <span>{info.heading}</span>
           </p>
-          {resume.error ? (
-            <ResumeErrorText error={resume.error} />
-          ) : null}
+          {resume.error ? <ResumeErrorText error={resume.error} /> : null}
           {resume.failure.stage === "write" &&
           resume.failure.verifiedListing ? (
             <p>
@@ -160,11 +218,7 @@ export function ResumeFailureNotice({
                 Open Settings &gt; AI
               </Button>
             ) : needsYouFailure && onOpenNeedsYou ? (
-              <Button
-                onClick={onOpenNeedsYou}
-                size="toolbar"
-                variant="outline"
-              >
+              <Button onClick={onOpenNeedsYou} size="toolbar" variant="outline">
                 Open Needs you
               </Button>
             ) : null}
@@ -176,6 +230,19 @@ export function ResumeFailureNotice({
     );
   }
 
+  return null;
+}
+function renderResumeWriteFailure({
+  resume,
+  paused,
+  restoreAction,
+  dismissAction,
+}: {
+  resume: StoredResume;
+  restoreAction: ReactNode;
+  dismissAction: ReactNode;
+  paused: boolean;
+}) {
   if ((paused || resume.state === "failed") && resume.error) {
     const info =
       resume.state === "failed" && resume.failure
@@ -191,7 +258,10 @@ export function ResumeFailureNotice({
         <div className={FAILURE_NOTICE_BODY_CLASS}>
           {info ? (
             <p className="flex items-start gap-1.5 font-medium text-foreground">
-              <span aria-hidden="true" className="flex h-lh shrink-0 items-center">
+              <span
+                aria-hidden="true"
+                className="flex h-lh shrink-0 items-center"
+              >
                 <span className="size-1.5 rounded-full bg-(--warning-text)" />
               </span>
               <span>{info.heading}</span>

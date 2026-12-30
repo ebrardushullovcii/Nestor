@@ -82,41 +82,11 @@ export function useResumeEditorSelectionFocus(input: {
       window.clearTimeout(settleTimer);
     };
 
-    const scrollRegion =
-      target.closest<HTMLElement>("[data-resume-workspace-scroll-region]") ??
-      target.closest<HTMLElement>("[data-resume-editor-scroll-region]") ??
-      target.closest<HTMLElement>("[data-resume-preview-scroll-region]");
-    if (!scrollRegion) {
-      return cleanup;
-    }
-
-    const scrollRegionRect = scrollRegion.getBoundingClientRect();
-    const scrollTarget = targetedControl ?? target;
-    const targetRect = scrollTarget.getBoundingClientRect();
-    const regionTop = scrollRegion.scrollTop;
-    const regionBottom = regionTop + scrollRegion.clientHeight;
-    const targetTop =
-      scrollRegion.scrollTop + (targetRect.top - scrollRegionRect.top);
-    const targetBottom =
-      scrollRegion.scrollTop + (targetRect.bottom - scrollRegionRect.top);
-
-    if (!selectedEntryId && !selectedTargetId) {
-      const sectionAnchorTop = Math.max(0, targetTop - 72);
-      if (sectionAnchorTop !== regionTop) {
-        scrollRegion.scrollTop = sectionAnchorTop;
-      }
-      return cleanup;
-    }
-
-    if (targetTop < regionTop) {
-      scrollRegion.scrollTop = Math.max(0, targetTop - 24);
-      return cleanup;
-    }
-
-    if (targetBottom > regionBottom) {
-      scrollRegion.scrollTop = targetBottom - scrollRegion.clientHeight + 24;
-    }
-
+    scrollToSelectedResumeControl(
+      target,
+      targetedControl,
+      !selectedEntryId && !selectedTargetId,
+    );
     return cleanup;
   }, [isSelected, selectedEntryId, selectedTargetId, selectionScrollKey]);
 
@@ -124,4 +94,45 @@ export function useResumeEditorSelectionFocus(input: {
     entryRefs,
     sectionRef,
   };
+}
+
+function scrollToSelectedResumeControl(
+  target: HTMLElement,
+  targetedControl: HTMLElement | null,
+  sectionSelected: boolean,
+) {
+  const scrollRegion =
+    target.closest<HTMLElement>("[data-resume-workspace-scroll-region]") ??
+    target.closest<HTMLElement>("[data-resume-editor-scroll-region]") ??
+    target.closest<HTMLElement>("[data-resume-preview-scroll-region]");
+  if (!scrollRegion) {
+    return;
+  }
+
+  const scrollRegionRect = scrollRegion.getBoundingClientRect();
+  const scrollTarget = targetedControl ?? target;
+  const targetRect = scrollTarget.getBoundingClientRect();
+  const regionTop = scrollRegion.scrollTop;
+  const regionBottom = regionTop + scrollRegion.clientHeight;
+  const targetTop =
+    scrollRegion.scrollTop + (targetRect.top - scrollRegionRect.top);
+  const targetBottom =
+    scrollRegion.scrollTop + (targetRect.bottom - scrollRegionRect.top);
+
+  if (sectionSelected) {
+    const sectionAnchorTop = Math.max(0, targetTop - 72);
+    if (sectionAnchorTop !== regionTop) {
+      scrollRegion.scrollTop = sectionAnchorTop;
+    }
+    return;
+  }
+
+  if (targetTop < regionTop) {
+    scrollRegion.scrollTop = Math.max(0, targetTop - 24);
+    return;
+  }
+
+  if (targetBottom > regionBottom) {
+    scrollRegion.scrollTop = targetBottom - scrollRegion.clientHeight + 24;
+  }
 }

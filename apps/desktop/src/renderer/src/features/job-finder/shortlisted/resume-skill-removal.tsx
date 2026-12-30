@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { removeSkillFromDraft } from "./resume-diff";
+import { removeSkillFromDraft } from "./resume-diff-edits";
 
 type Mention = {
   label: string;
@@ -97,7 +97,7 @@ export function findSkillMentions(draft: ResumeDraft, skill: string) {
   return matches;
 }
 
-export function SkillRemovalDialog(props: {
+interface SkillRemovalDialogProps {
   draft: ResumeDraft;
   skill: string;
   sectionId: string;
@@ -105,7 +105,9 @@ export function SkillRemovalDialog(props: {
   disabled: boolean;
   onChange: (draft: ResumeDraft) => void;
   onClose: () => void;
-}) {
+}
+
+export function SkillRemovalDialog(props: SkillRemovalDialogProps) {
   const { draft, skill, sectionId, matches, disabled, onClose } = props;
   const [values, setValues] = useState(() =>
     matches.map((match) => match.text),

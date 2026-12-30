@@ -9,7 +9,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { isSelected, type ListSelection } from "../lists";
 
-import { describeError } from "./use-resume";
+import { describeError } from "./resume-command-error";
 import type { ShortlistedSort, Tab } from "./use-shortlist-tab";
 
 /**
@@ -17,7 +17,7 @@ import type { ShortlistedSort, Tab } from "./use-shortlist-tab";
  * default model (about $0.003 to write one, up to about $0.01 when the
  * posting is read again first). An estimate, never a quote.
  */
-export function formatRewriteCost(count: number): string {
+function formatRewriteCost(count: number): string {
   const low = count * 0.003;
   const high = count * 0.01;
   const usd = (value: number) =>
@@ -25,7 +25,7 @@ export function formatRewriteCost(count: number): string {
   return low === high ? usd(low) : `${usd(low)}–${usd(high)}`;
 }
 
-export interface BulkRewriteResult {
+interface BulkRewriteResult {
   requested: number;
   started: number;
   errors: string[];
@@ -35,7 +35,7 @@ export interface BulkRewriteResult {
  * Restarts resume generation for ticked Shortlisted jobs that have a written
  * draft or a plain failure (leaving posting-check failures on Recheck).
  */
-export async function runBulkRewriteSelected(options: {
+interface RunBulkRewriteSelectedInput {
   selection: ListSelection;
   rows: readonly ShortlistedRow[];
   filter: Omit<
@@ -44,7 +44,11 @@ export async function runBulkRewriteSelected(options: {
   >;
   sort: ShortlistedSort;
   isPlainFailure: (row: ShortlistedRow) => boolean;
-}): Promise<BulkRewriteResult> {
+}
+
+export async function runBulkRewriteSelected(
+  options: RunBulkRewriteSelectedInput,
+): Promise<BulkRewriteResult> {
   const { selection, rows, filter, sort, isPlainFailure } = options;
   const requests = new Map<number, string | undefined>();
   const errors: string[] = [];
@@ -89,7 +93,7 @@ export async function runBulkRewriteSelected(options: {
   };
 }
 
-export interface ShortlistedBulkConfirmActionsProps {
+interface ShortlistedBulkConfirmActionsProps {
   tab: Tab;
   busy: string | null;
   counting: boolean;

@@ -54,7 +54,8 @@ const EMPLOYMENT_SCHEDULE_TOKENS: Readonly<Record<string, string>> = {
 
 function titleCaseToken(token: string): string {
   const lower = token.toLowerCase();
-  if (EMPLOYMENT_SCHEDULE_TOKENS[lower]) return EMPLOYMENT_SCHEDULE_TOKENS[lower];
+  if (EMPLOYMENT_SCHEDULE_TOKENS[lower])
+    return EMPLOYMENT_SCHEDULE_TOKENS[lower];
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
 
@@ -100,11 +101,7 @@ function formatSeniority(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
   if (!trimmed) return null;
   if (!trimmed.includes("_")) return trimmed;
-  return trimmed
-    .split(/_+/u)
-    .filter(Boolean)
-    .map(titleCaseToken)
-    .join(" ");
+  return trimmed.split(/_+/u).filter(Boolean).map(titleCaseToken).join(" ");
 }
 
 /** Use the same loaded record as the resume, including its fit and the employer's words. */
@@ -177,21 +174,11 @@ export function ShortlistJobDetails({
           <p className="max-w-prose whitespace-pre-line leading-6">{summary}</p>
         )}
       <JobRequirements job={job} />
-      {description.length > 0 ? (
-        <section className="grid gap-2">
-          <h3 className="font-semibold text-foreground">About this job</h3>
-          {description.map((line, i) => (
-            <p className="max-w-prose whitespace-pre-line leading-6" key={i}>
-              {line}
-            </p>
-          ))}
-        </section>
-      ) : !summary &&
-        !job.fit &&
-        !job.facts.minimumQualifications.length &&
-        !job.facts.responsibilities.length ? (
-        <p>Open the listing for the full job description.</p>
-      ) : null}
+      <ShortlistPostingDescription
+        job={job}
+        description={description}
+        summary={summary}
+      />
     </div>
   );
 }
@@ -231,7 +218,9 @@ export function ShortlistJobDetailsButton({
         <Button
           aria-haspopup="dialog"
           aria-label={
-            eligibilityNote ? `Job details (${eligibilityNote.toLowerCase()})` : "Job details"
+            eligibilityNote
+              ? `Job details (${eligibilityNote.toLowerCase()})`
+              : "Job details"
           }
           onClick={() => setOpen(true)}
           size="xs"
@@ -267,4 +256,30 @@ export function ShortlistJobDetailsButton({
       </Dialog>
     </>
   );
+}
+
+function ShortlistPostingDescription({
+  description,
+  summary,
+  job,
+}: {
+  description: string[];
+  summary: string | undefined;
+  job: JobDetail;
+}) {
+  return description.length > 0 ? (
+    <section className="grid gap-2">
+      <h3 className="font-semibold text-foreground">About this job</h3>
+      {description.map((line, i) => (
+        <p className="max-w-prose whitespace-pre-line leading-6" key={i}>
+          {line}
+        </p>
+      ))}
+    </section>
+  ) : !summary &&
+    !job.fit &&
+    !job.facts.minimumQualifications.length &&
+    !job.facts.responsibilities.length ? (
+    <p>Open the listing for the full job description.</p>
+  ) : null;
 }
