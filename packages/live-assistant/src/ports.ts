@@ -118,11 +118,14 @@ export interface LiveAnswerChoice {
 /** Rebuilt on configuration changes outside popup preferences; read on every chunk and question. */
 export interface LiveRoutes {
   readonly engine: () => StreamingEngine | null;
-  readonly model: (task?: LiveAnswerTask) => LiveAnswerModel | null;
+  readonly model: (
+    task?: LiveAnswerTask,
+    audioFor?: LiveModelTask,
+  ) => LiveAnswerModel | null;
   readonly status: (
     task?: LiveModelTask,
   ) => Omit<LiveAssistantStatus, "hotkeyConflicts">;
-  readonly rebuild: (settings: LiveAssistantSettings) => void;
+  readonly rebuild: (settings: LiveAssistantSettings) => boolean;
 }
 
 /** What a model is wanted for. Practice has no model of its own to choose. */

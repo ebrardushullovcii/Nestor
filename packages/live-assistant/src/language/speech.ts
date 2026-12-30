@@ -1,5 +1,7 @@
 /** Something they said, from start to pause. */
 export interface Utterance {
+  /** Only the phrases belonging to this question, even across pauses. */
+  readonly spans?: readonly { startedAt: string; heardAt: string }[];
   /** An alternate reading only for the question this corrects. */
   readonly revision?: { before: string; revised: string };
   readonly utteranceId: string;

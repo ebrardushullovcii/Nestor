@@ -60,6 +60,7 @@ function waitingFor(
 ): LiveComingAnswer["waitingFor"] {
   if (item?.id !== id) return;
   if (speaking) return "speech";
+  if (item.pause.pending()) return "pause";
   if (!item.asked()) return "picture";
   return "known" in item && item.known ? "pause" : "ai";
 }
@@ -79,6 +80,17 @@ function needsCard(
   );
 }
 
+function replaceHeld(
+  next: Prepared,
+  before: Held | undefined,
+  others: ReturnType<typeof answersOnTheirWay>,
+) {
+  // A question of its own leaves the one before to its own answer.
+  if (before && !includesQuestion(next.question, before.question))
+    others.leave(before);
+  else before?.drop();
+}
+
 /** The one reply that is written but not on screen yet. */
 function heldAnswer(
   services: LiveServices,
@@ -92,9 +104,14 @@ function heldAnswer(
   let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  function release() {
+  function take() {
+    clearTimeout(timer);
     const item = held;
     held = undefined;
+    return item;
+  }
+  function release() {
+    const item = take();
     item?.drop();
     return item;
   }
@@ -104,10 +121,8 @@ function heldAnswer(
     const before = held;
     held = item;
     item.appear();
-    // A question of its own leaves the one before to its own answer.
-    if (before && !includesQuestion(next.question, before.question))
-      others.leave(before);
-    else before?.drop();
+    replaceHeld(next, before, others);
+    if (item.pause.pending()) advance();
     void next.verdict.then((verdict) => {
       if (held !== item) return;
       if (!verdict) return toCard();
@@ -131,13 +146,14 @@ function heldAnswer(
   function advance() {
     clearTimeout(timer);
     const item = held;
-    if (busy || !item?.known) return;
+    if (busy || !item || (!item.known && !item.pause.pending())) return;
     const { id, question, known: verdict } = item;
     if (needsCard(services, on.automatic, item)) return toCard();
     if (verdict === "look" && !question.visual)
       return hold(prepare({ ...question, visual: true }, { id }));
     const ms = remaining(item, services.clock());
     if (ms > 0) timer = setTimeout(advance, ms);
+    else if (item.pause.pending()) item.pause.send();
     else if (verdict === "ignore") leave(on.skipped);
     else if (verdict === "wait")
       hold(prepare(question, { id, trigger: "suggestion" }));
@@ -158,11 +174,7 @@ function heldAnswer(
     },
     others,
     /** No more waiting to see if they go on. */
-    now: () => {
-      const item = held;
-      held = undefined;
-      return others.press(item);
-    },
+    now: () => others.press(take()),
   };
 }
 
@@ -216,7 +228,8 @@ export function autoAnswer(services: LiveServices, options: Options) {
       // A clear question keeps its place.
       if (unsure && early) return;
       dropEarly();
-      if (options.answers.textProblem()) return;
+      // Only upload an actual question, never a speculative request during a pause.
+      if (options.answers.sendsAudio() || options.answers.textProblem()) return;
       early = { ...ask(question), joins: heldFor(question)?.id, unsure };
     },
     /** They finished it, so they see that it is on its way. */
@@ -358,6 +371,7 @@ function answersOnTheirWay(
   }
   async function show(one: Going) {
     const { item } = one;
+    item.pause.send();
     const run = await item.run;
     const verdict = await item.verdict;
     if (!going.over(one)) return;

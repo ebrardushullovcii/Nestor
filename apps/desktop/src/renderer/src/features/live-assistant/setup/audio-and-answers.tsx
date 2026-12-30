@@ -1,7 +1,9 @@
+import { InputPreference } from "../session/question-input";
 import { LIVE_TAB_AUDIO } from "@nestor/contracts";
 import type {
   LiveAssistantSettings,
   LiveAssistantStatus,
+  LiveInterview,
 } from "@nestor/contracts";
 import { QuestionMode, AutomaticScreenshots } from "../session/question-mode";
 import { AudioSources } from "../settings/capture-settings";
@@ -86,12 +88,17 @@ export function SetupAudio({
 export function SetupAnswers({
   settings,
   save,
-}: Pick<SetupProps, "settings"> & { save: SaveSettings }) {
+  interview,
+}: Pick<SetupProps, "settings"> & {
+  save: SaveSettings;
+  interview?: LiveInterview | undefined;
+}) {
   return (
     <SettingsSection title="Answers">
       <div className="grid gap-3 pb-3">
         <QuestionMode mode={settings.questions.mode} />
       </div>
+      <InputPreference settings={settings} save={save} interview={interview} />
       <AutomaticScreenshots questions={settings.questions} save={save} />
       <ToggleSetting
         label="Show the popup when a call starts"

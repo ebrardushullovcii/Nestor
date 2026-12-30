@@ -18,6 +18,7 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/utils";
 import { FADING_DIALOG } from "../shared/fading-dialog";
+import { PopupMoveHint } from "../shared/popup-move-hint";
 
 export function ShortcutGuide(props: {
   hotkeys: LiveAssistantSettings["hotkeys"];
@@ -76,11 +77,9 @@ export function ShortcutGuide(props: {
               return {
                 rowId: action,
                 label: ACTION_LABEL[action],
-                ...(conflict
-                  ? { scope: shortcutConflict(conflict.reason) }
-                  : !combo
-                    ? { scope: "Off" }
-                    : {}),
+                scope: conflict
+                  ? shortcutConflict(conflict.reason)
+                  : combo && action === "move_popup" && <PopupMoveHint />,
                 combos:
                   combo && !conflict ? [shortcutKeys(combo, platform)] : [],
               };

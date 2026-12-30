@@ -15,7 +15,19 @@ import type { SessionController } from "./session/session-controller";
 import { audioChange } from "./settings/apply-settings-patch";
 import { createCallAudio } from "./transcription/call-audio";
 import { ownSpeech } from "./transcription/own-speech";
+import { questionVoice } from "./transcription/question-voice";
 import { soundHealth } from "./transcription/sound-health";
+
+function watchSound(
+  services: LiveServices,
+  session: SessionController,
+  routes: ReturnType<typeof createLiveRoutes>,
+) {
+  return soundHealth(services, {
+    session: session.current,
+    ready: () => !!routes.engine(),
+  });
+}
 
 export function callPipelines(
   services: LiveServices,
@@ -23,7 +35,15 @@ export function callPipelines(
   routes: ReturnType<typeof createLiveRoutes>,
 ) {
   const parts = checkedParts(services, session);
+  const voice = questionVoice(services, session, {
+    latest: () => flow.latestSpeech(),
+    inputChanged: () => flow.inputChanged(),
+    used: (at) => flow.usedClip(at),
+    model: (open) => routes.model(answerTask({ images: [] }, open)),
+    ending: () => audio.ending(),
+  });
   const answers = createAnswerPipeline(services, {
+    voice,
     session,
     model: routes.model,
     unavailable: (task) =>
@@ -48,14 +68,12 @@ export function callPipelines(
   });
   const act = (input: LiveAnswerAction) =>
     runAnswerAction(input, session, { services, answers, again: flow.again });
-  const sound = soundHealth(services, {
-    session: session.current,
-    ready: () => !!routes.engine(),
-  });
+  const sound = watchSound(services, session, routes);
   const connect = openConnection(services, routes.model);
   const audio = createCallAudio(services, {
     session,
     routes,
+    onPacket: voice.receive,
     onSpeaking(active) {
       const open = session.current();
       if (active && open) connect(answerTask({ images: [] }, open));
@@ -69,20 +87,15 @@ export function callPipelines(
   });
 
   function stop() {
+    voice.reset();
     parts.clear();
     audio.stop();
     answers.cancel();
     flow.reset();
     own.clear();
   }
-  const snapshot = () => ({
-    checklists: parts.snapshot(),
-    sound: sound.current(),
-    currentQuestion: flow.currentQuestion(),
-    coming: flow.coming.list(),
-    suggestions: suggestions.list(),
-  });
   return {
+    voice,
     act,
     answers,
     suggestions,
@@ -90,10 +103,10 @@ export function callPipelines(
     audio,
     connect,
     sound,
-    configure: settingsChange(services, { answers, audio, flow }),
+    configure: settingsChange(services, { answers, audio, flow, voice }),
     stop,
     parts,
-    snapshot,
+    snapshot: () => pipelineState({ voice, parts, sound, flow, suggestions }),
   };
 }
 
@@ -103,8 +116,10 @@ function settingsChange(
   {
     answers,
     audio,
+    voice,
     flow,
   }: {
+    voice: ReturnType<typeof questionVoice>;
     answers: ReturnType<typeof createAnswerPipeline>;
     audio: ReturnType<typeof createCallAudio>;
     flow: ReturnType<typeof createQuestionFlow>;
@@ -114,6 +129,11 @@ function settingsChange(
     const next = services.settings();
     const change = audioChange(before, next);
     const prior = before.questions;
+    if (prior.keepRecentAudio !== next.questions.keepRecentAudio)
+      voice.bufferChanged();
+    if (change === "all") voice.reset();
+    else if (change === "microphone" || patch.ownSpeech !== undefined)
+      voice.rest();
     const visualChange =
       prior.screenQuestions !== next.questions.screenQuestions;
     expireRetry(answers, { changed: change !== "none", visualChange }, patch);
@@ -137,4 +157,27 @@ function expireRetry(
   // Another model is a way to try again, with the same picture.
   if (changed || visualChange || patch.ownSpeech !== undefined)
     answers.retry.clear();
+}
+
+function pipelineState({
+  voice,
+  parts,
+  sound,
+  flow,
+  suggestions,
+}: {
+  voice: ReturnType<typeof questionVoice>;
+  parts: ReturnType<typeof checkedParts>;
+  sound: ReturnType<typeof soundHealth>;
+  flow: ReturnType<typeof createQuestionFlow>;
+  suggestions: ReturnType<typeof createSuggestions>;
+}) {
+  return {
+    voice: voice.state(),
+    checklists: parts.snapshot(),
+    sound: sound.current(),
+    currentQuestion: flow.currentQuestion(),
+    coming: flow.coming.list(),
+    suggestions: suggestions.list(),
+  };
 }

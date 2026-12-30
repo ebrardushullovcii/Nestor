@@ -183,7 +183,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     core,
     popup,
     hotkeys,
-    armHotkeys: endingTyping(core, typing, hotkeyArming(core, hotkeys)),
+    armHotkeys: callKeys({ core, typing, popup }, hotkeyArming(core, hotkeys)),
   };
   const calls = {
     ...parts,
@@ -191,6 +191,7 @@ export function getLiveAssistantHost(currentDir: string): LiveAssistantHost {
     typing,
     quit,
     ...followCore(parts, (ending) => {
+      if (ending) popup.move.cancel();
       broadcast.send({ type: "ending", ending });
       callChanged();
     }),
@@ -253,8 +254,17 @@ export async function endLiveAssistantCallToQuit(): Promise<void> {
 }
 
 /** Typing ends with the call, before its shortcuts go. */
-const endingTyping =
-  (core: LiveAssistant, typing: { end: () => void }, arm: () => void) => () => {
+const callKeys =
+  (
+    {
+      core,
+      typing,
+      popup,
+    }: Pick<LiveAssistantHost, "core" | "typing" | "popup">,
+    arm: () => void,
+  ) =>
+  () => {
+    popup.move.cancel();
     if (!core.getState().session) typing.end();
     arm();
   };
@@ -280,6 +290,7 @@ export function closeLiveAssistantPopup(): void {
 }
 
 export function releaseLiveAssistantHotkeys(): void {
+  host?.popup.move.cancel();
   host?.hotkeys.release();
 }
 

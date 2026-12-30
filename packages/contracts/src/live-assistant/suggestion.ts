@@ -10,6 +10,8 @@ export type LiveSuggestionPicture =
 
 /** Something they finished saying, offered to the person to send, edit or dismiss. Never stored. */
 export interface LiveSuggestion {
+  readonly startedAt?: string;
+  readonly spans?: readonly { startedAt: string; heardAt: string }[];
   /** The recognizer was unsure; it may not have been English. */
   readonly unclear?: boolean;
   readonly closing?: boolean;

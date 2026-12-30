@@ -1,3 +1,4 @@
+import { joinedSpans } from "../transcription/question-sound";
 import type {
   LiveComingAnswer,
   LiveCurrentQuestion,
@@ -187,7 +188,11 @@ function read(from: Sources): Seen | null {
     ...(card ? { card } : {}),
     ...(held ? { held } : {}),
     ...pointsAt(held ?? from.waiting()?.speech),
-    speech: { ...speech, text },
+    speech: {
+      ...speech,
+      text,
+      spans: joinedSpans([...(seen ? [seen] : []), ...words]),
+    },
     grown: text !== seen?.text,
     adds: !card && words.some(from.adds),
     within: coming(from),

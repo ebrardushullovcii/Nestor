@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 
 import { cn } from "@renderer/lib/cn";
 
@@ -7,7 +7,7 @@ interface ShortcutGroup {
   entries: readonly {
     rowId: string;
     label: string;
-    scope?: string;
+    scope?: ReactNode;
     combos: readonly (readonly string[])[];
   }[];
 }

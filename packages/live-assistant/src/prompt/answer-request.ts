@@ -1,3 +1,4 @@
+import type { Delivery, SpokenAsk } from "../transcription/question-voice";
 import type { LiveAnswerModel } from "@nestor/ai-providers";
 import {
   LIVE_ANSWER_WINDOW,
@@ -6,6 +7,7 @@ import {
   type LiveImageInput,
   type LiveSession,
   type LiveSightProblem,
+  type LiveTranscriptLine,
   type LiveTurn,
   type LiveTurnTrigger,
 } from "@nestor/contracts";
@@ -19,7 +21,7 @@ import { answerFitting, type Fit, mayBePictures } from "./retry-smaller";
 
 export type CallHistory = ReturnType<typeof createCallHistory>;
 
-export interface AnswerAsk {
+export interface AnswerAsk extends SpokenAsk {
   /** They see it already, and its answer keeps that id. */
   readonly id?: string | undefined;
   /** About the answer with this place in the call. Newer ones are left alone. */
@@ -41,7 +43,6 @@ export interface AnswerAsk {
   readonly images: readonly LiveImageInput[];
   readonly files?: readonly LiveFile[] | undefined;
   readonly heard?: string | null;
-  readonly sentAs?: LiveTurn["sentAs"];
 }
 
 /** Far above a long call; only bounds one read. */
@@ -70,6 +71,7 @@ export interface AnswerDeps {
 }
 
 export interface TurnRun {
+  readonly delivery: Delivery;
   readonly turn: LiveTurn;
   readonly ask: AnswerAsk;
   readonly model: LiveAnswerModel;
@@ -78,6 +80,38 @@ export interface TurnRun {
   readonly since?: number | undefined;
 }
 
+/** Do not leak the caption back into an audio-only question as recent history. */
+function withoutCurrentSpeech(
+  lines: readonly LiveTranscriptLine[],
+  run: TurnRun,
+) {
+  const { clip, kind } = run.delivery;
+  if (!clip || kind !== "audio") return lines;
+  return lines.filter(
+    (line) =>
+      line.speaker !== "them" ||
+      !clip.spans.some(
+        (span) =>
+          line.startedAt < span.heardAt && line.endedAt > span.startedAt,
+      ),
+  );
+}
+
+function questionContent(run: TurnRun) {
+  const { clip, kind, label } = run.delivery;
+  const audioOnly = !!clip && kind === "audio";
+  return {
+    audio: clip?.bytes,
+    source: clip?.source,
+    audioOnly,
+    voiceText:
+      run.ask.voiceId && run.ask.question !== label
+        ? run.ask.question
+        : undefined,
+    clipText: label,
+    question: audioOnly ? "" : run.ask.question,
+  };
+}
 /**
  * The request for one answer: the whole call that fits the model's window
  * (as much as `fit` says after a refusal), the job context and the new ask.
@@ -106,7 +140,10 @@ function promptFor(
   );
   const sent = deps.history.window(
     run.turn.sessionId,
-    { lines: read.lines, turns: newestPictures(turns, run.ask.images) },
+    {
+      lines: withoutCurrentSpeech(read.lines, run),
+      turns: newestPictures(turns, run.ask.images),
+    },
     {
       fromTurn: scope.fromTurn,
       covered: compaction?.covered,
@@ -134,6 +171,7 @@ function promptFor(
     instructions: !!instructions.trim(),
   });
   const prompt = buildAnswerPrompt({
+    ...questionContent(run),
     session: run.session,
     jobContext,
     revision: run.ask.reference,
@@ -146,7 +184,6 @@ function promptFor(
     heard: run.turn.heard,
     sentAs: run.turn.sentAs,
     alternateTerm: deps.session.context.vocabulary.alternative(run.turn),
-    question: run.ask.question,
     missingImage: !!run.ask.missingPicture,
     update: run.ask.update,
     mayLook: run.ask.mayLook,
@@ -201,6 +238,9 @@ export async function requestAnswer(
 ) {
   let pictured: readonly string[] = [];
   async function send(fit: Fit) {
+    io.signal.throwIfAborted();
+    if (!run.delivery.valid())
+      throw new Error("Audio sharing changed. Ask again.");
     const before = pictured;
     const request = promptFor(services, run, { ...io, fit });
     pictured = request.pictured;

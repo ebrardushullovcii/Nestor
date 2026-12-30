@@ -3,7 +3,11 @@ import type { LiveDeveloperRoute } from "./developer";
 import type { LiveHotkeyConflict, LiveKeyboardApps } from "./diagnostics";
 import type { LiveTabResponse } from "./meeting";
 import type { LiveImageInput } from "./attachments";
-import type { LiveAnswerDraft, LiveDraftAttachments } from "./commands";
+import type {
+  LiveVoiceState,
+  LiveAnswerDraft,
+  LiveDraftAttachments,
+} from "./commands";
 import type { LiveInterviewBrief } from "./interview";
 import type { LiveHearing, LiveHearingEvent, LiveSound } from "./sound";
 import type { LiveCvKind, LiveSourceFacts, LiveSources } from "./sources";
@@ -25,6 +29,7 @@ export interface LiveAssistantStatus {
     detail: string | null;
   };
   readonly answer: {
+    audioInput?: boolean;
     ready: boolean;
     label: string;
     detail: string | null;
@@ -205,6 +210,7 @@ export interface LiveAssistantState extends LiveHearing {
   /** Oldest first. */
   readonly coming?: readonly LiveComingAnswer[];
   readonly checklists?: LiveChecklists;
+  readonly voice?: LiveVoiceState | null;
   readonly draft?: LiveAnswerDraft | null;
   readonly draftAttachments?: LiveDraftAttachments | null;
   readonly browsing?: LiveInterviewBrief | null;
@@ -270,6 +276,11 @@ export type LiveAssistantEvent =
   | {
       readonly type: "current-question";
       readonly question: LiveCurrentQuestion | null;
+    }
+  | {
+      readonly type: "voice";
+      readonly sessionId: string;
+      readonly voice: LiveVoiceState;
     }
   | { readonly type: "draft"; readonly draft: LiveAnswerDraft }
   | {

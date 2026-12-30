@@ -160,6 +160,7 @@ const CHAT = {
 const POPUP = {
   toggle_stealth: "Stealth on or off",
   toggle_popup: "Hide until the next question or answer, or show the popup",
+  move_popup: "Move popup",
   toggle_layer: "Hide everything until you bring it back",
   toggle_shortcuts: "Show or hide the shortcut bar",
 } satisfies Labels;

@@ -1,3 +1,4 @@
+import { spansOf } from "../transcription/question-sound";
 import type {
   LiveSendSuggestionInput,
   LiveSuggestion,
@@ -99,6 +100,7 @@ const editing = (
   all: CurrentQuestion | null,
 ) => ({
   heard: all?.speech.text ?? card.text,
+  spans: spansOf(all?.speech ?? card),
   take: () => (all ? pressed.ofAll(press, all) : pressed.ofCard(press, card)),
 });
 
@@ -128,11 +130,15 @@ async function onceRead(
 }
 
 /** The words a picture goes out with, and the phrase they are from, so the review shows them together. */
-const heardIn = ({ text = "", utteranceId }: Partial<Utterance> = {}) => ({
-  question: text,
-  heard: text,
-  ...(text && utteranceId ? { utteranceId } : {}),
-});
+const heardIn = (speech?: Utterance) => {
+  const { text = "", utteranceId } = speech ?? {};
+  return {
+    ...(speech ? { spans: spansOf(speech) } : {}),
+    question: text,
+    heard: text,
+    ...(text && utteranceId ? { utteranceId } : {}),
+  };
+};
 
 /** With nothing else to answer, the card they dismissed last is back. */
 function dismissedLast({ read, coming, answers, ...from }: SendDeps) {
@@ -161,15 +167,13 @@ export function questionSender(deps: SendDeps) {
     if (question === undefined && !image && read()?.card?.id === card.id)
       return answer(press, { one: true });
     const { utteranceId, update } = card;
-    const { heard, take } = editing(
-      pressed,
-      { card, press },
-      whole(read(), input),
-    );
+    const all = whole(read(), input);
+    const { heard, spans, take } = editing(pressed, { card, press }, all);
     const text = question ?? heard;
     const ask: AnswerAsk = {
       trigger: "suggestion",
       question: text,
+      spans,
       heard,
       utteranceId,
       update,
@@ -180,6 +184,7 @@ export function questionSender(deps: SendDeps) {
   }
   return {
     ...addedToPress(deps, pressed),
+    usedClip: (at: string | undefined) => pressed.usedClip(at),
     answerNow: () =>
       coming.press((press) =>
         onceRead(deps, press, () => {
@@ -189,6 +194,7 @@ export function questionSender(deps: SendDeps) {
       ),
     /** Try again: with what was added to that question by now. Null when it goes as it was: another one is asked now, the person wrote it, or it had a picture, which was of that question. */
     again: ({ seq, question, heard, ...turn }: LiveTurn) => {
+      if (turn.trigger === "typed") return null;
       const asItWas = turn.sentAs === "edited" || turn.attachments.length > 0;
       const now = asItWas ? undefined : read()?.speech;
       const same =
@@ -252,7 +258,13 @@ function addedToPress(deps: SendDeps, pressed: ReturnType<typeof pressing>) {
     const now = { speech: question, visual, scope, grown: true, within };
     const { text, utteranceId } = question;
     const heard = before.heard ? text : null;
-    const ask = { ...before, question: text, heard, utteranceId };
+    const ask = {
+      ...before,
+      question: text,
+      heard,
+      utteranceId,
+      spans: spansOf(question),
+    };
     answers.replace(ask);
     return coming.press((by) => {
       const press = { ...by, at, grown: true };
@@ -296,6 +308,7 @@ function askOf({ speech, card, grown }: CurrentQuestion): AnswerAsk {
       ? { trigger: "suggestion", sentAs: "as_is" }
       : { trigger: "answer_now" }),
     question: text,
+    spans: spansOf(speech),
     heard: text,
     utteranceId,
     update: card?.update,

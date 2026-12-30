@@ -16,6 +16,7 @@ import { DeleteButton } from "../shared/delete-button";
 import { CallDetails } from "./call-details";
 import { SetupAnswers, SetupAudio } from "./audio-and-answers";
 import { SpeechQuestion } from "./speech-question";
+import { AudioConsent } from "./audio-consent";
 import { FirstCall } from "./first-call";
 import { PrepBar } from "./prep-bar";
 import { RoundHeader } from "./round-header";
@@ -96,7 +97,11 @@ function SetupPanel(props: FormProps & { call: Call; details: ReactNode }) {
         {props.visible !== false && !call.pending && !workspace.settingsOpen ? (
           <SetupAudio {...props} save={call.save} />
         ) : null}
-        <SetupAnswers settings={props.settings} save={call.save} />
+        <SetupAnswers
+          settings={props.settings}
+          save={call.save}
+          interview={workspace.draft.interview}
+        />
       </div>
     </div>
   );
@@ -188,6 +193,7 @@ export function StartCallForm(props: FormProps) {
           </PrepArea>
         </div>
       </div>
+      {call.askingVoice ? <AudioConsent {...props} call={call} /> : null}
       {call.asking ? <BeforeCall {...props} call={call} /> : null}
     </>
   );

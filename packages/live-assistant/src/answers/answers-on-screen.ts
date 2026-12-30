@@ -108,6 +108,7 @@ export function failedRequests(images: Pick<TurnImages, "read" | "version">) {
   // Keep only action IDs for revisions. Re-read the selected turn under the
   // current speech scope on retry, never a cached copy of its answer.
   const revisions = new Map<string, LiveAnswerAction>();
+  const manualVoice = new Set<string>();
   let generation = 0;
   /** Also for answers still being written. */
   const clear = () => void generation++;
@@ -124,6 +125,7 @@ export function failedRequests(images: Pick<TurnImages, "read" | "version">) {
     reset() {
       clear();
       revisions.clear();
+      manualVoice.clear();
     },
     revision: (id: string) => revisions.get(id),
     generation: () => generation,
@@ -131,10 +133,13 @@ export function failedRequests(images: Pick<TurnImages, "read" | "version">) {
       if (!kept(ask, version)) throw gone();
       return ask;
     },
-    remember(turn: LiveTurn, { revision }: AnswerAsk) {
+    remember(turn: LiveTurn, { revision, voiceId }: AnswerAsk) {
+      if (voiceId) manualVoice.add(turn.id);
       if (revision) revisions.set(turn.id, revision);
     },
     read(turn: LiveTurn) {
+      if (manualVoice.has(turn.id))
+        throw new Error("The audio was discarded. Attach it again to retry.");
       const pictures = repeatable(turn.id);
       if (turn.attachments.length && !pictures.length) throw gone();
       return pictures;
@@ -167,11 +172,16 @@ const same = ({ ask, turn }: Writing): AnswerAsk => ({
 /** The answers on screen that are still being written. */
 function answersBeingWritten() {
   const all = new Map<string, Writing>();
+  // Reopening the popup needs the delivery label, never the audio itself.
+  const labels = new Map<string, NonNullable<LiveTurn["voice"]>>();
   let failed: readonly AnswerRun[] = [];
   const stop = (which: (one: Writing) => boolean) =>
     [...all.values()].filter(which).forEach(({ run }) => run.stop());
   return {
-    add: (one: Writing) => void all.set(one.turn.id, one),
+    add(one: Writing) {
+      if (one.turn.voice) labels.set(one.turn.id, one.turn.voice);
+      all.set(one.turn.id, one);
+    },
     over(turn: LiveTurn, run: AnswerRun) {
       if (all.get(turn.id)?.run === run) all.delete(turn.id);
       if (turn.status === "failed") failed = [run, ...failed].slice(0, FAILED);
@@ -182,7 +192,12 @@ function answersBeingWritten() {
         (run) => run.completed() ?? [],
       ),
     /** With the words it has by now. The store gets them at the end. */
-    read: (turn: LiveTurn) => all.get(turn.id)?.run.read() ?? turn,
+    read: (turn: LiveTurn) => {
+      const voice = labels.get(turn.id);
+      return (
+        all.get(turn.id)?.run.read() ?? (voice ? { ...turn, voice } : turn)
+      );
+    },
     newest: () => [...all.values()].at(-1)?.run.read(),
     /** The place in the call of the first of them, or Infinity. */
     oldest: () => Math.min(...[...all.values()].map(({ turn }) => turn.seq)),
@@ -216,6 +231,7 @@ function answersBeingWritten() {
     get: (turnId: string | undefined) => all.get(turnId ?? ""),
     stop() {
       stop(() => true);
+      labels.clear();
       failed = [];
     },
   };

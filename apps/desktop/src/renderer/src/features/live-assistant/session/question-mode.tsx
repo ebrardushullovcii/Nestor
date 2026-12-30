@@ -3,6 +3,7 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { useState } from "react";
 import { Problem, useAttempt } from "../shared/attempt";
 import { ToggleSetting, type SaveSettings } from "../shared/setting-fields";
+import { useLiveValue } from "../state/live-store";
 import { PrivacyAccess } from "../readiness/privacy-access";
 
 type Mode = LiveAssistantSettings["questions"]["mode"];
@@ -32,6 +33,9 @@ export function QuestionMode(props: {
   bare?: boolean;
 }) {
   const [error, setError] = useState(false);
+  const sharesAudio = useLiveValue(
+    (v) => !!v.session && !!v.voice && v.voice.input !== "transcript",
+  );
   const select = (mode: Mode) => {
     setError(false);
     void window.nestor.liveAssistant
@@ -56,6 +60,11 @@ export function QuestionMode(props: {
           {answerModeHint(props.mode)}
         </p>
       )}
+      {sharesAudio ? (
+        <p className="text-xs text-foreground-soft">
+          Question audio is on. Automatic sends clips without asking.
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           Couldn’t save the answer mode. Try again.

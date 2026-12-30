@@ -9,6 +9,7 @@ import {
   LivePracticeSchema,
   LiveFollowUpSchema,
   LiveModelTaskSchema,
+  LiveVoiceCommandSchema,
   LiveAskInputSchema,
   LiveAnswerDraftSchema,
   LiveDraftAttachmentsSchema,
@@ -188,6 +189,7 @@ const HANDLERS: Record<Routed, Handler> = {
     explainInChat(host.popup, sender, () =>
       host.runAction(LiveHotkeyActionSchema.parse(input)),
     ),
+  voice: (host, input) => host.core.voice(LiveVoiceCommandSchema.parse(input)),
   updateDraft: (host, input) =>
     host.core.updateDraft(LiveAnswerDraftSchema.parse(input)),
   shareAttachments: (host, input) =>

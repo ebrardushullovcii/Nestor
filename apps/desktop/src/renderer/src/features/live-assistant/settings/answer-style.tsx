@@ -35,7 +35,7 @@ export function OwnSpeech({ settings: { ownSpeech }, save }: StyleProps) {
     return (
       <ToggleSetting
         label={label}
-        hint="Your AI also gets your own words, so answers fit what you already said. They never trigger an answer. Summaries always use the whole transcript."
+        hint="Include your microphone transcript in live answers. Voice messages are sent separately when you ask. Summaries use the full transcript."
         checked={ownSpeech}
         onChange={(send) => save({ ownSpeech: send })}
       />
