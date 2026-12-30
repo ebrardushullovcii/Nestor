@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import { ChevronDown } from "lucide-react";
 import {
   useCallback,
@@ -15,14 +16,14 @@ import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-owner
 import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
 import { cn } from "@renderer/lib/cn";
 
-export type NoteTone = "neutral" | "warning" | "critical";
+type NoteTone = "neutral" | "warning" | "critical";
 
 /**
  * Every line of the note strip sits on the pane's own calm surface in
  * ordinary ink. Tone is a 6px dot before the label, never a fill: five amber
  * rows of amber text read as one alarm and hid which line needed the person.
  */
-export const NOTE_ROW_CLASS =
+const NOTE_ROW_CLASS =
   "flex min-w-0 flex-1 gap-2 bg-(--surface-panel-shell) px-2.5 py-1 text-xs leading-5 text-foreground-soft";
 
 const STRIP_CLASS =
@@ -51,38 +52,6 @@ export function NoteDot(props: { tone: NoteTone }) {
         data-note-dot={props.tone}
       />
     </span>
-  );
-}
-
-/**
- * One line of the resume pane's note strip: a label and the note, cut to one
- * line. The whole note opens in an anchored popover over the paper, so asking
- * for the rest never moves the resume.
- */
-export function CompactNote(props: {
-  label: string;
-  text: string;
-  /** What the note is, for the trigger's name ("the work eligibility note"). */
-  subject: string;
-  tone?: NoteTone | undefined;
-  role?: "status" | undefined;
-  /** Test and styling hooks the note kept from its old paragraph. */
-  dataAttributes?: Record<`data-${string}`, string> | undefined;
-}) {
-  return (
-    <CompactNoteStrip
-      items={[
-        {
-          id: "note",
-          label: props.label,
-          text: props.text,
-          subject: props.subject,
-          tone: props.tone,
-          role: props.role,
-          dataAttributes: props.dataAttributes,
-        },
-      ]}
-    />
   );
 }
 
@@ -140,91 +109,19 @@ function NoteText(props: { item: CompactNoteItem }) {
 function NoteStripLine(props: { items: readonly CompactNoteItem[] }) {
   const { items } = props;
   const [primary, ...rest] = items as [CompactNoteItem, ...CompactNoteItem[]];
-  const popoverId = useId();
-  const stripRef = useRef<HTMLDivElement | null>(null);
-  const textRef = useRef<HTMLSpanElement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [overflowing, setOverflowing] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [popoverWidth, setPopoverWidth] = useState(POPOVER_MIN_WIDTH_PX);
-
-  useLayoutEffect(() => {
-    const node = textRef.current;
-    if (!node) return undefined;
-    const measure = () =>
-      setOverflowing(node.scrollWidth > node.clientWidth + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [primary.text, primary.label]);
-
-  const expandable = overflowing || rest.length > 0;
-  const closePopover = useCallback((restoreFocus: boolean) => {
-    setOpen(false);
-    if (restoreFocus) triggerRef.current?.focus();
-  }, []);
-  const openPopover = useCallback(() => {
-    const width = stripRef.current?.offsetWidth ?? POPOVER_MIN_WIDTH_PX;
-    setPopoverWidth(
-      Math.min(POPOVER_MAX_WIDTH_PX, Math.max(POPOVER_MIN_WIDTH_PX, width)),
-    );
-    setOpen(true);
-  }, []);
-
-  const { isTopmost } = useJobFinderOverlayOwnership({
-    active: open,
-    close: () => closePopover(true),
-  });
-  const placement = useBoundedFloatingSurface({
-    alignment: "start",
-    desiredHeight: POPOVER_DESIRED_HEIGHT_PX,
+  const {
+    popoverId,
+    stripRef,
+    textRef,
+    triggerRef,
+    popoverRef,
+    overflowing,
     open,
-    preferredWidth: popoverWidth,
-    triggerRef: stripRef,
-  });
-
-  // A notice dismissed from the popover can leave nothing more to show.
-  useEffect(() => {
-    if (open && !expandable) setOpen(false);
-  }, [expandable, open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const closeOnOutsidePress = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        target instanceof Node &&
-        !stripRef.current?.contains(target) &&
-        !popoverRef.current?.contains(target)
-      ) {
-        closePopover(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isImeComposingEvent(event)) return;
-      if (event.key !== "Escape" || !isTopmost()) return;
-      event.preventDefault();
-      closePopover(true);
-    };
-    document.addEventListener("pointerdown", closeOnOutsidePress);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePress);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [closePopover, isTopmost, open]);
-
-  const mounted = open && placement !== null;
-  useLayoutEffect(() => {
-    if (!mounted) return;
-    popoverRef.current
-      ?.querySelector<HTMLElement>("button:not(:disabled), a[href]")
-      ?.focus();
-  }, [mounted]);
-
+    expandable,
+    closePopover,
+    openPopover,
+    placement,
+  } = useNoteStripPopover({ primary, rest });
   const triggerLabel =
     rest.length > 0 ? `Details (+${rest.length})` : "Show details";
   const triggerName =
@@ -335,59 +232,201 @@ function NoteStripLine(props: { items: readonly CompactNoteItem[] }) {
           </span>
         ))}
       </div>
-      {placement ? (
-        <Popover
-          className="grid gap-1 p-1.5"
-          data-resume-note-popover
-          id={popoverId}
-          label={rest.length > 0 ? "All notices for this resume" : fullPrimary}
-          onKeyDown={(event) => {
-            if (event.key !== "Tab" || isImeComposingEvent(event)) return;
-            const controls = Array.from(
-              event.currentTarget.querySelectorAll<HTMLElement>(
-                "button:not(:disabled), a[href]",
-              ),
-            );
-            const edge = event.shiftKey ? controls[0] : controls.at(-1);
-            if (!edge || document.activeElement === edge) {
-              event.preventDefault();
-              closePopover(true);
-            }
-          }}
+      {
+        <ExpandedNoteStrip
+          placement={placement}
+          popoverId={popoverId}
+          rest={rest}
+          fullPrimary={fullPrimary}
+          closePopover={closePopover}
           open={open}
-          placement={{
-            left: placement.left,
-            maxHeight: placement.maxHeight,
-            top: placement.top,
-            width: placement.width,
-          }}
-          ref={popoverRef}
-          role="dialog"
-        >
-          <ul className="grid gap-1">
-            {items.map((item) => (
-              <li
-                className="flex items-start gap-2 rounded-(--radius-small) px-2 py-1 text-xs leading-5 text-foreground-soft"
-                data-note-tone={item.tone ?? "neutral"}
-                key={item.id}
-              >
-                <NoteDot tone={item.tone ?? "neutral"} />
-                <span className="grid min-w-0 flex-1 gap-1">
-                  <span className="whitespace-pre-line break-words">
-                    <NoteText item={item} />
-                  </span>
-                  {item.action ? (
-                    <span className="flex flex-wrap items-center gap-1">
-                      {item.action}
-                    </span>
-                  ) : null}
-                </span>
-                {item.dismiss}
-              </li>
-            ))}
-          </ul>
-        </Popover>
-      ) : null}
+          popoverRef={popoverRef}
+          items={items}
+        />
+      }
     </div>
   );
+}
+
+function useNoteStripPopover({
+  primary,
+  rest,
+}: {
+  primary: CompactNoteItem;
+  rest: CompactNoteItem[];
+}) {
+  const popoverId = useId();
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const textRef = useRef<HTMLSpanElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [popoverWidth, setPopoverWidth] = useState(POPOVER_MIN_WIDTH_PX);
+
+  useLayoutEffect(() => {
+    const node = textRef.current;
+    if (!node) return undefined;
+    const measure = () =>
+      setOverflowing(node.scrollWidth > node.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [primary.text, primary.label]);
+
+  const expandable = overflowing || rest.length > 0;
+  const closePopover = useCallback((restoreFocus: boolean) => {
+    setOpen(false);
+    if (restoreFocus) triggerRef.current?.focus();
+  }, []);
+  const openPopover = useCallback(() => {
+    const width = stripRef.current?.offsetWidth ?? POPOVER_MIN_WIDTH_PX;
+    setPopoverWidth(
+      Math.min(POPOVER_MAX_WIDTH_PX, Math.max(POPOVER_MIN_WIDTH_PX, width)),
+    );
+    setOpen(true);
+  }, []);
+
+  const { isTopmost } = useJobFinderOverlayOwnership({
+    active: open,
+    close: () => closePopover(true),
+  });
+  const placement = useBoundedFloatingSurface({
+    alignment: "start",
+    desiredHeight: POPOVER_DESIRED_HEIGHT_PX,
+    open,
+    preferredWidth: popoverWidth,
+    triggerRef: stripRef,
+  });
+
+  // A notice dismissed from the popover can leave nothing more to show.
+  useEffect(() => {
+    if (open && !expandable) setOpen(false);
+  }, [expandable, open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Node &&
+        !stripRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
+        closePopover(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
+      if (event.key !== "Escape" || !isTopmost()) return;
+      event.preventDefault();
+      closePopover(true);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePress);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePress);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [closePopover, isTopmost, open]);
+
+  const mounted = open && placement !== null;
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    popoverRef.current
+      ?.querySelector<HTMLElement>("button:not(:disabled), a[href]")
+      ?.focus();
+  }, [mounted]);
+
+  return {
+    popoverId,
+    stripRef,
+    textRef,
+    triggerRef,
+    popoverRef,
+    overflowing,
+    open,
+    expandable,
+    closePopover,
+    openPopover,
+    placement,
+  };
+}
+
+interface ExpandedNoteStripProps {
+  placement: ReturnType<typeof useBoundedFloatingSurface>;
+  popoverId: string;
+  rest: CompactNoteItem[];
+  fullPrimary: string;
+  closePopover: (restoreFocus: boolean) => void;
+  open: boolean;
+  popoverRef: RefObject<HTMLDivElement | null>;
+  items: readonly CompactNoteItem[];
+}
+
+function ExpandedNoteStrip({
+  placement,
+  popoverId,
+  rest,
+  fullPrimary,
+  closePopover,
+  open,
+  popoverRef,
+  items,
+}: ExpandedNoteStripProps) {
+  return placement ? (
+    <Popover
+      className="grid gap-1 p-1.5"
+      data-resume-note-popover
+      id={popoverId}
+      label={rest.length > 0 ? "All notices for this resume" : fullPrimary}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab" || isImeComposingEvent(event)) return;
+        const controls = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>(
+            "button:not(:disabled), a[href]",
+          ),
+        );
+        const edge = event.shiftKey ? controls[0] : controls.at(-1);
+        if (!edge || document.activeElement === edge) {
+          event.preventDefault();
+          closePopover(true);
+        }
+      }}
+      open={open}
+      placement={{
+        left: placement.left,
+        maxHeight: placement.maxHeight,
+        top: placement.top,
+        width: placement.width,
+      }}
+      ref={popoverRef}
+      role="dialog"
+    >
+      <ul className="grid gap-1">
+        {items.map((item) => (
+          <li
+            className="flex items-start gap-2 rounded-(--radius-small) px-2 py-1 text-xs leading-5 text-foreground-soft"
+            data-note-tone={item.tone ?? "neutral"}
+            key={item.id}
+          >
+            <NoteDot tone={item.tone ?? "neutral"} />
+            <span className="grid min-w-0 flex-1 gap-1">
+              <span className="whitespace-pre-line break-words">
+                <NoteText item={item} />
+              </span>
+              {item.action ? (
+                <span className="flex flex-wrap items-center gap-1">
+                  {item.action}
+                </span>
+              ) : null}
+            </span>
+            {item.dismiss}
+          </li>
+        ))}
+      </ul>
+    </Popover>
+  ) : null;
 }

@@ -1,3 +1,5 @@
+import type { RefObject } from "react";
+
 import {
   useId,
   useState,
@@ -31,7 +33,7 @@ import {
 } from "./resume-section-editor-helpers";
 import { useResumeEditorSelectionFocus } from "./use-resume-editor-selection-focus";
 
-export function ResumeSectionEditor(props: {
+interface ResumeSectionEditorProps {
   section: ResumeDraftSection;
   move?: SectionMoves;
   disabled: boolean;
@@ -49,7 +51,9 @@ export function ResumeSectionEditor(props: {
   onPatch: (patch: ResumeDraftPatch, revisionReason?: string | null) => void;
   skillSuggestions?: ReactNode;
   workHistoryReviewSuggestions: readonly WorkHistoryReviewSuggestion[];
-}) {
+}
+
+export function ResumeSectionEditor(props: ResumeSectionEditorProps) {
   const textId = useId();
   const controlIdPrefix = useId();
   const bodyId = useId();
@@ -146,61 +150,16 @@ export function ResumeSectionEditor(props: {
 
       {props.isExpanded ? (
         <div className="grid min-w-0 gap-2.5" id={bodyId}>
-          {!hasEntries ||
-          props.section.text ||
-          props.section.kind === "summary" ? (
-            <Field>
-              <FieldLabel htmlFor={textId}>Section text</FieldLabel>
-              <Textarea
-                className="[field-sizing:content]"
-                data-resume-editor-target={getResumeSectionTextTargetId(
-                  props.section.id,
-                )}
-                id={textId}
-                disabled={props.disabled || props.section.locked}
-                rows={props.section.kind === "summary" ? 3 : 4}
-                value={props.section.text ?? ""}
-                onChange={(event) =>
-                  props.onChange(
-                    updateSectionText(
-                      props.section,
-                      normalizeNullableText(event.currentTarget.value),
-                    ),
-                  )
-                }
-              />
-            </Field>
-          ) : null}
-
-          {hasEntries ? (
-            <div className="grid gap-2.5">
-              {props.section.entries.map((entry, entryIndex) => (
-                <ResumeEntryEditorCard
-                  key={entry.id}
-                  focusTitle={entry.id === addedEntryId}
-                  controlIdPrefix={controlIdPrefix}
-                  disabled={props.disabled}
-                  entry={entry}
-                  entryIndex={entryIndex}
-                  isSelected={props.selectedEntryId === entry.id}
-                  section={props.section}
-                  showGeneratedMarkers={props.showGeneratedMarkers}
-                  workHistoryReviewSuggestions={props.workHistoryReviewSuggestions.filter(
-                    (suggestion) =>
-                      suggestion.entryId === entry.id ||
-                      (suggestion.entryId === null &&
-                        suggestion.profileRecordId === entry.profileRecordId),
-                  )}
-                  onChange={props.onChange}
-                  onPatch={props.onPatch}
-                  onSelectEntry={props.onSelectEntry}
-                  registerEntryRef={(entryId, node) => {
-                    entryRefs.current[entryId] = node;
-                  }}
-                />
-              ))}
-            </div>
-          ) : null}
+          {
+            <ResumeSectionFields
+              hasEntries={hasEntries}
+              props={props}
+              textId={textId}
+              addedEntryId={addedEntryId}
+              controlIdPrefix={controlIdPrefix}
+              entryRefs={entryRefs}
+            />
+          }
 
           {entryType ? (
             <Button
@@ -238,5 +197,81 @@ export function ResumeSectionEditor(props: {
         </div>
       ) : null}
     </article>
+  );
+}
+
+interface ResumeSectionFieldsProps {
+  hasEntries: boolean;
+  props: Parameters<typeof ResumeSectionEditor>[0];
+  textId: string;
+  addedEntryId: string | null;
+  controlIdPrefix: string;
+  entryRefs: RefObject<Record<string, HTMLElement | null>>;
+}
+
+function ResumeSectionFields({
+  hasEntries,
+  props,
+  textId,
+  addedEntryId,
+  controlIdPrefix,
+  entryRefs,
+}: ResumeSectionFieldsProps) {
+  return (
+    <>
+      {!hasEntries || props.section.text || props.section.kind === "summary" ? (
+        <Field>
+          <FieldLabel htmlFor={textId}>Section text</FieldLabel>
+          <Textarea
+            className="[field-sizing:content]"
+            data-resume-editor-target={getResumeSectionTextTargetId(
+              props.section.id,
+            )}
+            id={textId}
+            disabled={props.disabled || props.section.locked}
+            rows={props.section.kind === "summary" ? 3 : 4}
+            value={props.section.text ?? ""}
+            onChange={(event) =>
+              props.onChange(
+                updateSectionText(
+                  props.section,
+                  normalizeNullableText(event.currentTarget.value),
+                ),
+              )
+            }
+          />
+        </Field>
+      ) : null}
+
+      {hasEntries ? (
+        <div className="grid gap-2.5">
+          {props.section.entries.map((entry, entryIndex) => (
+            <ResumeEntryEditorCard
+              key={entry.id}
+              focusTitle={entry.id === addedEntryId}
+              controlIdPrefix={controlIdPrefix}
+              disabled={props.disabled}
+              entry={entry}
+              entryIndex={entryIndex}
+              isSelected={props.selectedEntryId === entry.id}
+              section={props.section}
+              showGeneratedMarkers={props.showGeneratedMarkers}
+              workHistoryReviewSuggestions={props.workHistoryReviewSuggestions.filter(
+                (suggestion) =>
+                  suggestion.entryId === entry.id ||
+                  (suggestion.entryId === null &&
+                    suggestion.profileRecordId === entry.profileRecordId),
+              )}
+              onChange={props.onChange}
+              onPatch={props.onPatch}
+              onSelectEntry={props.onSelectEntry}
+              registerEntryRef={(entryId, node) => {
+                entryRefs.current[entryId] = node;
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
+    </>
   );
 }

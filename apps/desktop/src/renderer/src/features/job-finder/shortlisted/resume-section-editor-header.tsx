@@ -48,7 +48,7 @@ const DEFAULT_SECTION_LABELS: Record<string, string> = {
   "Core Skills": "Core skills",
   "Additional Skills": "Additional skills",
 };
-export function displaySectionLabel(label: string): string {
+function displaySectionLabel(label: string): string {
   return DEFAULT_SECTION_LABELS[label] ?? label;
 }
 
@@ -66,8 +66,7 @@ export function ResumeSectionHeaderActions(
     section.locked ||
     section.bullets.some((bullet) => bullet.locked) ||
     section.entries.some(
-      (entry) =>
-        entry.locked || entry.bullets.some((bullet) => bullet.locked),
+      (entry) => entry.locked || entry.bullets.some((bullet) => bullet.locked),
     );
   const deleteLabel = `Delete ${section.label} section`;
 
@@ -109,140 +108,307 @@ export function ResumeSectionHeaderActions(
           <StatusBadge tone="muted">Manual order</StatusBadge>
         ) : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-1">
-        {props.move &&
-          (["up", "down"] as const).map((direction) => {
-            const label = `Move ${section.label} section ${direction}`;
-            const Icon = direction === "up" ? MoveUp : MoveDown;
-            return (
-              <Button
-                aria-label={label}
-                className={sectionActionClassName}
-                disabled={
-                  disabled || section.locked || !props.move?.[direction]
-                }
-                key={direction}
-                onClick={() => props.move?.[direction]?.()}
-                size="icon-xs"
-                title={label}
-                type="button"
-                variant="ghost"
-              >
-                <Icon aria-hidden />
-              </Button>
-            );
-          })}
+      <ResumeSectionToolbar
+        props={props}
+        section={section}
+        disabled={disabled}
+        includeLabel={includeLabel}
+        onPatch={onPatch}
+        lockLabel={lockLabel}
+        deleteLabel={deleteLabel}
+        hasLockedContent={hasLockedContent}
+        hasEntries={hasEntries}
+        isManualOrder={isManualOrder}
+        resetOrderDisabled={resetOrderDisabled}
+      />
+    </header>
+  );
+}
+
+interface ResumeSectionToolbarProps {
+  props: Parameters<typeof ResumeSectionHeaderActions>[0];
+  section: {
+    label: string;
+    text: string | null;
+    entries: {
+      summary: string | null;
+      title: string | null;
+      id: string;
+      location: string | null;
+      origin:
+        | "imported"
+        | "ai_generated"
+        | "user_edited"
+        | "assistant_edited"
+        | "deterministic_fallback";
+      locked: boolean;
+      included: boolean;
+      sourceRefs: {
+        id: string;
+        sourceKind:
+          | "resume"
+          | "profile"
+          | "proof"
+          | "job"
+          | "research"
+          | "user";
+        sourceId: string | null;
+        snippet: string | null;
+      }[];
+      updatedAt: string;
+      bullets: {
+        text: string;
+        id: string;
+        origin:
+          | "imported"
+          | "ai_generated"
+          | "user_edited"
+          | "assistant_edited"
+          | "deterministic_fallback";
+        locked: boolean;
+        included: boolean;
+        sourceRefs: {
+          id: string;
+          sourceKind:
+            | "resume"
+            | "profile"
+            | "proof"
+            | "job"
+            | "research"
+            | "user";
+          sourceId: string | null;
+          snippet: string | null;
+        }[];
+        lastGeneratedContentHash: string | null;
+        updatedAt: string;
+      }[];
+      entryType:
+        | "language"
+        | "experience"
+        | "education"
+        | "project"
+        | "certification"
+        | "skill_group";
+      subtitle: string | null;
+      dateRange: string | null;
+      startDate: string | null;
+      endDate: string | null;
+      isCurrent: boolean;
+      sortOrder: number;
+      profileRecordId: string | null;
+    }[];
+    id: string;
+    kind:
+      | "header"
+      | "summary"
+      | "skills"
+      | "experience"
+      | "projects"
+      | "education"
+      | "certifications"
+      | "keywords";
+    origin:
+      | "imported"
+      | "ai_generated"
+      | "user_edited"
+      | "assistant_edited"
+      | "deterministic_fallback";
+    locked: boolean;
+    included: boolean;
+    sourceRefs: {
+      id: string;
+      sourceKind: "resume" | "profile" | "proof" | "job" | "research" | "user";
+      sourceId: string | null;
+      snippet: string | null;
+    }[];
+    updatedAt: string;
+    bullets: {
+      text: string;
+      id: string;
+      origin:
+        | "imported"
+        | "ai_generated"
+        | "user_edited"
+        | "assistant_edited"
+        | "deterministic_fallback";
+      locked: boolean;
+      included: boolean;
+      sourceRefs: {
+        id: string;
+        sourceKind:
+          | "resume"
+          | "profile"
+          | "proof"
+          | "job"
+          | "research"
+          | "user";
+        sourceId: string | null;
+        snippet: string | null;
+      }[];
+      lastGeneratedContentHash: string | null;
+      updatedAt: string;
+    }[];
+    sortOrder: number;
+    profileRecordId: string | null;
+    entryOrderMode: "manual" | "chronology";
+  };
+  disabled: boolean;
+  includeLabel: "Hide section" | "Show section";
+  onPatch: (
+    patch: ReturnType<typeof createResumeDraftPatch>,
+    revisionReason?: string | null,
+  ) => void;
+  lockLabel: "Unlock section" | "Lock section";
+  deleteLabel: string;
+  hasLockedContent: boolean;
+  hasEntries: boolean;
+  isManualOrder: boolean;
+  resetOrderDisabled: boolean;
+}
+
+function ResumeSectionToolbar({
+  props,
+  section,
+  disabled,
+  includeLabel,
+  onPatch,
+  lockLabel,
+  deleteLabel,
+  hasLockedContent,
+  hasEntries,
+  isManualOrder,
+  resetOrderDisabled,
+}: ResumeSectionToolbarProps) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-1">
+      {props.move &&
+        (["up", "down"] as const).map((direction) => {
+          const label = `Move ${section.label} section ${direction}`;
+          const Icon = direction === "up" ? MoveUp : MoveDown;
+          return (
+            <Button
+              aria-label={label}
+              className={sectionActionClassName}
+              disabled={disabled || section.locked || !props.move?.[direction]}
+              key={direction}
+              onClick={() => props.move?.[direction]?.()}
+              size="icon-xs"
+              title={label}
+              type="button"
+              variant="ghost"
+            >
+              <Icon aria-hidden />
+            </Button>
+          );
+        })}
+      <Button
+        aria-label={includeLabel}
+        className={sectionActionClassName}
+        disabled={disabled || section.locked}
+        onClick={() =>
+          onPatch(
+            createResumeDraftPatch({
+              idPrefix: `resume_patch_section_include_${section.id}`,
+              newIncluded: !section.included,
+              operation: "toggle_include",
+              sectionId: section.id,
+            }),
+            `${section.included ? "Hidden" : "Shown"} section`,
+          )
+        }
+        size="xs"
+        title={
+          section.locked ? "Unlock this section before hiding it" : includeLabel
+        }
+        type="button"
+        variant="ghost"
+      >
+        {section.included ? (
+          <EyeOff className="size-3.5" />
+        ) : (
+          <Eye className="size-3.5" />
+        )}
+        {section.included ? "Hide" : "Show"}
+      </Button>
+      <Button
+        aria-label={lockLabel}
+        aria-pressed={section.locked}
+        className={sectionActionClassName}
+        disabled={disabled}
+        onClick={() =>
+          onPatch(
+            createResumeDraftPatch({
+              idPrefix: `resume_patch_section_lock_${section.id}`,
+              newLocked: !section.locked,
+              operation: "set_lock",
+              sectionId: section.id,
+            }),
+            `${section.locked ? "Unlocked" : "Locked"} section`,
+          )
+        }
+        size="xs"
+        title={lockLabel}
+        type="button"
+        variant="ghost"
+      >
+        {section.locked ? (
+          <LockOpen className="size-3.5" />
+        ) : (
+          <Lock className="size-3.5" />
+        )}
+        {section.locked ? "Unlock" : "Lock"}
+      </Button>
+      {props.onDelete ? (
         <Button
-          aria-label={includeLabel}
+          aria-label={deleteLabel}
           className={sectionActionClassName}
-          disabled={disabled || section.locked}
-          onClick={() =>
-            onPatch(
-              createResumeDraftPatch({
-                idPrefix: `resume_patch_section_include_${section.id}`,
-                newIncluded: !section.included,
-                operation: "toggle_include",
-                sectionId: section.id,
-              }),
-              `${section.included ? "Hidden" : "Shown"} section`,
-            )
-          }
-          size="xs"
+          disabled={disabled || hasLockedContent}
+          onClick={() => props.onDelete?.()}
+          size="icon-xs"
           title={
-            section.locked
-              ? "Unlock this section before hiding it"
-              : includeLabel
+            hasLockedContent
+              ? "Unlock this section and its items before deleting it"
+              : deleteLabel
           }
           type="button"
           variant="ghost"
         >
-          {section.included ? (
-            <EyeOff className="size-3.5" />
-          ) : (
-            <Eye className="size-3.5" />
-          )}
-          {section.included ? "Hide" : "Show"}
+          <Trash2 aria-hidden />
         </Button>
-        <Button
-          aria-label={lockLabel}
-          aria-pressed={section.locked}
-          className={sectionActionClassName}
-          disabled={disabled}
-          onClick={() =>
-            onPatch(
-              createResumeDraftPatch({
-                idPrefix: `resume_patch_section_lock_${section.id}`,
-                newLocked: !section.locked,
-                operation: "set_lock",
-                sectionId: section.id,
-              }),
-              `${section.locked ? "Unlocked" : "Locked"} section`,
-            )
-          }
-          size="xs"
-          title={lockLabel}
-          type="button"
-          variant="ghost"
-        >
-          {section.locked ? (
-            <LockOpen className="size-3.5" />
-          ) : (
-            <Lock className="size-3.5" />
-          )}
-          {section.locked ? "Unlock" : "Lock"}
-        </Button>
-        {props.onDelete ? (
-          <Button
-            aria-label={deleteLabel}
-            className={sectionActionClassName}
-            disabled={disabled || hasLockedContent}
-            onClick={() => props.onDelete?.()}
-            size="icon-xs"
-            title={
-              hasLockedContent
-                ? "Unlock this section and its items before deleting it"
-                : deleteLabel
-            }
-            type="button"
-            variant="ghost"
-          >
-            <Trash2 aria-hidden />
-          </Button>
-        ) : null}
-        {/* The per-section "Rewrite" was one of three unlabelled-blast-radius
+      ) : null}
+      {/* The per-section "Rewrite" was one of three unlabelled-blast-radius
             AI entry points on this screen. Every AI action now belongs to the
             single Assistant, which states what it replaces before it runs. */}
-        {/* Only offered once the order has actually been changed: a disabled
+      {/* Only offered once the order has actually been changed: a disabled
             "Reset order" on every untouched section was a dead control. */}
-        {hasEntries && isManualOrder ? (
-          <Button
-            aria-label="Reset to chronology"
-            className={sectionActionClassName}
-            disabled={resetOrderDisabled}
-            onClick={() => {
-              if (resetOrderDisabled) {
-                return;
-              }
+      {hasEntries && isManualOrder ? (
+        <Button
+          aria-label="Reset to chronology"
+          className={sectionActionClassName}
+          disabled={resetOrderDisabled}
+          onClick={() => {
+            if (resetOrderDisabled) {
+              return;
+            }
 
-              onPatch(
-                createResumeDraftPatch({
-                  idPrefix: `resume_patch_section_entry_order_reset_${section.id}`,
-                  operation: "reset_entry_order",
-                  sectionId: section.id,
-                }),
-                "Reset entry order to chronology",
-              );
-            }}
-            size="xs"
-            title="Reset to chronology"
-            type="button"
-            variant="ghost"
-          >
-            <ArrowDownAZ className="size-3.5" />
-            Reset order
-          </Button>
-        ) : null}
-      </div>
-    </header>
+            onPatch(
+              createResumeDraftPatch({
+                idPrefix: `resume_patch_section_entry_order_reset_${section.id}`,
+                operation: "reset_entry_order",
+                sectionId: section.id,
+              }),
+              "Reset entry order to chronology",
+            );
+          }}
+          size="xs"
+          title="Reset to chronology"
+          type="button"
+          variant="ghost"
+        >
+          <ArrowDownAZ className="size-3.5" />
+          Reset order
+        </Button>
+      ) : null}
+    </div>
   );
 }

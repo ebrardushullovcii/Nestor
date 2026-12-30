@@ -18,23 +18,22 @@ export type ShortlistedSort = Extract<JobSort, "best_fit" | "recent">;
 
 /** Keep both page cursors in the mounted screen. Only the visible tab reads
  * the store. A change while away queues a refresh of its loaded rows. */
-export function useShortlistTab(
-  stage: Tab,
-  options: {
-    tab: Tab;
-    text: string;
-    company?: string | null;
-    sort: ShortlistedSort;
-    shortlistStatus: ShortlistStatus | undefined;
-    linkedRow: { id: number; stage: Tab } | null;
-    /**
-     * A row just approved with Approve (A) that stays open and in place
-     * after the store drops it, until the person moves to another row.
-     */
-    settled?: { id: number; stage: Tab } | null;
-    close: () => void;
-  },
-) {
+interface ShortlistTabOptions {
+  tab: Tab;
+  text: string;
+  company?: string | null;
+  sort: ShortlistedSort;
+  shortlistStatus: ShortlistStatus | undefined;
+  linkedRow: { id: number; stage: Tab } | null;
+  /**
+   * A row just approved with Approve (A) that stays open and in place
+   * after the store drops it, until the person moves to another row.
+   */
+  settled?: { id: number; stage: Tab } | null;
+  close: () => void;
+}
+
+export function useShortlistTab(stage: Tab, options: ShortlistTabOptions) {
   const { text, company, sort, linkedRow, close } = options;
   const settledId =
     options.settled?.stage === stage ? options.settled.id : null;

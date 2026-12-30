@@ -1,3 +1,4 @@
+import { buildCompactFailureNotice } from "./compact-resume-failure";
 import {
   APPLICATION_STATUS_WORDS,
   type EmployerNeedsYouSummary,
@@ -9,18 +10,11 @@ import {
 } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
-import { plainBrowserFailureText } from "../shared/describe-failure";
 import { STOP_LABEL, type StopReason } from "./application-stop-reason";
 import type { CompactNoteItem } from "./compact-note";
-import {
-  describeResumeFailure,
-  EXCLUSION_KIND_LABEL,
-  LEVEL_LABEL,
-  POSTING_LABEL,
-} from "../shared/resume-format";
 import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
 
-export interface BuildResumeNoticeItemsInput {
+interface BuildResumeNoticeItemsInput {
   job: JobDetail;
   resume: StoredResume | null;
   draft: ResumeDraft | null;
@@ -72,43 +66,31 @@ export interface BuildResumeNoticeItemsInput {
 export function buildResumeNoticeItems(
   input: BuildResumeNoticeItemsInput,
 ): CompactNoteItem[] {
+  const items: CompactNoteItem[] = [];
+  appendApplicationNotices(input, items);
+  appendDraftNotices(input, items);
+  return items;
+}
+
+function appendApplicationNotices(
+  input: BuildResumeNoticeItemsInput,
+  items: CompactNoteItem[],
+) {
   const {
     job,
-    resume,
     draft,
-    level,
     ready,
     writing,
     reviewing,
-    paused,
-    onDemand,
-    busy,
-    applying,
-    canApply,
     showChanges,
     needsAggressiveApproval,
     waitingForApproval,
     failedApply,
-    waitingForAi,
-    stopReason,
     application,
-    applyHasTakenOver,
-    employerNeedsYou,
-    eligibilityNote,
-    staleQueued,
-    staleReason,
-    writeRequestedForJob,
-    loadError,
     isDismissed,
     dismiss,
     aggressiveNoticeKey,
-    employerNoticeKey,
-    staleNoticeKey,
-    failureNoticeKey,
-    loadErrorKey,
   } = input;
-
-  const items: CompactNoteItem[] = [];
 
   if (
     needsAggressiveApproval &&
@@ -141,11 +123,7 @@ export function buildResumeNoticeItems(
         ...(showChanges ? { "data-aggressive-approval-compact": "true" } : {}),
       },
       action: !showChanges ? (
-        <Button
-          onClick={input.onChooseChanges}
-          size="xs"
-          variant="outline"
-        >
+        <Button onClick={input.onChooseChanges} size="xs" variant="outline">
           Show assumptions
         </Button>
       ) : undefined,
@@ -158,6 +136,23 @@ export function buildResumeNoticeItems(
     });
   }
 
+  appendEmployerAndAccessNotices(input, items);
+}
+
+function appendEmployerAndAccessNotices(
+  input: BuildResumeNoticeItemsInput,
+  items: CompactNoteItem[],
+) {
+  const {
+    job,
+    waitingForAi,
+    stopReason,
+    application,
+    employerNeedsYou,
+    isDismissed,
+    dismiss,
+    employerNoticeKey,
+  } = input;
   if (waitingForAi && application) {
     items.push({
       id: `ai:${job.id}`,
@@ -213,6 +208,25 @@ export function buildResumeNoticeItems(
       ),
     });
   }
+}
+
+function appendDraftNotices(
+  input: BuildResumeNoticeItemsInput,
+  items: CompactNoteItem[],
+) {
+  const {
+    job,
+    level,
+    onDemand,
+    busy,
+    applying,
+    staleQueued,
+    staleReason,
+    writeRequestedForJob,
+    isDismissed,
+    dismiss,
+    staleNoticeKey,
+  } = input;
 
   if (staleQueued && !isDismissed(staleNoticeKey)) {
     const staleText = writeRequestedForJob
@@ -256,6 +270,30 @@ export function buildResumeNoticeItems(
     });
   }
 
+  appendDraftFailureNotices(input, items);
+}
+
+function appendDraftFailureNotices(
+  input: BuildResumeNoticeItemsInput,
+  items: CompactNoteItem[],
+) {
+  const {
+    job,
+    resume,
+    draft,
+    paused,
+    busy,
+    applying,
+    canApply,
+    application,
+    applyHasTakenOver,
+    eligibilityNote,
+    loadError,
+    isDismissed,
+    dismiss,
+    failureNoticeKey,
+    loadErrorKey,
+  } = input;
   // When an existing draft is rendered alongside a failed/paused refresh or
   // interrupted posting verification, keep the notice compact above the paper
   // instead of hiding the resume behind a full-pane error block.
@@ -274,9 +312,7 @@ export function buildResumeNoticeItems(
       onOpenAiSettings: input.onOpenAiSettings,
       onOpenNeedsYou: input.onOpenNeedsYou,
       onRestorePrevious: input.onRestorePrevious,
-      onDismiss: failureNoticeKey
-        ? () => dismiss(failureNoticeKey)
-        : undefined,
+      onDismiss: failureNoticeKey ? () => dismiss(failureNoticeKey) : undefined,
     });
     if (failureNote) items.push(failureNote);
   }
@@ -301,11 +337,7 @@ export function buildResumeNoticeItems(
       role: "status",
       dataAttributes: { "data-resume-load-error": "" },
       action: (
-        <Button
-          onClick={input.onRefresh}
-          size="xs"
-          variant="outline"
-        >
+        <Button onClick={input.onRefresh} size="xs" variant="outline">
           Retry
         </Button>
       ),
@@ -317,148 +349,4 @@ export function buildResumeNoticeItems(
       ),
     });
   }
-
-  return items;
-}
-
-function buildCompactFailureNotice(props: {
-  resume: StoredResume;
-  busy: boolean;
-  canApply: boolean;
-  hasApplication: boolean;
-  onOpenAiSettings: () => void;
-  onOpenNeedsYou: () => void;
-  onRestorePrevious?: (() => void) | undefined;
-  onDismiss?: (() => void) | undefined;
-}): CompactNoteItem | null {
-  const { resume } = props;
-  const dismiss = props.onDismiss ? (
-    <ResumeNoticeDismissButton
-      label="resume problem notice"
-      onDismiss={props.onDismiss}
-    />
-  ) : undefined;
-  const previousLabel =
-    resume.previousLevel && resume.levelChangeId && props.onRestorePrevious
-      ? LEVEL_LABEL[resume.previousLevel]
-      : null;
-  const restoreAction =
-    previousLabel && props.onRestorePrevious ? (
-      <Button
-        disabled={props.busy}
-        onClick={props.onRestorePrevious}
-        size="xs"
-        variant="outline"
-      >
-        {`Restore ${previousLabel}`}
-      </Button>
-    ) : undefined;
-
-  if (resume.state === "failed" && resume.postingResult) {
-    const label = `${POSTING_LABEL[resume.postingResult.category]}${
-      resume.postingResult.exclusionKind
-        ? ` · ${EXCLUSION_KIND_LABEL[resume.postingResult.exclusionKind]}`
-        : ""
-    }`;
-    return {
-      id: `failure-posting:${resume.jobId}`,
-      label,
-      text: `${resume.postingResult.reason} Showing your previous draft.`,
-      tone: "neutral",
-      role: "status",
-      dataAttributes: { "data-resume-restore-banner": "" },
-      action: restoreAction,
-      dismiss,
-    };
-  }
-
-  const errorText = plainBrowserFailureText(resume.error).message;
-
-  if (resume.state === "failed" && resume.recoverableRead) {
-    const info = resume.failure ? describeResumeFailure(resume.failure) : null;
-    const suffix =
-      props.canApply && !props.hasApplication
-        ? "Showing your existing draft. Recheck the posting or apply when ready."
-        : "Showing your existing draft. Recheck the posting to refresh it.";
-    return {
-      id: `failure-read:${resume.jobId}`,
-      label: info?.heading ?? "Posting verification interrupted",
-      text: [errorText, suffix].filter(Boolean).join(" "),
-      tone: "neutral",
-      role: "status",
-      dataAttributes: {
-        "data-posting-read-error": "",
-        ...(resume.failure?.kind
-          ? { "data-resume-failure-kind": resume.failure.kind }
-          : {}),
-      },
-      action: restoreAction,
-      dismiss,
-    };
-  }
-
-  if (resume.state === "failed" && resume.failure?.kind === "ai_access") {
-    const info = describeResumeFailure(resume.failure);
-    const routeFailure = resume.failure.accessReason === "route";
-    const needsYouFailure =
-      resume.failure.accessReason === "funding" ||
-      resume.failure.accessReason === "authentication" ||
-      resume.failure.accessReason === "permission";
-    const action = routeFailure ? (
-      <Button
-        onClick={props.onOpenAiSettings}
-        size="xs"
-        variant="outline"
-      >
-        Open Settings › AI behavior
-      </Button>
-    ) : needsYouFailure ? (
-      <Button
-        onClick={props.onOpenNeedsYou}
-        size="xs"
-        variant="outline"
-      >
-        Open Needs you
-      </Button>
-    ) : (
-      restoreAction
-    );
-    return {
-      id: `failure-ai:${resume.jobId}`,
-      label: info.heading,
-      text: [errorText, "Showing your existing draft."].filter(Boolean).join(" "),
-      tone: "warning",
-      role: "status",
-      dataAttributes: {
-        "data-resume-ai-access-error": "",
-        "data-resume-failure-kind": "ai_access",
-      },
-      action,
-      dismiss,
-    };
-  }
-
-  if (resume.error) {
-    const info =
-      resume.state === "failed" && resume.failure
-        ? describeResumeFailure(resume.failure)
-        : null;
-    return {
-      id: `failure-write:${resume.jobId}`,
-      label: info?.heading ?? "Resume refresh paused",
-      text: [errorText, "Showing your existing draft."].filter(Boolean).join(" "),
-      tone: "warning",
-      role: "status",
-      dataAttributes: {
-        "data-resume-write-error": "",
-        ...(resume.failure?.kind
-          ? { "data-resume-failure-kind": resume.failure.kind }
-          : {}),
-      },
-      action: restoreAction,
-      dismiss,
-    };
-  }
-
-  return null;
 }

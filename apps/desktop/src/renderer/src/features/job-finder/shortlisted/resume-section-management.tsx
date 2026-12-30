@@ -10,7 +10,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 
-export interface ResumeSectionPreset {
+interface ResumeSectionPreset {
   kind: Exclude<ResumeDraftSectionKind, "header">;
   label: string;
   description: string;
@@ -21,7 +21,7 @@ export interface ResumeSectionPreset {
  * cleanly by all templates. Custom sections reuse any non-header kind with the
  * person's chosen heading label.
  */
-export const STANDARD_RESUME_SECTION_PRESETS: readonly ResumeSectionPreset[] = [
+const STANDARD_RESUME_SECTION_PRESETS: readonly ResumeSectionPreset[] = [
   {
     kind: "summary",
     label: "Summary",
@@ -59,7 +59,7 @@ export const STANDARD_RESUME_SECTION_PRESETS: readonly ResumeSectionPreset[] = [
   },
 ];
 
-export const CUSTOM_SECTION_KIND_OPTIONS: readonly {
+const CUSTOM_SECTION_KIND_OPTIONS: readonly {
   kind: Exclude<ResumeDraftSectionKind, "header">;
   label: string;
 }[] = [
@@ -71,7 +71,7 @@ export const CUSTOM_SECTION_KIND_OPTIONS: readonly {
   { kind: "certifications", label: "Certifications / awards" },
 ];
 
-export function canDeleteResumeSection(section: ResumeDraftSection): boolean {
+function canDeleteResumeSection(section: ResumeDraftSection): boolean {
   if (section.locked) return false;
   if (section.bullets.some((bullet) => bullet.locked)) return false;
   return !section.entries.some(
@@ -79,13 +79,17 @@ export function canDeleteResumeSection(section: ResumeDraftSection): boolean {
   );
 }
 
-export function createResumeDraftSection(input: {
+interface CreateResumeDraftSectionInput {
   kind: Exclude<ResumeDraftSectionKind, "header">;
   label: string;
   sortOrder: number;
   id?: string | undefined;
   now?: string | undefined;
-}): ResumeDraftSection {
+}
+
+function createResumeDraftSection(
+  input: CreateResumeDraftSectionInput,
+): ResumeDraftSection {
   const label = input.label.trim();
   if (!label) {
     throw new Error("Give the new section a title.");
@@ -268,8 +272,10 @@ export function ResumeAddSectionControl(props: {
               value={customKind}
               onChange={(event) =>
                 setCustomKind(
-                  event.currentTarget
-                    .value as Exclude<ResumeDraftSectionKind, "header">,
+                  event.currentTarget.value as Exclude<
+                    ResumeDraftSectionKind,
+                    "header"
+                  >,
                 )
               }
             >
