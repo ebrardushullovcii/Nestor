@@ -196,6 +196,7 @@ export function PairedBrowserRow(props: {
   browser: CompanionPairedBrowser;
   isPinned: boolean;
   isInUse: boolean;
+  menuContainer: HTMLElement | undefined;
   disabled: boolean;
   testing: boolean;
   testFeedback: Feedback;
@@ -268,6 +269,7 @@ export function PairedBrowserRow(props: {
                 onSelect: props.onUnpair,
               },
             ]}
+            container={props.menuContainer}
             label={`More actions for ${browser.name}`}
             width={288}
           />

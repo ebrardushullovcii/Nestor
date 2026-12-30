@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { ProfilePickerRow } from "./settings-browser-profile-picker";
 import {
@@ -159,11 +160,19 @@ function ConnectedBrowserList({
   const { paired, pinned, pinnedOnline, pin } = profiles;
   const { copiedExtensionsUrl, copyExtensionsUrl, testBrowser, unpair, tests } =
     pairedActions;
+  const [menuContainer, setMenuContainer] = useState<HTMLElement>();
+  const attachList = useCallback((list: HTMLUListElement | null) => {
+    setMenuContainer(
+      list?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ??
+        undefined,
+    );
+  }, []);
   if (paired.length === 0) return null;
   return (
     <ul
       aria-label="Connected browsers"
       className="grid min-w-0 divide-y divide-(--surface-panel-border)"
+      ref={attachList}
     >
       {paired.map((browser) => (
         <PairedBrowserRow
@@ -173,6 +182,7 @@ function ConnectedBrowserList({
           isPinned={browser.id === pinned?.id}
           isInUse={browser.id === pinned?.id && pinnedOnline}
           key={browser.id}
+          menuContainer={menuContainer}
           onCopyExtensionsUrl={() => void copyExtensionsUrl()}
           onOpenExtensions={() =>
             void launch(
