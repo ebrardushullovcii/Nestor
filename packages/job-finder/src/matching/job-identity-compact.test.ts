@@ -1,0 +1,120 @@
+import { expect, test, vi } from "vitest";
+import { readDiscoveryPreparation } from "@nestor/contracts";
+import {
+  buildJobIdentityAliases,
+  compactJobIdentity,
+  createJobIdentityDigest,
+  createJobIdentityIndex,
+  hasEquivalentListingContentIdentity,
+  prepareListingContent,
+  prepareJobIdentity,
+  type JobIdentityInput,
+} from "./job-identity";
+
+const posting: JobIdentityInput = {
+  source: "target_site",
+  sourceJobId: "synthetic",
+  canonicalUrl: "https://example.test/one",
+  applicationUrl: "https://example.test/apply/one",
+  company: "Synthetic Company",
+  location: "Remote",
+  title: "Engineer",
+  seniority: "Senior",
+  postedAt: "2026-10-23T00:00:00Z",
+  description:
+    "The engineer designs and tests reliable software with a team across locations. ".repeat(
+      100,
+    ),
+};
+
+test("transferred compressed evidence owns only its used bytes", () => {
+  const evidence = prepareListingContent(posting.description!);
+  expect(evidence).not.toBeNull();
+  expect(evidence!.packed.byteLength).toBeLessThan(16384);
+  expect(evidence!.packed.buffer.byteLength).toBe(evidence!.packed.byteLength);
+});
+
+test("compacting digest-only preparation releases its raw text too", () => {
+  const source = { ...posting };
+  prepareJobIdentity(source);
+  expect(
+    readDiscoveryPreparation(source)!.content!.value!.packed,
+  ).toBeUndefined();
+  const compact = compactJobIdentity(source);
+  source.description = "Changed after preparing";
+  expect(hasEquivalentListingContentIdentity(posting, compact)).toBe(true);
+  expect(readDiscoveryPreparation(compact)!.identity!.basis).not.toContain(
+    posting.description,
+  );
+});
+
+test("equal packed evidence proves content without inflating, while a hash collision still reads and rejects", () => {
+  const compact = compactJobIdentity(posting);
+  const other = compactJobIdentity({
+    ...posting,
+    description:
+      "Different responsibilities in a different engineering role. ".repeat(50),
+  });
+  const read = vi.fn(() => compact.exactContent!.read());
+  const readOther = vi.fn(() => other.exactContent!.read());
+  const left = { ...compact, exactContent: { ...compact.exactContent!, read } };
+  const equal = {
+    ...compact,
+    exactContent: {
+      ...compact.exactContent!,
+      packed: Uint8Array.from(compact.exactContent!.packed!),
+      read,
+    },
+  };
+  expect(hasEquivalentListingContentIdentity(left, equal)).toBe(true);
+  expect(read).not.toHaveBeenCalled();
+  const collision = {
+    ...other,
+    exactContent: {
+      ...other.exactContent!,
+      digest: compact.exactContent!.digest,
+      read: readOther,
+    },
+  };
+  expect(hasEquivalentListingContentIdentity(left, collision)).toBe(false);
+  expect(read).toHaveBeenCalledOnce();
+  expect(readOther).toHaveBeenCalledOnce();
+});
+
+test("compressed inspection evidence preserves aliases, ids and full content verification", () => {
+  const compact = compactJobIdentity(posting);
+  expect(compact.description).toBeUndefined();
+  expect(buildJobIdentityAliases(compact)).toEqual(
+    buildJobIdentityAliases(posting),
+  );
+  expect(createJobIdentityDigest(compact)).toBe(
+    createJobIdentityDigest(posting),
+  );
+  expect(hasEquivalentListingContentIdentity(posting, compact)).toBe(true);
+  const row = { ...compact, id: "kept_identity" };
+  const index = createJobIdentityIndex([row], (value) => value);
+  expect(index.find(posting)).toBe(row);
+  // Deliberately give different text the same alias: a digest match alone
+  // still cannot merge two listings.
+  const forged = {
+    ...compact,
+    canonicalUrl: null,
+    applicationUrl: null,
+    sourceJobId: null,
+    exactContent: {
+      digest: compact.exactContent!.digest,
+      read: () => "Different evidence",
+    },
+  };
+  expect(hasEquivalentListingContentIdentity(posting, forged)).toBe(false);
+  expect(
+    createJobIdentityIndex([{ ...forged, id: "other" }], (value) => value).find(
+      {
+        ...posting,
+        canonicalUrl: null,
+        applicationUrl: null,
+        sourceJobId: null,
+      },
+    ),
+  ).toBeNull();
+});

@@ -135,7 +135,7 @@ export type ApplicationCrmReminder = z.infer<
   typeof ApplicationCrmReminderSchema
 >;
 
-export const ApplicationCrmInterviewSchema = z.object({
+const ApplicationCrmInterviewSchema = z.object({
   id: NonEmptyStringSchema,
   title: NonEmptyStringSchema,
   startsAt: IsoDateTimeSchema,
@@ -149,9 +149,6 @@ export const ApplicationCrmInterviewSchema = z.object({
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });
-export type ApplicationCrmInterview = z.infer<
-  typeof ApplicationCrmInterviewSchema
->;
 
 export const ApplicationCrmNoteSchema = z.object({
   id: NonEmptyStringSchema,

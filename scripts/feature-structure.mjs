@@ -120,10 +120,13 @@ const isBarrel = (text) =>
     .replace(/export[\s\S]*?from\s+["'][^"']+["'];?/g, "")
     .trim() === "";
 
-/** Each production file's identifiers; tests and barrels don't count as users. */
-export function identifierIndex(rootDir, files) {
+/**
+ * Each production file's identifiers; barrels don't count as users, and tests
+ * only when asked.
+ */
+export function identifierIndex(rootDir, files, { withTests = false } = {}) {
   return files
-    .filter((file) => !isTest(file))
+    .filter((file) => withTests || !isTest(file))
     .map((file) => ({
       file,
       text: readFileSync(path.join(rootDir, file), "utf8"),

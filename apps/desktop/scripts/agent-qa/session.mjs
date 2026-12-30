@@ -119,6 +119,7 @@ export async function createAgentSession({
       await mkdir(qa.userDataDir, { recursive: true });
       qa.app = await electron.launch({
         args: [
+          "--use-mock-keychain",
           "-r",
           path.join(import.meta.dirname, "block-capture.cjs"),
           build.appDir,

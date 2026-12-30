@@ -25,7 +25,7 @@ import {
 } from "@nestor/contracts";
 import { z } from "zod";
 import { defaultResumeLevelLabel } from "../prompt";
-import { diffValues } from "../change-diff";
+import { diffValues } from "../../shared/change-diff";
 import type { AssistantToolContext } from "../tool-kit";
 import { argText, AssistantToolError, defineTool, json } from "../tool-kit";
 import { readAssistantWorkState } from "../work-state";
@@ -106,7 +106,7 @@ async function recordSettingsChange(
   return { parts: [recorded.part], receiptId: recorded.receipt.id };
 }
 
-export const readSettingsTool = defineTool({
+const readSettingsTool = defineTool({
   name: "read_settings",
   group: "settings",
   description:
@@ -157,7 +157,7 @@ export const readSettingsTool = defineTool({
   },
 });
 
-export const updateApplySettingsTool = defineTool({
+const updateApplySettingsTool = defineTool({
   name: "update_apply_settings",
   group: "settings",
   description:
@@ -201,7 +201,7 @@ export const updateApplySettingsTool = defineTool({
   },
 });
 
-export const updateAiBehaviorTool = defineTool({
+const updateAiBehaviorTool = defineTool({
   name: "update_ai_behavior",
   group: "settings",
   description:
@@ -236,7 +236,7 @@ export const updateAiBehaviorTool = defineTool({
           'Explicit affirmative opt-in authorizing Nestor to act as the person\'s representative even on "own words / no generic AI" prompts, alongside routine form filling and enabled agreements. Default false (routine filling and enabled declarations remain active when false). Never permits falsely certifying "I did not use AI".',
         ),
         workHistoryComplete: json.boolean(
-          "Settings › Applying: \"My CV history is complete — answer No for unlisted employers\". True tells Apply the original resume and Profile list every employer the person has worked for, so it answers No for an employer absent there instead of asking. Change only when the person asks.",
+          'Settings › Applying: "My CV history is complete — answer No for unlisted employers". True tells Apply the original resume and Profile list every employer the person has worked for, so it answers No for an employer absent there instead of asking. Change only when the person asks.',
         ),
         eligibilityConflictBehavior: json.enumOf(
           EligibilityConflictBehaviorSchema.options,
@@ -297,7 +297,7 @@ export const updateAiBehaviorTool = defineTool({
   },
 });
 
-export const updateWorkspaceBehaviorTool = defineTool({
+const updateWorkspaceBehaviorTool = defineTool({
   name: "update_workspace_behavior",
   group: "settings",
   description:
@@ -384,7 +384,7 @@ export const updateWorkspaceBehaviorTool = defineTool({
   },
 });
 
-export const setAppearanceTool = defineTool({
+const setAppearanceTool = defineTool({
   name: "set_appearance",
   group: "settings",
   description:
@@ -416,7 +416,7 @@ export const setAppearanceTool = defineTool({
   },
 });
 
-export const pauseActivityTool = defineTool({
+const pauseActivityTool = defineTool({
   name: "pause_activity",
   group: "settings",
   description:
@@ -472,7 +472,7 @@ export const pauseActivityTool = defineTool({
   },
 });
 
-export const setDefaultResumeLevelTool = defineTool({
+const setDefaultResumeLevelTool = defineTool({
   name: "set_default_resume_level",
   group: "settings",
   description:

@@ -1,7 +1,5 @@
 import {
   NEEDS_YOU_COMMANDS,
-  type NeedsYouCommandName,
-  type NeedsYouCommandInput,
   type NeedsYouCommandOutput,
   type NeedsYouCommandOutputs,
 } from "@nestor/contracts";
@@ -11,6 +9,7 @@ import { assistantNeedsYouWorkload } from "./needs-you-workload";
 import { suggestNeedAnswersTool } from "./tools/suggest-need-answers";
 import { plural } from "./tools/format";
 import type { AssistantToolContext, AssistantToolDefinition } from "./tool-kit";
+import type { RunNeedsYouCommand } from "./needs-you-command-runner";
 import { followApplications } from "./run-watch";
 
 async function answerChange<
@@ -42,12 +41,6 @@ async function answerChange<
   return { summary, data: value, parts: [part] };
 }
 
-export type RunNeedsYouCommand = <K extends NeedsYouCommandName>(
-  name: K,
-  input: NeedsYouCommandInput<K>,
-) => Promise<NeedsYouCommandOutput<K>>;
-
-/** Expose the row commands in chat and record undo receipts for answer changes. */
 export function needsYouCommandTools(run: RunNeedsYouCommand) {
   const tools = assistantCommandTools<
     typeof NEEDS_YOU_COMMANDS,

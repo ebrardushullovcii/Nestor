@@ -2,13 +2,9 @@ export {
   AssistantSessionHost,
   type AssistantModelHandle,
   type AssistantModelResolution,
-  type AssistantSessionHostOptions,
 } from "./session-host";
-export type {
-  AssistantBrowserLease,
-  AssistantBrowserPort,
-  AssistantHostPorts,
-} from "./ports";
+export type { AssistantBrowserLease, AssistantBrowserPort } from "./ports";
+export type { AssistantHostPorts } from "./tool-contracts";
 export type {
   AssistantReadCommand,
   AssistantReadInput,
@@ -36,7 +32,7 @@ export {
   executeJobFinderAction,
   type JobFinderActionId,
 } from "./action-registry";
-export { diffValues, undoChangeEntries } from "./change-diff";
+export { diffValues, undoChangeEntries } from "../shared/change-diff";
 export { assistantCommandTools } from "./command-tools";
 export {
   followApplications,
@@ -57,17 +53,16 @@ export {
 } from "./resume-command-receipts";
 export type { AssistantToolDefinition, AssistantToolContext } from "./tool-kit";
 
-export {
-  needsYouCommandTools,
-  type RunNeedsYouCommand,
-} from "./needs-you-commands";
+export { needsYouCommandTools } from "./needs-you-commands";
+export type { RunNeedsYouCommand } from "./needs-you-command-runner";
 
 export type { AssistantWorkspaceCommands } from "./workspace-commands";
 export { profilePatchReceipts } from "./profile-patch-receipts";
 export {
   probeJobSources,
-  type JobSourceProbeResult,
-  type ProbeEvidence,
   type ProbeJobSourcesInput,
-  type ProbeJobSourcesUrlHandler,
-} from "./tools/job-source-probe";
+} from "../job-sites/source-probe";
+export type {
+  JobSourceProbeResult,
+  ProbeEvidence,
+} from "../job-sites/source-probe-evidence";

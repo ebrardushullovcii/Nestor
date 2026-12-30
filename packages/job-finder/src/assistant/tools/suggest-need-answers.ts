@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { z } from "zod";
 import { assistantToolParameters } from "../command-tools";
-import type { RunNeedsYouCommand } from "../needs-you-commands";
+import type { RunNeedsYouCommand } from "../needs-you-command-runner";
 import { defineTool } from "../tool-kit";
 
 const suggestion = AssistantSuggestedAnswersPartSchema.shape.suggestions.element

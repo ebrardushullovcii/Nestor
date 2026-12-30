@@ -9,7 +9,7 @@
 - `packages/db`: persistence and repository boundaries
 - `packages/browser-runtime`: browser lifecycle and generic automation primitives
 - `packages/browser-agent`: browser workflow policy, prompts, tool use, structured outputs
-- `packages/job-finder`: discovery, source-debug, resume, apply orchestration
+- `packages/job-finder`: the work behind Job Finder's screens, one folder per job: `job-search`, `job-sites` and `matching` find and judge jobs; `resume-import`, `profile` and `resumes` hold the person and their resumes; `applying`, `applications` and `replies` send and follow up; `daily-run` schedules; `assistant` works with all of them; `shared` is what every folder may use
 - `packages/job-list-policy`: shared listing identity, activity and ordering rules; no repository or workflow orchestration
 - `packages/live-assistant`: live call sessions, transcription queue, streamed answers, hotkey plan, review
 - `packages/agent-runtime`: product-neutral agent and conversation loops
@@ -27,7 +27,7 @@
 - reusable provider adapters currently include public Greenhouse, Lever and Ashby board ingestion and Workday candidate-experience ingestion; they normalize provider payloads into shared discovery contracts without adding board-specific workflow policy
 - `pnpm source-generic:check` guards the browser/discovery boundary
 - Live Assistant call state belongs to `live-assistant`; Electron media permissions, the popup window, session hotkeys and screen capture live in `apps/desktop/src/main/live-assistant/`. Module-scoped lint and structure rules (`eslint.live-assistant.mjs`, `scripts/check-live-assistant-structure.mjs`) enforce its boundaries
-- the renderer has one folder per module, `features/job-finder/` and `features/live-assistant/`, and inside each one folder per screen or job. A screen never imports another screen: what two need lives in Job Finder's `shared/`, `lists/` or `application-detail/`, and what both modules need in `components/` or `lib/`. `scripts/job-finder-areas.mjs` lists Job Finder's folders and which may use which; `pnpm job-finder:check` and `pnpm live-assistant:check` enforce it, with limits on file and function size
+- the renderer has one folder per module, `features/job-finder/` and `features/live-assistant/`, and inside each one folder per screen or job. A screen never imports another screen: what two need lives in Job Finder's `shared/`, `lists/` or `application-detail/`, and what both modules need in `components/` or `lib/`. `scripts/job-finder-areas.mjs` lists Job Finder's folders, on the screens' side and in `packages/job-finder/src`, and which may use which; `pnpm job-finder:check` and `pnpm live-assistant:check` enforce it, with limits on file and function size
 - native helpers are a last resort and must stay behind `packages/os-integration`
 
 See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-generic browser decision.
@@ -122,7 +122,7 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
   application observation/exact-one-action hands only to main-process
   composition. Job Finder owns the authority/preflight/idempotency policy around
   those mechanics in
-  `packages/job-finder/src/internal/application-submission-runtime.ts`, called
+  `packages/job-finder/src/applying/application-submission-runtime.ts`, called
   by the application service. The explicit main-only subpath also exports this
   seam. Click and request facts alone cannot prove `submitted`; browser hands
   must observe an employer confirmation

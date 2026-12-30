@@ -53,14 +53,18 @@ const rootDir = path.resolve(import.meta.dirname, "..");
 export const SCANNED_SOURCE_PREFIXES = [
   "packages/job-list-policy/src/",
   "packages/browser-agent/src/",
-  "packages/job-finder/src/internal/",
-  "packages/job-finder/src/job-search/",
+  "packages/job-finder/src/",
 ];
 
 export const SOURCE_EXCLUSIONS = [
   {
     pattern: /\.test\.ts$/,
     label: "*.test.ts",
+    reason: "test fixtures are not shipped discovery or workflow policy",
+  },
+  {
+    pattern: /(^|\/)test-fixtures\.ts$/,
+    label: "test-fixtures.ts",
     reason: "test fixtures are not shipped discovery or workflow policy",
   },
   {

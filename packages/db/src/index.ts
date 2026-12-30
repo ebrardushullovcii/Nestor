@@ -1,6 +1,5 @@
 export type {
   JobFinderRepository,
-  ProfileCommitOutcome,
   ProfileCopilotMessagePatchFlag,
   ResumeImportFinalizationOutcome,
 } from "./repository-types";

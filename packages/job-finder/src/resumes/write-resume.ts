@@ -19,11 +19,9 @@ import {
 } from "@nestor/contracts";
 import { withTraceScope } from "@nestor/core/run-trace";
 
-import {
-  buildResumeDraftFromTailoredDraft,
-  buildResumeRenderDocument,
-  sanitizeResumeDraft,
-} from "../internal/resume-workspace-helpers";
+import { buildResumeDraftFromTailoredDraft } from "./resume-workspace-structure";
+import { buildResumeRenderDocument } from "./resume-render-document";
+import { sanitizeResumeDraft } from "./resume-workspace-helpers";
 import {
   applyResumeFieldEdits,
   applyResumeLanguage,
@@ -33,10 +31,10 @@ import {
   ResumeTighteningOutputError,
   tightenLocalizedResumeLanguage,
   writeResumeLanguage,
-} from "../internal/resume-workspace-language";
+} from "./resume-workspace-language";
 import { buildResumeWriterReview } from "./resume-writer-review";
-import { extractCleanRoleTitle } from "../internal/resume-workspace-structure";
-import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
+import { extractCleanRoleTitle } from "./resume-target-headline";
+import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
 import {
   annotateDraftWithChangeReasons,
   buildAllModesResumeCraftContext,
@@ -58,7 +56,7 @@ export interface ResumeWriterDeps {
   >;
 }
 
-export const TAILORING_MODE_BY_LEVEL: Record<
+const TAILORING_MODE_BY_LEVEL: Record<
   Exclude<ResumeLevel, "original">,
   TailoringMode
 > = { light: "conservative", tailored: "balanced", aggressive: "aggressive" };

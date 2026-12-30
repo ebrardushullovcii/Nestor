@@ -5,7 +5,7 @@ import {
 } from "@nestor/ai-providers";
 import type { ResumeDraft, ResumeWriterReview } from "@nestor/contracts";
 
-import { collectResumeRevisionFields } from "../internal/resume-workspace-language";
+import { collectResumeRevisionFields } from "./resume-workspace-language";
 
 type Line = NonNullable<TailoredResumeDraft["summarySource"]>;
 type ReviewCitation = Omit<Line, "jobRef"> & {
@@ -244,7 +244,9 @@ export function buildResumeWriterReview(
           const preLocalizedKey = preLocalized[index]?.trim().toLowerCase();
           const currentKey = bullet.text.trim().toLowerCase();
           const matched =
-            (preLocalizedKey ? primarySources.get(preLocalizedKey) : undefined) ??
+            (preLocalizedKey
+              ? primarySources.get(preLocalizedKey)
+              : undefined) ??
             primarySources.get(currentKey) ??
             (preLocalizedKey
               ? fallbackSources.get(preLocalizedKey)
@@ -311,7 +313,8 @@ export function buildResumeWriterReview(
           writerHeadline.evidenceRefs.length > 0
             ? writerHeadline.evidenceRefs
             : (recorded ?? fallbackHeadlineEvidenceRefs),
-        jobRef: writerHeadline.jobRef ?? (headlineChanged ? "description" : null),
+        jobRef:
+          writerHeadline.jobRef ?? (headlineChanged ? "description" : null),
       });
     } else if (
       headlineChanged &&

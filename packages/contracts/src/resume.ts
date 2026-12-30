@@ -1096,7 +1096,6 @@ export const ResumeExportArtifactSchema = z.object({
   exportedAt: IsoDateTimeSchema,
   isApproved: z.boolean().default(false),
 });
-export type ResumeExportArtifact = z.infer<typeof ResumeExportArtifactSchema>;
 
 export const ResumeAssistantProposalStatusSchema = z.enum([
   "none",
@@ -1113,7 +1112,7 @@ export type ResumeAssistantProposalStatus = z.infer<
  * running the same deterministic classifier the export/approval validator uses
  * against the draft that would result from accepting the proposal.
  */
-export const ResumeProposalApprovalBlockerSchema = z.object({
+const ResumeProposalApprovalBlockerSchema = z.object({
   patchId: NonEmptyStringSchema.nullable().default(null),
   sectionId: NonEmptyStringSchema.nullable().default(null),
   entryId: NonEmptyStringSchema.nullable().default(null),
@@ -1126,9 +1125,6 @@ export const ResumeProposalApprovalBlockerSchema = z.object({
   // it is rewritten or approved as accurate.
   kind: z.enum(["needs_confirmation", "unsupported"]).optional(),
 });
-export type ResumeProposalApprovalBlocker = z.infer<
-  typeof ResumeProposalApprovalBlockerSchema
->;
 
 export const ResumeAssistantMessageSchema = z.object({
   id: NonEmptyStringSchema,
@@ -1147,9 +1143,6 @@ export const ResumeAssistantMessageSchema = z.object({
   executionAttribution: AgentTaskMessageAttributionSchema.nullable().optional(),
   createdAt: IsoDateTimeSchema,
 });
-export type ResumeAssistantMessage = z.infer<
-  typeof ResumeAssistantMessageSchema
->;
 
 export const ResumeDraftSummarySchema = ResumeDraftSchema.pick({
   id: true,

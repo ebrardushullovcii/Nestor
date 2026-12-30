@@ -40,7 +40,7 @@ export function createFormSendReservations() {
   };
 }
 
-export interface ExpectedApplicationSiteTarget {
+interface ExpectedApplicationSiteTarget {
   siteKey: string;
   url: string | null;
 }
@@ -112,7 +112,13 @@ export function resolveSiteQueueExclusions(input: {
   deferred: Set<number>;
   nextWakeAt: number | null;
 } {
-  const { applications, candidates, occupiedSiteKeys, activePostingKeys, sitePausedUntil } = input;
+  const {
+    applications,
+    candidates,
+    occupiedSiteKeys,
+    activePostingKeys,
+    sitePausedUntil,
+  } = input;
   const deferred = new Set<number>();
   let nextWakeAt: number | null = null;
   if (!occupiedSiteKeys.size && !activePostingKeys.size && !sitePausedUntil) {
@@ -129,7 +135,11 @@ export function resolveSiteQueueExclusions(input: {
       deferred.add(row.id);
       continue;
     }
-    const { siteKey, url } = expectedApplicationSiteTarget(row, row, applications);
+    const { siteKey, url } = expectedApplicationSiteTarget(
+      row,
+      row,
+      applications,
+    );
     if (occupiedSiteKeys.has(siteKey)) {
       deferred.add(row.id);
       continue;

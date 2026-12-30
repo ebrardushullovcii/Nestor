@@ -20,6 +20,7 @@ test("plain launch has only a main inspector and preserves patch/app arguments",
   assert.deepEqual(
     nativeArgs({ appDir: "/private/instance/app" }, "/helper/patch.cjs"),
     [
+      "--use-mock-keychain",
       "--inspect=127.0.0.1:0",
       "-r",
       "/helper/patch.cjs",

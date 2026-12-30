@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { currentSendOutcomes } from "../internal/current-send-outcomes";
+import { currentSendOutcomes } from "../applying/current-send-outcomes";
 import { createSeed } from "../test-fixtures";
 import {
   applicationIdentity,
@@ -1648,7 +1648,9 @@ it("redacts observed mailbox headers, URLs, and body excerpts in place across al
   });
 
   await env.service.start();
-  env.applications.applyJobs({ selection: { ids: [env.ids[0]!, env.ids[1]!] } });
+  env.applications.applyJobs({
+    selection: { ids: [env.ids[0]!, env.ids[1]!] },
+  });
 
   await vi.waitFor(() => {
     const rows = env.applications.listApplications().rows;
@@ -1675,19 +1677,21 @@ it("redacts observed mailbox headers, URLs, and body excerpts in place across al
   expect(alreadyWork?.execution.alreadyApplied?.appliedDate).toBe(
     "November 28, 2026",
   );
-  expect(alreadyWork?.execution.alreadyApplied?.evidence).toContain("@lemon.io");
+  expect(alreadyWork?.execution.alreadyApplied?.evidence).toContain(
+    "@lemon.io",
+  );
   expect(alreadyWork?.execution.alreadyApplied?.evidence).toContain(
     "[mailbox text omitted]",
   );
   expect(alreadyWork?.execution.skipReason).toContain("@lemon.io");
   expect(alreadyRow.error).toContain("@lemon.io");
 
-  const ledgerOutcomes = (await env.guards.listSubmissionOutcomeRecords()).filter(
-    (entry) => entry.jobId === String(env.ids[1]),
-  );
-  const confirmedEvidence = ledgerOutcomes
-    .find((entry) => entry.outcome === "submitted")
-    ?.evidence[0]?.summary;
+  const ledgerOutcomes = (
+    await env.guards.listSubmissionOutcomeRecords()
+  ).filter((entry) => entry.jobId === String(env.ids[1]));
+  const confirmedEvidence = ledgerOutcomes.find(
+    (entry) => entry.outcome === "submitted",
+  )?.evidence[0]?.summary;
   expect(confirmedEvidence).toBeTruthy();
   expect(confirmedEvidence).not.toContain(bareSender);
   expect(confirmedEvidence).not.toContain(bareSubject);

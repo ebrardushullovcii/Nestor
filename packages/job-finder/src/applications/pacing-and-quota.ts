@@ -67,7 +67,8 @@ export function resolvePacingAndCooldownExclusions(input: {
     }
   }
 
-  const recent = employerLimit === null ? null : applications.recentEmployerOutcomes();
+  const recent =
+    employerLimit === null ? null : applications.recentEmployerOutcomes();
   // Finish reading the SQLite cursor before a pause changes any queued rows.
   for (const row of Array.from(candidates)) {
     if (row.personSend) continue;
@@ -83,7 +84,10 @@ export function resolvePacingAndCooldownExclusions(input: {
         ],
         row.company,
       );
-      if (cooldown && (bulkQueued || row.queuedAt <= Date.parse(cooldown.recordedAt))) {
+      if (
+        cooldown &&
+        (bulkQueued || row.queuedAt <= Date.parse(cooldown.recordedAt))
+      ) {
         if (row.state === "queued") {
           applications.pauseQueuedForSiteQuota(
             cooldown.origin,
@@ -100,7 +104,10 @@ export function resolvePacingAndCooldownExclusions(input: {
     const key = normalizeEmployerKey(row.company);
     if (!key) continue;
     const { submittedCount = 0, totalCount = 0 } = recent?.get(key) ?? {};
-    if (submittedCount >= employerLimit || (bulkQueued && totalCount >= employerLimit)) {
+    if (
+      submittedCount >= employerLimit ||
+      (bulkQueued && totalCount >= employerLimit)
+    ) {
       if (row.state === "queued") {
         applications.pauseQueuedForEmployerPacing(
           row.company,

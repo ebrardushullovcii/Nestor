@@ -3,4 +3,4 @@ export {
   areEquivalentExperienceRecords,
   scoreEducationRecordCompleteness,
   scoreExperienceRecordCompleteness,
-} from "./internal/resume-record-identity";
+} from "./resume-import/resume-record-identity";

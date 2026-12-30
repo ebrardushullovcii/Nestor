@@ -4,10 +4,10 @@ import {
   type AssistantRunRef,
   type JobSearchStatus,
 } from "@nestor/contracts";
-import type { AssistantHostPorts } from "./ports";
+import type { AssistantHostPorts } from "./tool-contracts";
 import type { AssistantToolContext, AssistantToolResult } from "./tool-kit";
 
-export interface RunStatus {
+interface RunStatus {
   jobIds?: string[];
   done: boolean;
   summary: string;
@@ -20,11 +20,17 @@ export interface RunStatus {
   milestone?: { key: string; text: string };
 }
 
-function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+function plural(
+  count: number,
+  singular: string,
+  pluralWord = `${singular}s`,
+): string {
   return `${count} ${count === 1 ? singular : pluralWord}`;
 }
 
-function formatBreakdown(parts: readonly (readonly [number, string])[]): string {
+function formatBreakdown(
+  parts: readonly (readonly [number, string])[],
+): string {
   return parts
     .filter(([count]) => count > 0)
     .map(([count, label]) => `${count} ${label}`)
@@ -64,7 +70,9 @@ export async function readRunStatus(
           ? `Searching job sites: ${doneSites}/${totalSites} checked${added > 0 ? ` · ${added} new found` : ""}`
           : "Searching job sites…";
       const milestone =
-        totalSites >= 6 && doneSites >= Math.ceil(totalSites / 2) && doneSites < totalSites
+        totalSites >= 6 &&
+        doneSites >= Math.ceil(totalSites / 2) &&
+        doneSites < totalSites
           ? {
               key: "search_half",
               text: `Search progress: ${doneSites} of ${totalSites} sites checked (${plural(added, "new job")} found so far).`,
@@ -122,7 +130,8 @@ export async function readRunStatus(
     if (total === 0) {
       return {
         done: true,
-        summary: "The tracked applications in this batch are no longer recorded.",
+        summary:
+          "The tracked applications in this batch are no longer recorded.",
         details: { batchId: run.id, total: 0 },
       };
     }
@@ -277,15 +286,20 @@ export async function readRunStatus(
     }
     const readyToApplyJobIds: number[] = [];
     const needsApprovalJobIds: number[] = [];
-    const failedJobs: { jobId: number; title: string; company: string; error: string | null }[] = [];
+    const failedJobs: {
+      jobId: number;
+      title: string;
+      company: string;
+      error: string | null;
+    }[] = [];
     let writing = 0;
     for (let offset = 0; offset < numericIds.length; offset += 20) {
       const batch = await Promise.all(
-        numericIds.slice(offset, offset + 20).map((jobId) =>
-          ports
-            .readCommand("get_resume", { jobId })
-            .catch(() => null),
-        ),
+        numericIds
+          .slice(offset, offset + 20)
+          .map((jobId) =>
+            ports.readCommand("get_resume", { jobId }).catch(() => null),
+          ),
       );
       for (const entry of batch) {
         if (!entry?.resume) continue;
@@ -338,7 +352,10 @@ export async function readRunStatus(
     }
     const breakdown = formatBreakdown([
       [readyToApplyJobIds.length, "ready for Apply"],
-      [needsApprovalJobIds.length, "Aggressive awaiting your approval in Shortlisted"],
+      [
+        needsApprovalJobIds.length,
+        "Aggressive awaiting your approval in Shortlisted",
+      ],
       [failedJobs.length, "failed"],
     ]);
     return {
@@ -412,7 +429,17 @@ export async function readRunStatus(
       : {}),
     summary: `${row.title} at ${row.company}: ${waiting ? "waiting on the person" : words.label.toLowerCase()}.${needs.length ? " " + needs.map((need) => need.prompt).join("; ") : ""}${unconfirmed ? " Check the site; do not send again." : waiting || activeSingle ? "" : ` ${words.hint}`}`,
     jobIds: [String(row.jobId)],
-    details: { ...value, needs, ...(unconfirmed ? { recovery: "Check the site and ask the person to record the outcome. Do not send again or change sending settings.", sendPermission: "blocked_until_person_checks_outcome" } : {}) },
+    details: {
+      ...value,
+      needs,
+      ...(unconfirmed
+        ? {
+            recovery:
+              "Check the site and ask the person to record the outcome. Do not send again or change sending settings.",
+            sendPermission: "blocked_until_person_checks_outcome",
+          }
+        : {}),
+    },
     resultKey,
     ...(waiting
       ? {
@@ -505,9 +532,7 @@ export async function followApplicationBatch(input: {
   follow?: boolean;
 }): Promise<{ batchId: string; trackedJobCount: number } | null> {
   const uniqueIds = [
-    ...new Set(
-      input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0),
-    ),
+    ...new Set(input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0)),
   ];
   if (uniqueIds.length === 0) return null;
   const itemIds = uniqueIds.map(String);
@@ -551,9 +576,7 @@ export async function followResumeWrites(input: {
   follow?: boolean;
 }): Promise<{ batchId: string; trackedJobCount: number } | null> {
   const ids = [
-    ...new Set(
-      input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0),
-    ),
+    ...new Set(input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0)),
   ].map(String);
   if (ids.length === 0) return null;
   const earlier = resumeWritesByTurn.get(input.session);
@@ -592,16 +615,15 @@ export async function followResumePrepBatch(input: {
   label?: string;
 }): Promise<{ batchId: string; trackedJobCount: number } | null> {
   const uniqueIds = [
-    ...new Set(
-      input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0),
-    ),
+    ...new Set(input.jobIds.filter((id) => Number.isSafeInteger(id) && id > 0)),
   ];
   if (uniqueIds.length === 0) return null;
   const itemIds = uniqueIds.map(String);
   const resultSet = await input.session.createResultSet({
     kind: "jobs",
     label:
-      input.label ?? `Resume prep for Apply (${plural(uniqueIds.length, "job")})`,
+      input.label ??
+      `Resume prep for Apply (${plural(uniqueIds.length, "job")})`,
     itemIds,
     source: "tool_query",
   });

@@ -11,14 +11,14 @@ import { registeredActionTools } from "./registered-action-tools";
 import { settingsTools } from "./settings-tools";
 import { workspaceTools } from "./workspace-tools";
 
-export { undoReceipt } from "./profile-tools";
+export { undoReceipt } from "./undo-profile-change";
 
 /**
  * The tool catalog (plan §6). Every group is present in a fixed order so the
  * prompt prefix and schemas stay cacheable. Grouped mode starts with a small
  * read catalog; load_tools adds exact schemas for the requested work.
  */
-export const ASSISTANT_TOOL_GROUPS: Record<
+const ASSISTANT_TOOL_GROUPS: Record<
   AssistantToolGroup,
   readonly AssistantToolDefinition[]
 > = {
@@ -154,7 +154,7 @@ function toolLoadResult(input: {
   };
 }
 
-export const loadToolsTool = defineTool({
+const loadToolsTool = defineTool({
   name: "load_tools",
   group: "workspace",
   description:

@@ -532,9 +532,6 @@ export const JobRequirementAssessmentSchema = z.object({
   resumeEvidence: z.array(ResumeRequirementEvidenceSchema).default([]),
   explanation: NonEmptyStringSchema,
 });
-export type JobRequirementAssessment = z.infer<
-  typeof JobRequirementAssessmentSchema
->;
 
 export const fitRecommendationValues = [
   "strong_fit",
@@ -567,7 +564,7 @@ export type CompensationEvidenceConfidence = z.infer<
   typeof CompensationEvidenceConfidenceSchema
 >;
 
-export const CompensationFitAssessmentSchema = z.object({
+const CompensationFitAssessmentSchema = z.object({
   state: CompensationFitStateSchema.default("unknown"),
   confidence: CompensationEvidenceConfidenceSchema.default("unavailable"),
   minimumSalaryUsd: z.number().int().nonnegative().nullable().default(null),
@@ -582,9 +579,6 @@ export const CompensationFitAssessmentSchema = z.object({
     "The listing does not provide comparable compensation evidence.",
   ),
 });
-export type CompensationFitAssessment = z.infer<
-  typeof CompensationFitAssessmentSchema
->;
 
 export const matchDimensionEvidenceSourceValues = [
   "listing",
@@ -599,14 +593,11 @@ export type MatchDimensionEvidenceSource = z.infer<
   typeof MatchDimensionEvidenceSourceSchema
 >;
 
-export const MatchDimensionEvidenceSchema = z.object({
+const MatchDimensionEvidenceSchema = z.object({
   source: MatchDimensionEvidenceSourceSchema,
   label: NonEmptyStringSchema.max(120),
   detail: NonEmptyStringSchema.max(240),
 });
-export type MatchDimensionEvidence = z.infer<
-  typeof MatchDimensionEvidenceSchema
->;
 
 const BoundedMatchDimensionEvidenceSchema = z
   .array(MatchDimensionEvidenceSchema)
@@ -711,15 +702,12 @@ export type EvidenceConfidenceAssessment = z.infer<
   typeof EvidenceConfidenceAssessmentSchema
 >;
 
-export const MatchDimensionsAssessmentSchema = z.object({
+const MatchDimensionsAssessmentSchema = z.object({
   roleSuitability: RoleSuitabilityAssessmentSchema.default({}),
   preferenceAlignment: PreferenceAlignmentAssessmentSchema.default({}),
   applicationEffort: ApplicationEffortAssessmentSchema.default({}),
   evidenceConfidence: EvidenceConfidenceAssessmentSchema.default({}),
 });
-export type MatchDimensionsAssessment = z.infer<
-  typeof MatchDimensionsAssessmentSchema
->;
 
 export const matchLocationReachValues = [
   "in_area",
@@ -766,7 +754,7 @@ export type TitleFamilyMatch = z.infer<typeof TitleFamilyMatchSchema>;
  * The fingerprints record what the verdict was made from, so a later change
  * to the profile or the listing can be judged again.
  */
-export const FitJudgmentSchema = z.object({
+const FitJudgmentSchema = z.object({
   source: z.enum(["batch", "full"]),
   judgedAt: IsoDateTimeSchema,
   contextFingerprint: NonEmptyStringSchema.nullable().default(null),
@@ -789,7 +777,6 @@ export const FitJudgmentSchema = z.object({
   /** The listing's own words for that, as the model quoted them. */
   listingClosedEvidence: NonEmptyStringSchema.max(240).nullable().default(null),
 });
-export type FitJudgment = z.infer<typeof FitJudgmentSchema>;
 
 export const MatchAssessmentSchema = z.object({
   scorerVersion: z.number().int().positive().default(1),
@@ -908,14 +895,11 @@ export const matchAssessmentOutputChangeCodeValues = [
   "requirement_evidence_changed",
   "assessment_explanation_changed",
 ] as const;
-export const MatchAssessmentOutputChangeCodeSchema = z.enum(
+const MatchAssessmentOutputChangeCodeSchema = z.enum(
   matchAssessmentOutputChangeCodeValues,
 );
-export type MatchAssessmentOutputChangeCode = z.infer<
-  typeof MatchAssessmentOutputChangeCodeSchema
->;
 
-export const MatchAssessmentInputChangeSchema = z.object({
+const MatchAssessmentInputChangeSchema = z.object({
   code: MatchAssessmentInputChangeCodeSchema,
   scope: z.enum(["scorer", "candidate_context", "listing_evidence"]),
   certainty: z.enum(["known", "unknown"]),
@@ -924,11 +908,8 @@ export const MatchAssessmentInputChangeSchema = z.object({
   previousValue: z.union([z.string(), z.number()]).nullable(),
   currentValue: z.union([z.string(), z.number()]).nullable(),
 });
-export type MatchAssessmentInputChange = z.infer<
-  typeof MatchAssessmentInputChangeSchema
->;
 
-export const MatchAssessmentOutputChangeSchema = z.object({
+const MatchAssessmentOutputChangeSchema = z.object({
   code: MatchAssessmentOutputChangeCodeSchema,
   subject: NonEmptyStringSchema,
   title: NonEmptyStringSchema,
@@ -936,9 +917,6 @@ export const MatchAssessmentOutputChangeSchema = z.object({
   previousValue: z.string().nullable(),
   currentValue: z.string().nullable(),
 });
-export type MatchAssessmentOutputChange = z.infer<
-  typeof MatchAssessmentOutputChangeSchema
->;
 
 export const matchAssessmentChangeAuditStatusValues = [
   "unchanged",
@@ -947,12 +925,9 @@ export const matchAssessmentChangeAuditStatusValues = [
   "assessment_changed",
   "assessment_changed_with_unknown_cause",
 ] as const;
-export const MatchAssessmentChangeAuditStatusSchema = z.enum(
+const MatchAssessmentChangeAuditStatusSchema = z.enum(
   matchAssessmentChangeAuditStatusValues,
 );
-export type MatchAssessmentChangeAuditStatus = z.infer<
-  typeof MatchAssessmentChangeAuditStatusSchema
->;
 
 export const matchAssessmentChangeCauseConfidenceValues = [
   "known",
@@ -960,12 +935,9 @@ export const matchAssessmentChangeCauseConfidenceValues = [
   "unknown",
   "not_applicable",
 ] as const;
-export const MatchAssessmentChangeCauseConfidenceSchema = z.enum(
+const MatchAssessmentChangeCauseConfidenceSchema = z.enum(
   matchAssessmentChangeCauseConfidenceValues,
 );
-export type MatchAssessmentChangeCauseConfidence = z.infer<
-  typeof MatchAssessmentChangeCauseConfidenceSchema
->;
 
 export const MatchAssessmentAuditMetadataSchema = MatchAssessmentSchema.pick({
   scorerVersion: true,
@@ -1009,7 +981,7 @@ export type NormalizedCompensationInterval = z.infer<
   typeof NormalizedCompensationIntervalSchema
 >;
 
-export const NormalizedCompensationSchema = z.object({
+const NormalizedCompensationSchema = z.object({
   currency: NonEmptyStringSchema.nullable().default(null),
   interval: NormalizedCompensationIntervalSchema.nullable().default(null),
   minAmount: z.number().nonnegative().nullable().default(null),
@@ -1017,9 +989,6 @@ export const NormalizedCompensationSchema = z.object({
   minAnnualUsd: z.number().int().nonnegative().nullable().default(null),
   maxAnnualUsd: z.number().int().nonnegative().nullable().default(null),
 });
-export type NormalizedCompensation = z.infer<
-  typeof NormalizedCompensationSchema
->;
 
 export const jobKeywordSignalKindValues = [
   "skill",
@@ -1033,13 +1002,12 @@ export const jobKeywordSignalKindValues = [
 export const JobKeywordSignalKindSchema = z.enum(jobKeywordSignalKindValues);
 export type JobKeywordSignalKind = z.infer<typeof JobKeywordSignalKindSchema>;
 
-export const JobKeywordSignalSchema = z.object({
+const JobKeywordSignalSchema = z.object({
   id: NonEmptyStringSchema,
   label: NonEmptyStringSchema,
   kind: JobKeywordSignalKindSchema.default("skill"),
   weight: z.number().int().min(1).max(5).default(3),
 });
-export type JobKeywordSignal = z.infer<typeof JobKeywordSignalSchema>;
 
 export const consentInterruptKindValues = [
   "signup",
@@ -1099,17 +1067,13 @@ export const JobScreeningHintsSchema = z
   });
 export type JobScreeningHints = z.infer<typeof JobScreeningHintsSchema>;
 
-export const jobPostingDetailQualityValues = [
+const jobPostingDetailQualityValues = [
   "card_only",
   "partial_detail",
   "detail_enriched",
 ] as const;
-export const JobPostingDetailQualitySchema = z.enum(
-  jobPostingDetailQualityValues,
-);
-export type JobPostingDetailQuality = z.infer<
-  typeof JobPostingDetailQualitySchema
->;
+const JobPostingDetailQualitySchema = z.enum(jobPostingDetailQualityValues);
+type JobPostingDetailQuality = z.infer<typeof JobPostingDetailQualitySchema>;
 
 /**
  * The one attempt Job Finder made to read this listing's own page after a
@@ -1936,51 +1900,13 @@ export type ReviewQueueResumeReviewState = z.infer<
   typeof ReviewQueueResumeReviewStateSchema
 >;
 
-export const ReviewQueueItemSchema = z.object({
-  listingAssessmentPending: z.boolean().optional(),
-  jobId: NonEmptyStringSchema,
-  title: NonEmptyStringSchema,
-  company: NonEmptyStringSchema,
-  location: NonEmptyStringSchema,
-  matchScore: z.number().int().min(0).max(100),
-  applicationStatus: ApplicationStatusSchema,
-  assetStatus: AssetStatusSchema,
-  progressPercent: z.number().int().min(0).max(100).nullable(),
-  resumeAssetId: NonEmptyStringSchema.nullable(),
-  resumeApplicationMode:
-    ResumeApplicationModeSchema.default("tailored_per_job"),
-  /** The per-job tailoring level, or `null` when the profile setting applies. */
-  resumeTailoringMode: TailoringModeSchema.nullable().optional(),
-  /** The level the saved resume was written at, when the asset recorded it. */
-  resumeWrittenTailoringMode: TailoringModeSchema.nullable().optional(),
-  resumeReview: ReviewQueueResumeReviewStateSchema.default({
-    status: "not_started",
-  }),
-  /**
-   * Lines in the job's saved resume that still wait for the person's
-   * decision. The export gate refuses the resume until each one is decided,
-   * whatever the level, so a job with any is not ready to apply. Absent or 0
-   * when nothing is waiting.
-   */
-  resumeLinesToDecide: z.number().int().min(0).optional(),
-  /**
-   * The saved resume kept the person's wording because the listing text was
-   * missing or said nothing specific when it was written. Nothing was
-   * tailored, so a batch may write it again once the listing can be read.
-   */
-  resumeWrittenWithoutListing: z.boolean().optional(),
-  updatedAt: IsoDateTimeSchema,
-});
-export type ReviewQueueItem = z.infer<typeof ReviewQueueItemSchema>;
-
-export const ApplicationEventSchema = z.object({
+const ApplicationEventSchema = z.object({
   id: NonEmptyStringSchema,
   at: IsoDateTimeSchema,
   title: NonEmptyStringSchema,
   detail: NonEmptyStringSchema,
   emphasis: ApplicationEventEmphasisSchema,
 });
-export type ApplicationEvent = z.infer<typeof ApplicationEventSchema>;
 
 export const applicationQuestionKindValues = [
   "work_authorization",
@@ -3115,20 +3041,6 @@ export const ApplicationRecordSchema = z.object({
   returnedToShortlistAt: IsoDateTimeSchema.nullable().optional(),
 });
 export type ApplicationRecord = z.infer<typeof ApplicationRecordSchema>;
-
-/**
- * Moved back to Shortlisted and not touched since: Applications leaves it out
- * and Shortlisted shows the job again. Any later write (a new Apply) moves the
- * last update past the marker and brings it back.
- */
-export function isApplicationReturnedToShortlist(
-  record: Pick<ApplicationRecord, "lastUpdatedAt" | "returnedToShortlistAt">,
-): boolean {
-  return (
-    typeof record.returnedToShortlistAt === "string" &&
-    Date.parse(record.returnedToShortlistAt) >= Date.parse(record.lastUpdatedAt)
-  );
-}
 
 const SENT_APPLICATION_STATUSES = new Set<ApplicationRecord["status"]>([
   "submitted",

@@ -179,7 +179,7 @@ const SAVED_IDENTITY_FIELDS = [
 ] as const;
 
 /** Capture only identity inputs, never provenance evidence or a second body copy. */
-export function captureDiscoverySavedIdentityBasis(
+function captureDiscoverySavedIdentityBasis(
   job: object,
 ): Readonly<Record<string, unknown>> {
   const canonicalUrl: unknown = Reflect.get(job, "canonicalUrl");

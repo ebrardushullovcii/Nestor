@@ -17,7 +17,7 @@ import {
 import {
   filterInvalidatedReviewAttachments,
   selectReviewWithSendSnapshot,
-} from "./verified-upload-receipts";
+} from "../applying/verified-upload-receipts";
 
 function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw || isVerificationMailboxUrl(raw)) return null;

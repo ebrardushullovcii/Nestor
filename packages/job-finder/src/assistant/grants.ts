@@ -15,13 +15,13 @@ import type {
  * target is covered; the model proposes, main checks.
  */
 
-export interface GrantTargetCheck {
+interface GrantTargetCheck {
   accepted: string[];
   rejected: string[];
 }
 
 /** Every job id the person could have meant when they sent this message. */
-export function jobIdsReachableFromContext(
+function jobIdsReachableFromContext(
   context: AssistantContextReference | null,
 ): Set<string> {
   const ids = new Set<string>();
@@ -85,9 +85,9 @@ export function checkGrantTargets(input: {
   return { accepted: [...new Set(accepted)], rejected };
 }
 
-export type DispatchAction = "prepare" | "send";
+type DispatchAction = "prepare" | "send";
 
-export interface GrantDecision {
+interface GrantDecision {
   jobId: string;
   allowed: boolean;
   /** The mode an application start uses for this job under the grant. */
@@ -162,7 +162,7 @@ export function decideUnderGrants(input: {
   });
 }
 
-export function modeForGrant(
+function modeForGrant(
   action: AssistantGrantAction,
   savedMode: ApplicationAutomationMode,
 ): ApplicationAutomationMode {

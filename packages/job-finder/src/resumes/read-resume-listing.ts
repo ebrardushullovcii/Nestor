@@ -16,7 +16,7 @@ import {
   PostingAccessBlockedError,
   PostingAiAccessError,
   type PostingReader,
-} from "../internal/browser-listing-read";
+} from "../job-search/browser-listing-read";
 import { recordEmployerPageLocation } from "../job-search/employer-page-location";
 
 export { PostingAccessBlockedError, PostingAiAccessError };
@@ -41,7 +41,12 @@ class PostingVerdictError extends Error {
 
   constructor(
     category: ResumePostingResult["category"],
-    detail: string | { reason: string; exclusionKind?: ResumePostingResult["exclusionKind"] },
+    detail:
+      | string
+      | {
+          reason: string;
+          exclusionKind?: ResumePostingResult["exclusionKind"];
+        },
   ) {
     const reason = typeof detail === "string" ? detail : detail.reason;
     super(
@@ -52,7 +57,9 @@ class PostingVerdictError extends Error {
     this.postingResult = {
       category,
       reason,
-      ...(category === "person_exclusion" && typeof detail !== "string" && detail.exclusionKind
+      ...(category === "person_exclusion" &&
+      typeof detail !== "string" &&
+      detail.exclusionKind
         ? { exclusionKind: detail.exclusionKind }
         : {}),
     };
@@ -83,7 +90,7 @@ export class PostingUnreadableError extends Error {
 }
 
 /** Live posting verification failed transiently (network/browser error, not a model verdict). */
-export class PostingVerificationTransientError extends Error {
+class PostingVerificationTransientError extends Error {
   override name = "PostingVerificationTransientError";
 
   constructor(message: string, options?: { cause?: unknown }) {

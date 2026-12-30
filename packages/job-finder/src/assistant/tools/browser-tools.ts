@@ -78,7 +78,7 @@ async function leaseFor(
  * addresses, so a job list read from it has nothing to tell its jobs apart
  * by and every posting was dropped.
  */
-export async function readPageTextWithLinks(
+async function readPageTextWithLinks(
   lease: AssistantBrowserLease,
 ): Promise<string> {
   const [text, page] = await Promise.all([
@@ -251,7 +251,7 @@ const FORWARDED = [
   .map(forwardedTool)
   .filter((tool): tool is AssistantToolDefinition => tool !== null);
 
-export const browserOpenTool = defineTool({
+const browserOpenTool = defineTool({
   name: "browser_open",
   group: "browser",
   description:
@@ -281,7 +281,7 @@ export const browserOpenTool = defineTool({
   },
 });
 
-export const browserUseApplicationTool = defineTool({
+const browserUseApplicationTool = defineTool({
   name: "browser_use_application",
   group: "browser",
   description:
@@ -328,7 +328,7 @@ export const browserUseApplicationTool = defineTool({
   },
 });
 
-export const browserFindTool = defineTool({
+const browserFindTool = defineTool({
   name: "browser_find",
   group: "browser",
   description:
@@ -387,7 +387,7 @@ export const browserFindTool = defineTool({
   },
 });
 
-export const browserUploadTool = defineTool({
+const browserUploadTool = defineTool({
   name: "browser_upload",
   group: "browser",
   description:
@@ -434,7 +434,7 @@ function postingKey(posting: JobPosting): string {
   return `${posting.company}|${posting.title}|${posting.canonicalUrl}`.toLowerCase();
 }
 
-export const collectPageJobsTool = defineTool({
+const collectPageJobsTool = defineTool({
   name: "collect_page_jobs",
   group: "browser",
   description:
@@ -535,7 +535,7 @@ export const collectPageJobsTool = defineTool({
   },
 });
 
-export const savePageJobsTool = defineTool({
+const savePageJobsTool = defineTool({
   name: "save_page_jobs",
   group: "browser",
   description:
@@ -635,7 +635,7 @@ export const savePageJobsTool = defineTool({
   },
 });
 
-export const applyHereTool = defineTool({
+const applyHereTool = defineTool({
   name: "apply_here",
   group: "browser",
   description:

@@ -3,7 +3,7 @@ import { RESULT_DATA_LIMIT_CHARS, type AssistantHandleStore } from "./tool-kit";
 
 // Preserve each site's exact wording. The same task can have different questions,
 // choices, restrictions and reasons for asking on different applications.
-export function waitingQuestionGroups(rows: WaitingQuestion[]) {
+function waitingQuestionGroups(rows: WaitingQuestion[]) {
   type Role = Pick<
     WaitingQuestion,
     "applicationId" | "jobId" | "company" | "title" | "location" | "attempt"

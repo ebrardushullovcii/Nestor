@@ -395,6 +395,14 @@ export function readStamp(file = stampPath) {
   }
 }
 
+/**
+ * A new Electron makes a Mac ask the owner for their password before it reads
+ * the saved key, and the run stands still. Only a run that signs in with the
+ * owner's own saved keys needs the real keychain.
+ */
+export const madeUpKeychain = (needsSavedKeys) =>
+  needsSavedKeys ? [] : ["--use-mock-keychain"];
+
 /** Load .env files the way the desktop app does (first defined value wins). */
 export function loadAiEnv() {
   const { parse } = requireDesktop("dotenv");

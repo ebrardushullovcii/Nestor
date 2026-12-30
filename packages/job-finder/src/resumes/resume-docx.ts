@@ -9,7 +9,7 @@ import type {
  * Kept free of ZIP/filesystem dependencies so `@nestor/job-finder` stays
  * runtime-agnostic and the desktop host packs it lazily with JSZip.
  */
-export type ResumeDocxPartPath =
+type ResumeDocxPartPath =
   | "[Content_Types].xml"
   | "_rels/.rels"
   | "word/_rels/document.xml.rels"
@@ -17,7 +17,7 @@ export type ResumeDocxPartPath =
   | "word/numbering.xml"
   | "word/document.xml";
 
-export type ResumeDocxParts = Record<ResumeDocxPartPath, string>;
+type ResumeDocxParts = Record<ResumeDocxPartPath, string>;
 
 const FONT_FAMILY = "Calibri";
 const COLOR_INK = "111827";
@@ -92,7 +92,10 @@ function extractProjectStatus(
   ) {
     techStackLine = lines.pop() ?? null;
   }
-  if (lines.length === 0 || (lines.length === 1 && !hasBullets && !techStackLine)) {
+  if (
+    lines.length === 0 ||
+    (lines.length === 1 && !hasBullets && !techStackLine)
+  ) {
     return { status: null, summary };
   }
   const candidate = stripLeadingBullet(lines[lines.length - 1]!)

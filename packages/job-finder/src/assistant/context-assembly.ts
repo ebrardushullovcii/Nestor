@@ -65,14 +65,14 @@ const StoredMessageSchema = z.union([
   }),
 ]);
 
-export function toModelMessage(
+function toModelMessage(
   item: AssistantTranscriptItem,
 ): AgentLoopMessage | null {
   const parsed = StoredMessageSchema.safeParse(item.message);
   return parsed.success ? (parsed.data as AgentLoopMessage) : null;
 }
 
-export function renderCheckpoint(checkpoint: AssistantCheckpoint): string {
+function renderCheckpoint(checkpoint: AssistantCheckpoint): string {
   const section = (title: string, items: readonly string[]) =>
     items.length > 0 ? [`${title}:`, ...items.map((item) => `- ${item}`)] : [];
   return [
@@ -122,9 +122,9 @@ const SummaryDraftSchema = z.object({
   unfinishedSteps: z.array(z.string().min(1).max(600)).max(30).default([]),
   pendingQuestions: z.array(z.string().min(1).max(600)).max(20).default([]),
 });
-export type SummaryDraft = z.infer<typeof SummaryDraftSchema>;
+type SummaryDraft = z.infer<typeof SummaryDraftSchema>;
 
-export const SUMMARY_INSTRUCTIONS = [
+const SUMMARY_INSTRUCTIONS = [
   "Summarize the conversation below as a handoff for yourself, as one JSON object with keys:",
   "goal (string), activeInstructions (array of {text, ref}: every instruction and correction the person gave that still applies, in their words, with ref the [#n] label of the message), constraints (strings), entities (array of {kind, id, label}: jobs, applications, result sets and receipts by their exact ids), findings (strings), unfinishedSteps (strings), pendingQuestions (strings).",
   "Copy ids exactly as they appear. Leave out anything already done unless it matters later. Return only the JSON.",
@@ -151,7 +151,7 @@ function describeForSummary(items: readonly AssistantTranscriptItem[]): string {
 }
 
 /** Keeps only references the summarized text actually contains. */
-export function validateSummaryDraft(
+function validateSummaryDraft(
   draft: SummaryDraft,
   items: readonly AssistantTranscriptItem[],
 ): SummaryDraft {
@@ -197,7 +197,7 @@ function fallbackDraft(
   };
 }
 
-export interface AssembleOptions {
+interface AssembleOptions {
   /** The runtime represents exact observations/history in readable parts. */
   losslessContextParts?: boolean;
   repository: AssistantRepository;
@@ -239,7 +239,7 @@ async function loadTail(
 
 /** Finished turns need requests and receipts, not private reasoning or old
  * page snapshots. The full transcript remains available to history tools. */
-export function completedTurnContext(
+function completedTurnContext(
   items: readonly AssistantTranscriptItem[],
   activeTurnId: string,
   recover: boolean,

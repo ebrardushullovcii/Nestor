@@ -18,6 +18,7 @@ import {
   desktopDir,
   requireDesktop,
   workRoot,
+  madeUpKeychain,
 } from "./common.mjs";
 import {
   clearOldRuns,
@@ -274,7 +275,12 @@ async function launch(appDir, dataDir, { profileFile, extraEnv } = {}) {
   const { _electron } = requireDesktop("playwright");
   const app = await _electron.launch({
     executablePath: requireDesktop("electron"),
-    args: ["-r", path.join(import.meta.dirname, "instance-patch.cjs"), appDir],
+    args: [
+      ...madeUpKeychain(false),
+      "-r",
+      path.join(import.meta.dirname, "instance-patch.cjs"),
+      appDir,
+    ],
     cwd: desktopDir,
     env: {
       ...launchEnv(appDir, dataDir),

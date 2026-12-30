@@ -1,9 +1,7 @@
 export {
   ASSISTANT_JOB_COMMANDS,
   ASSISTANT_RESUME_COMMANDS,
-  assistantJobListPage,
   assistantJobCounts,
-  readAssistantJobs,
   assistantJobListResult,
   countAssistantJobs,
   createResumeCommandRunner,
@@ -31,10 +29,8 @@ export {
   buildResumeDocxParts,
   escapeXml,
   stripInvalidXmlChars,
-  type ResumeDocxPartPath,
-  type ResumeDocxParts,
 } from "./resume-docx";
-export { createResumeCommandReads } from "./resume-commands";
+export { createResumeCommandReads } from "./resume-command-reads";
 // The key a written line's claim check is stored under, for evals that read
 // which checked lines a finished draft still shows.
-export { resumeClaimContentHash } from "../internal/resume-workspace-helpers";
+export { resumeClaimContentHash } from "./resume-claim-assessment";
