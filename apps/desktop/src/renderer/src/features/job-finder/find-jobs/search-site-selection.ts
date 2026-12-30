@@ -10,10 +10,9 @@ import {
  * The person's chosen Find jobs site selection, kept across remounts and
  * reloads without rewriting search history or changing Profile's enabled sites.
  */
-export const SEARCH_SITE_SELECTION_STORAGE_KEY =
-  "nestor.find-jobs.site-selection.v1";
+const SEARCH_SITE_SELECTION_STORAGE_KEY = "nestor.find-jobs.site-selection.v1";
 
-export type SiteSelectionStorage = Pick<Storage, "getItem" | "setItem">;
+type SiteSelectionStorage = Pick<Storage, "getItem" | "setItem">;
 
 const DEFAULT_SEARCH_SETTINGS = JobSearchSettingsSchema.parse({});
 
