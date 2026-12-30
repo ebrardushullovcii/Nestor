@@ -14,10 +14,8 @@ import type {
   AssistantPersonalState,
   RunAssistantReadCommand,
 } from "./store-reads";
-import type {
-  JobSourceProbeResult,
-  ProbeJobSourcesInput,
-} from "./tools/job-source-probe";
+import type { JobSourceProbeResult } from "../job-sites/source-probe-evidence";
+import type { ProbeJobSourcesInput } from "../job-sites/source-probe";
 
 /**
  * What the assistant needs from the host that is not a workspace-service

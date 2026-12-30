@@ -10,7 +10,7 @@ import {
 } from "@nestor/contracts";
 import type { JobSitesStore } from "@nestor/db/job-store";
 import { z } from "zod";
-import { providerBoardKeyForUrl } from "../assistant/tools/job-source-probe";
+import { providerBoardKeyForUrl } from "./source-probe-address";
 import { hasListingName } from "../job-search/known-postings";
 
 type Query = z.output<typeof JOB_COMMANDS.list_source_leads.input>;

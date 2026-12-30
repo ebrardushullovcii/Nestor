@@ -65,7 +65,9 @@ export type { AssistantWorkspaceCommands } from "./workspace-commands";
 export { profilePatchReceipts } from "./profile-patch-receipts";
 export {
   probeJobSources,
-  type JobSourceProbeResult,
-  type ProbeEvidence,
   type ProbeJobSourcesInput,
-} from "./tools/job-source-probe";
+} from "../job-sites/source-probe";
+export type {
+  JobSourceProbeResult,
+  ProbeEvidence,
+} from "../job-sites/source-probe-evidence";
