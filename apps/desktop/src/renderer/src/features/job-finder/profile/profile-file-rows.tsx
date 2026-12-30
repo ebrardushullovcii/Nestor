@@ -1,4 +1,4 @@
-import { profileDayLabel } from "./profile-day-label";
+import { dayNameInSentence } from "@renderer/lib/day-names";
 import { ProfileRemoveMenu } from "./profile-remove-menu";
 import type { CandidateAsset, CandidateAssetKind } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -9,6 +9,13 @@ function formatByteSize(byteSize: number) {
   if (byteSize < 1024) return `${byteSize} B`;
   if (byteSize < 1024 * 1024) return `${Math.round(byteSize / 1024)} KB`;
   return `${(byteSize / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fileDayLabel(value: string, absolutePrefix = ""): string {
+  const day = dayNameInSentence(new Date(value), new Date());
+  if (!day || day === "today" || day === "tomorrow" || day === "yesterday")
+    return day;
+  return absolutePrefix + day;
 }
 
 export function renderProfileFileRow(
@@ -31,7 +38,7 @@ export function renderProfileFileRow(
         </p>
         <p className="text-(length:--text-description) text-foreground-soft">
           {formatKind(asset.kind)} · {formatByteSize(asset.byteSize)} · Added{" "}
-          {profileDayLabel(asset.createdAt)}
+          {fileDayLabel(asset.createdAt)}
         </p>
         {asset.forJob ? (
           <p className="text-(length:--text-description) text-foreground-soft">
@@ -114,7 +121,7 @@ export function ProfileRemovedFiles({
               <p className="text-(length:--text-description) text-foreground-soft">
                 {formatKind(asset.kind)}
                 {asset.lifecycle?.purgeAt
-                  ? ` · Deleted for good ${profileDayLabel(asset.lifecycle.purgeAt, "on ")}`
+                  ? ` · Deleted for good ${fileDayLabel(asset.lifecycle.purgeAt, "on ")}`
                   : ""}
               </p>
             </div>
