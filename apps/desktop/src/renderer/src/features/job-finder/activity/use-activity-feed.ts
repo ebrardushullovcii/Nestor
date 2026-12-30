@@ -8,7 +8,7 @@ import { afterFirstScreen } from "../shared/after-first-screen";
  * and again after every store change or search progress update. One copy
  * per window, shared by the header button's count and the open panel.
  */
-export interface ActivityFeedState {
+interface ActivityFeedState {
   feed: ActivityFeed | null;
   /** The last read failed; `feed` is what the one before it returned. */
   failed: boolean;
@@ -57,7 +57,7 @@ const REFRESH_GAP_MS = 1000;
  * once (an application that just finished stops counting as running at
  * once), and the rest of a burst becomes one read when the gap ends.
  */
-export function refreshActivityFeed(): void {
+function refreshActivityFeed(): void {
   if (!started || pending !== null) return;
   const wait = lastReadAt + REFRESH_GAP_MS - Date.now();
   if (wait <= 0) {
@@ -115,19 +115,6 @@ function subscribe(listener: () => void): () => void {
 }
 
 const snapshot = () => state;
-
-/**
- * The header's count: everything the store counts as running, less the
- * applications Apply holds while the device is offline. It matches the rows
- * under "Running now"; waiting work is not counted.
- */
-export function activityRunningCount(
-  feed: ActivityFeed | null,
-  offline = false,
-): number {
-  if (!feed) return 0;
-  return Math.max(0, feed.running - (offline ? (feed.offlineHeld ?? 0) : 0));
-}
 
 export function useActivityFeed(): ActivityFeedState {
   useEffect(() => {

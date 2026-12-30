@@ -21,10 +21,7 @@ import {
 import { HeaderToolCount } from "../shared/header-tool-count";
 import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
 import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
-import {
-  readActivityFeedNow,
-  useActivityFeed,
-} from "./use-activity-feed";
+import { readActivityFeedNow, useActivityFeed } from "./use-activity-feed";
 import { useDeviceOffline } from "../shared/use-device-offline";
 import { listedRunningCount } from "./activity-running";
 
@@ -164,71 +161,96 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
           the panel opened upward over the title bar, clipped its own heading
           off the top of the window, and swallowed clicks on the toolbar. */}
       {isPanelOpen ? (
-        <section
-          aria-label="Activity"
-          // Toasts wait while it is open over their place (toast.tsx).
-          data-overlay-panel
-          id={panelId}
-          // The heading stays put; only the rows scroll, inside their own
-          // region with room below the last row and a soft fade at its
-          // bottom edge, so a row is never sliced flat at the panel's edge (S6).
-          className="surface-popover-solid absolute right-0 top-10 flex max-h-[min(38rem,calc(100vh-8rem))] w-[min(34rem,calc(100vw-2rem))] flex-col gap-3 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-4 pt-4 shadow-(--modal-shadow) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1 motion-safe:duration-150"
-        >
-          <div className="flex shrink-0 items-start justify-between gap-3">
-            <div className="grid gap-1">
-              <h2 className="font-display text-(--text-headline)">Activity</h2>
-              <p className="text-(length:--text-small) leading-5 text-foreground-soft">
-                What Job Finder is doing now and what it just finished.
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                aria-label="Close Activity"
-                className="shrink-0"
-                onClick={() => closePanel(true)}
-                size="icon"
-                type="button"
-                variant="ghost"
-              >
-                <X aria-hidden="true" className="size-4" />
-              </Button>
-            </div>
-          </div>
-
-          <div
-            className="-mx-4 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
-            data-activity-scroll
-          >
-            <Suspense
-              fallback={
-                <p className="px-1 text-(length:--text-small) text-foreground-soft">
-                  Loading activity…
-                </p>
-              }
-            >
-              {isPanelOpen ? (
-                <ActivityPanel
-                  failed={failed}
-                  feed={feed}
-                  onOpen={(href) => void openWork(href)}
-                />
-              ) : null}
-            </Suspense>
-            {openError ? (
-              <p
-                className="mt-3 flex items-baseline gap-2 rounded-md border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-2 text-(length:--text-small) leading-5 text-foreground"
-                role="status"
-              >
-                <span
-                  aria-hidden
-                  className="size-1.5 shrink-0 self-center rounded-full bg-(--warning-text)"
-                />
-                {openError}
-              </p>
-            ) : null}
-          </div>
-        </section>
+        <ActivityDrawer
+          panelId={panelId}
+          failed={failed}
+          feed={feed}
+          closePanel={closePanel}
+          openWork={openWork}
+          openError={openError}
+        />
       ) : null}
     </div>
+  );
+}
+
+function ActivityDrawer({
+  panelId,
+  failed,
+  feed,
+  closePanel,
+  openWork,
+  openError,
+}: {
+  panelId: string;
+  failed: boolean;
+  feed: ReturnType<typeof useActivityFeed>["feed"];
+  closePanel: (restoreFocus: boolean) => void;
+  openWork: (href: string) => Promise<void>;
+  openError: string | null;
+}) {
+  return (
+    <section
+      aria-label="Activity"
+      // Toasts wait while it is open over their place (toast.tsx).
+      data-overlay-panel
+      id={panelId}
+      // The heading stays put; only the rows scroll, inside their own
+      // region with room below the last row and a soft fade at its
+      // bottom edge, so a row is never sliced flat at the panel's edge (S6).
+      className="surface-popover-solid absolute right-0 top-10 flex max-h-[min(38rem,calc(100vh-8rem))] w-[min(34rem,calc(100vw-2rem))] flex-col gap-3 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) px-4 pt-4 shadow-(--modal-shadow) motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-1 motion-safe:duration-150"
+    >
+      <div className="flex shrink-0 items-start justify-between gap-3">
+        <div className="grid gap-1">
+          <h2 className="font-display text-(--text-headline)">Activity</h2>
+          <p className="text-(length:--text-small) leading-5 text-foreground-soft">
+            What Job Finder is doing now and what it just finished.
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            aria-label="Close Activity"
+            className="shrink-0"
+            onClick={() => closePanel(true)}
+            size="icon"
+            type="button"
+            variant="ghost"
+          >
+            <X aria-hidden="true" className="size-4" />
+          </Button>
+        </div>
+      </div>
+
+      <div
+        className="-mx-4 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-6 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
+        data-activity-scroll
+      >
+        <Suspense
+          fallback={
+            <p className="px-1 text-(length:--text-small) text-foreground-soft">
+              Loading activity…
+            </p>
+          }
+        >
+          <ActivityPanel
+            failed={failed}
+            feed={feed}
+            onOpen={(href) => void openWork(href)}
+          />
+        </Suspense>
+        {openError ? (
+          <p
+            className="mt-3 flex items-baseline gap-2 rounded-md border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-2 text-(length:--text-small) leading-5 text-foreground"
+            role="status"
+          >
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 self-center rounded-full bg-(--warning-text)"
+            />
+            {openError}
+          </p>
+        ) : null}
+      </div>
+    </section>
   );
 }
