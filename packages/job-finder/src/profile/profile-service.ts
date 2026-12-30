@@ -67,7 +67,11 @@ import {
   runResumeImportWorkflow,
 } from "../resume-import/resume-import-workflow";
 import { persistResumeTimelineRepairAction } from "../resume-import/resume-timeline-repair";
-import { createWorkspaceAssistantEditMethods } from "./workspace-assistant-edit-methods";
+import {
+  createWorkspaceAssistantEditMethods,
+  type AssistantProfileEditResult,
+  type AssistantUndoResult,
+} from "./workspace-assistant-edit-methods";
 import {
   normalizeJobFinderSettings,
   normalizeSearchPreferences,
@@ -209,7 +213,22 @@ export function createProfileService(options: ProfileServiceOptions) {
     }));
   }
 
-  const assistantEdits = createWorkspaceAssistantEditMethods({
+  type AssistantEditMethods = ReturnType<
+    typeof createWorkspaceAssistantEditMethods
+  >;
+  const assistantEdits: {
+    applyAssistantProfileOperations: (
+      ...args: Parameters<
+        AssistantEditMethods["applyAssistantProfileOperations"]
+      >
+    ) => Promise<AssistantProfileEditResult>;
+    undoAssistantProfileChange: (
+      ...args: Parameters<AssistantEditMethods["undoAssistantProfileChange"]>
+    ) => Promise<AssistantUndoResult>;
+    undoAssistantSettingsChange: (
+      ...args: Parameters<AssistantEditMethods["undoAssistantSettingsChange"]>
+    ) => Promise<AssistantUndoResult>;
+  } = createWorkspaceAssistantEditMethods({
     ctx,
     applyAssistantProfilePatchGroup: copilot.applyAssistantProfilePatchGroup,
     commitResumeApplicationMode: (resumeApplicationMode) =>
