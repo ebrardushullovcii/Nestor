@@ -1,4 +1,4 @@
-export interface JobFinderMotionWindow {
+interface JobFinderMotionWindow {
   matchMedia?: (query: string) => { matches: boolean };
 }
 

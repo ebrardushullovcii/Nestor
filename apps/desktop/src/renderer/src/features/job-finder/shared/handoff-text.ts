@@ -15,7 +15,10 @@ const DOCUMENT_ID = /\bdocument_[A-Za-z0-9_-]+/gu;
 /** Describe redactions for display without looking up the underlying values. */
 export function describeRedactions(text: string): string {
   return text
-    .replace(/\b(e-?mail(?: address)?):?\s+\[secret omitted\]/giu, "$1 (your saved email)")
+    .replace(
+      /\b(e-?mail(?: address)?):?\s+\[secret omitted\]/giu,
+      "$1 (your saved email)",
+    )
     .replace(/\b(as)\s+\[secret omitted\]/giu, "$1 your saved account")
     .replace(/\[secret omitted\]/giu, "your saved details");
 }
@@ -49,7 +52,7 @@ const NAMED_CONTROL =
   /\b(?:[Tt]he\s+)?(?:[Cc]ontrol|[Ff]ield|[Rr]ef)\s+[:#]?c\d{1,4}\b/gu;
 
 /** Text without Apply's control handles, with spacing and punctuation intact. */
-export function withoutControlRefs(text: string): string {
+function withoutControlRefs(text: string): string {
   return text
     .replace(QUOTED_CONTROL, "")
     .replace(NAMED_CONTROL, "this field")
@@ -92,7 +95,7 @@ const SCHEMA_FIELD = new RegExp(
 );
 
 /** Text with stored profile and posting field names in the person's words. */
-export function withoutSchemaFieldNames(text: string): string {
+function withoutSchemaFieldNames(text: string): string {
   return text.replace(
     SCHEMA_FIELD,
     (match, key: string, includes: string | undefined, offset: number) => {
@@ -138,7 +141,10 @@ export function formatReviewGrounding(
   // Older runs packed the fact key and its source into a single entry.
   // Split those labels before humanizing, so equivalent names deduplicate.
   const notes = entries?.flatMap((entry) =>
-    entry.split(/\bstored_fact\b/u).map((part) => part.trim()).filter(Boolean),
+    entry
+      .split(/\bstored_fact\b/u)
+      .map((part) => part.trim())
+      .filter(Boolean),
   );
   return sanitizeReviewGroundingEntries(notes, {
     answerSource,

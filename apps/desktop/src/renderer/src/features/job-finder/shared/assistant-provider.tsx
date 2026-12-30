@@ -1,39 +1,28 @@
+import type {
+  AssistantAttachment,
+  AssistantContextReference,
+  AssistantEntityRef,
+} from "@nestor/contracts";
 import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { useLocation } from "react-router-dom";
-import { ASSISTANT_PANEL } from "@renderer/lib/shortcut-events";
+import { type AssistantContextPatch } from "./assistant-context-capture";
 import { useEffectWhileKeptRouteShown } from "./kept-route-visibility";
-import type {
-  AssistantAttachment,
-  AssistantContextReference,
-  AssistantEntityRef,
-} from "@nestor/contracts";
-
 import {
-  composeContextReference,
-  type AssistantContextPatch,
-} from "./assistant-context-capture";
-
-/**
- * Sidebar state shared by the shell, the screens and the sidebar itself.
- *
- * Screens publish what "this" means through `useAssistantContextSource`; the
- * getter is read when a message is sent, so the reference is fresh and a
- * screen that is no longer mounted contributes nothing. The sidebar never
- * opens by itself: only the toggle, ⌘I or an explicit entry point open it.
- */
+  useAssistantContextCapture,
+  useAssistantContextSources,
+} from "./use-assistant-context-capture";
 
 export const ASSISTANT_SIDEBAR_MIN_WIDTH = 320;
 export const ASSISTANT_SIDEBAR_MAX_WIDTH = 480;
-export const ASSISTANT_SIDEBAR_DEFAULT_WIDTH = 400;
+const ASSISTANT_SIDEBAR_DEFAULT_WIDTH = 400;
 const STORAGE_KEY = "nestor.assistant-sidebar.v1";
 
 interface StoredState {
@@ -59,7 +48,7 @@ function readStored(): StoredState {
   }
 }
 
-export function clampWidth(width: number): number {
+function clampWidth(width: number): number {
   return Math.round(
     Math.min(
       ASSISTANT_SIDEBAR_MAX_WIDTH,
@@ -119,20 +108,8 @@ export function AssistantProvider(props: { children: ReactNode }) {
   const [working, setWorking] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
   const [prefill, setPrefill] = useState<AssistantPrefill | null>(null);
-  const sources = useRef(
-    new Map<
-      string,
-      { getter: () => AssistantContextPatch | null; priority: number }
-    >(),
-  );
-  const locationRef = useRef(location);
-  locationRef.current = location;
-  const lastSelection = useRef<{ text: string; at: number } | null>(null);
-  // A selection belongs to the screen it was made on.
-  useEffect(() => {
-    lastSelection.current = null;
-  }, [location.pathname]);
 
+  const context = useAssistantContextSources(location);
   const persist = useCallback((next: StoredState) => {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -162,135 +139,8 @@ export function AssistantProvider(props: { children: ReactNode }) {
     [open, persist],
   );
 
-  // Text the person selected on the page (outside the sidebar) is sent with
-  // the next message as the selection.
-  useEffect(() => {
-    const onSelection = () => {
-      const active = document.activeElement;
-      // Text fields keep their selection out of window.getSelection().
-      if (
-        active instanceof HTMLTextAreaElement ||
-        active instanceof HTMLInputElement
-      ) {
-        if (active.closest(ASSISTANT_PANEL)) return;
-        const start = active.selectionStart ?? 0;
-        const end = active.selectionEnd ?? 0;
-        lastSelection.current =
-          end > start
-            ? {
-                text: active.value.slice(start, end).slice(0, 4_000),
-                at: Date.now(),
-              }
-            : // A caret placed in a page field means the person deselected.
-              null;
-        return;
-      }
-      const selection = window.getSelection();
-      const anchor = selection?.anchorNode ?? null;
-      const inSidebar =
-        anchor instanceof Node &&
-        (anchor instanceof Element ? anchor : anchor.parentElement)?.closest(
-          ASSISTANT_PANEL,
-        );
-      if (inSidebar) return;
-      const text = selection?.toString().trim() ?? "";
-      // Moving focus to the composer passes through empty selections; only
-      // a new selection replaces the one the person made.
-      if (text.length > 0) {
-        lastSelection.current = { text: text.slice(0, 4_000), at: Date.now() };
-      }
-    };
-    document.addEventListener("selectionchange", onSelection);
-    document.addEventListener("select", onSelection, true);
-    return () => {
-      document.removeEventListener("selectionchange", onSelection);
-      document.removeEventListener("select", onSelection, true);
-    };
-  }, []);
-
-  const registerContext = useCallback(
-    (id: string, getter: () => AssistantContextPatch | null, priority = 0) => {
-      const entry = { getter, priority };
-      sources.current.set(id, entry);
-      return () => {
-        if (sources.current.get(id) === entry) sources.current.delete(id);
-      };
-    },
-    [],
-  );
-
-  const collectPatches = useCallback(() => {
-    const patches: AssistantContextPatch[] = [];
-    // Higher priority merges last and wins: a list that knows the ticked
-    // rows beats the screen's own list.
-    const ordered = [...sources.current.values()].sort(
-      (left, right) => left.priority - right.priority,
-    );
-    for (const { getter } of ordered) {
-      try {
-        const patch = getter();
-        if (patch) patches.push(patch);
-      } catch {
-        // A screen that cannot describe itself contributes nothing.
-      }
-    }
-    return patches;
-  }, []);
-
-  const peekFocus = useCallback(
-    () =>
-      collectPatches().reduce<AssistantEntityRef | null>(
-        (current, patch) => patch.focus ?? current,
-        null,
-      ),
-    [collectPatches],
-  );
-
-  const captureContext = useCallback<AssistantProviderValue["captureContext"]>(
-    async (extra) => {
-      const patches = collectPatches();
-      // The route and selection belong to this send, even if the browser
-      // read finishes after the person navigates or selects more text.
-      const { pathname, search } = locationRef.current;
-      const now = Date.now();
-      const held = lastSelection.current;
-      lastSelection.current = null;
-      let browser: AssistantContextReference["browser"] = null;
-      try {
-        const state = await window.nestor?.browser?.getState();
-        const tab = state?.tabs.find((entry) => entry.id === state.activeTabId);
-        if (
-          state &&
-          tab &&
-          state.phase !== "closed" &&
-          state.presentation !== "minimized"
-        ) {
-          browser = {
-            tabId: tab.id,
-            url: tab.url,
-            title: tab.title,
-            visible: true,
-          };
-        }
-      } catch {
-        browser = null;
-      }
-      // A selection older than ten minutes is not what "this" means now.
-      const selectedText = held && now - held.at < 600_000 ? held.text : null;
-      return composeContextReference({
-        pathname,
-        search,
-        patches,
-        browser,
-        selectedText,
-        mentions: extra.mentions,
-        attachments: extra.attachments,
-        now: new Date(now).toISOString(),
-      });
-    },
-    [collectPatches],
-  );
-
+  const { registerContext, captureContext, peekFocus } =
+    useAssistantContextCapture(context);
   const openWith = useCallback<AssistantProviderValue["openWith"]>(
     (options) => {
       if (options?.text || options?.mention || options?.mentions?.length) {

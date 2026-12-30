@@ -12,7 +12,7 @@ export const ASSISTANT_NARROW_CONTENT_MIN_WIDTH = 520;
  * The sidebar can be expanded from this window width; below it the shell
  * always shows the icon rail, so there is nothing to fold.
  */
-export const SIDE_MENU_RAIL_MIN_WIDTH = 1200;
+const SIDE_MENU_RAIL_MIN_WIDTH = 1200;
 /** The expanded side menu (15rem, the shell's SIDEBAR_EXPANDED_WIDTH). */
 const EXPANDED_SIDE_MENU_WIDTH = 240;
 

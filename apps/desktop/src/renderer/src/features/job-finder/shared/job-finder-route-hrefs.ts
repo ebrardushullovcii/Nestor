@@ -41,51 +41,8 @@ export function sourceReviewHref(
   return `${JOB_FINDER_ROUTE_PATHS.discovery}?${query}`;
 }
 
-/** The file kinds Profile › Files can preselect from a link. */
-export type ProfileFileKindHint =
-  | "portfolio"
-  | "work_sample"
-  | "cover_letter"
-  | "transcript"
-  | "certificate"
-  | "image"
-  | "other";
-
-/**
- * Profile › Files with "What is the file?" already set to the kind the
- * application asked for. A transcript card used to land on Portfolio.
- */
-export function profileFilesHref(
-  kind?: ProfileFileKindHint | readonly ProfileFileKindHint[] | null,
-): string {
-  const kinds = [...new Set(kind ? (Array.isArray(kind) ? kind : [kind]) : [])];
-  return kinds.length > 0
-    ? `${JOB_FINDER_ROUTE_PATHS.profileFiles}&kind=${kinds.map(encodeURIComponent).join(",")}`
-    : JOB_FINDER_ROUTE_PATHS.profileFiles;
-}
-
-/**
- * The file kind a form's upload field asks for, read from its question kind
- * and its label ("Academic transcript" is a transcript).
- */
-export function inferFileKindForQuestion(question: {
-  kind: string;
-  prompt: string;
-}): ProfileFileKindHint {
-  if (question.kind === "portfolio") return "portfolio";
-  if (question.kind === "cover_letter") return "cover_letter";
-  const prompt = question.prompt.toLowerCase();
-  if (/transcript|grades|academic record/u.test(prompt)) return "transcript";
-  if (/certificat|licen[cs]e|diploma/u.test(prompt)) return "certificate";
-  if (/cover letter|motivation letter/u.test(prompt)) return "cover_letter";
-  if (/portfolio/u.test(prompt)) return "portfolio";
-  if (/sample|writing|case study/u.test(prompt)) return "work_sample";
-  if (/photo|image|headshot|picture/u.test(prompt)) return "image";
-  return "other";
-}
-
 /** The Settings group that owns AI provider, key and behavior (ADR 0025). */
-export const SETTINGS_AI_BEHAVIOR_ANCHOR_ID = "settings-ai-behavior";
+const SETTINGS_AI_BEHAVIOR_ANCHOR_ID = "settings-ai-behavior";
 export const JOB_FINDER_SETTINGS_AI_HREF = `${JOB_FINDER_ROUTE_PATHS.settings}#${SETTINGS_AI_BEHAVIOR_ANCHOR_ID}`;
 
 /** Settings › Resumes: the resume level, beside the template and font. */
@@ -94,4 +51,3 @@ export const JOB_FINDER_SETTINGS_RESUME_LEVEL_HREF = `${JOB_FINDER_ROUTE_PATHS.s
 
 /** The Settings group that owns how picky a search is (ADR 0025). */
 export const SETTINGS_AI_JOB_SEARCH_ANCHOR_ID = "settings-ai-job-search";
-export const JOB_FINDER_SETTINGS_JOB_SEARCH_HREF = `${JOB_FINDER_ROUTE_PATHS.settings}#${SETTINGS_AI_JOB_SEARCH_ANCHOR_ID}`;

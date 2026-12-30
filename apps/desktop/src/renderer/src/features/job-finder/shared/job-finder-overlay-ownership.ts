@@ -48,16 +48,14 @@ function getTopmostLayerId(): string | null {
   return entries.at(-1) ?? null;
 }
 
-export interface JobFinderOverlayOwnership {
+interface JobFinderOverlayOwnership {
   readonly id: string;
   /** True while this layer is open and nothing opened after it. */
   isTopmost: () => boolean;
   release: () => void;
 }
 
-export function acquireJobFinderOverlay(
-  close: () => void,
-): JobFinderOverlayOwnership {
+function acquireJobFinderOverlay(close: () => void): JobFinderOverlayOwnership {
   layerSequence += 1;
   const id = `job-finder-overlay-${layerSequence}`;
   overlayLayers.set(id, { close });
@@ -82,12 +80,12 @@ export function hasOpenJobFinderOverlays(): boolean {
   return overlayLayers.size > 0;
 }
 
-export function hasOpenJobFinderModal(): boolean {
+function hasOpenJobFinderModal(): boolean {
   return modalLayers.size > 0;
 }
 
 /** Marks one already-acquired overlay layer as window-owning (modal). */
-export function markJobFinderOverlayAsModal(
+function markJobFinderOverlayAsModal(
   ownership: JobFinderOverlayOwnership,
 ): () => void {
   modalLayers.add(ownership.id);
@@ -106,13 +104,6 @@ export function subscribeToJobFinderOverlays(listener: () => void): () => void {
   return () => {
     changeListeners.delete(listener);
   };
-}
-
-/** Test seam: drop every live layer without relying on unmount ordering. */
-export function resetJobFinderOverlaysForTests(): void {
-  overlayLayers.clear();
-  modalLayers.clear();
-  emitChange();
 }
 
 /**

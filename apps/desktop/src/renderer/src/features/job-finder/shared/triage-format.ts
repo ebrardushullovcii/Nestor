@@ -30,7 +30,8 @@ export function eligibilityOption(
   option: string,
 ): string {
   const group = task.eligibilityContinuation;
-  if (!group || option !== ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER) return option;
+  if (!group || option !== ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER)
+    return option;
   return group.ready
     ? `Always apply · Continue ${plural(group.ready, "job", "jobs")}`
     : "Always apply · More steps needed";
@@ -45,7 +46,7 @@ const CONFLICT_KIND: Partial<Record<string, string>> = {
 };
 
 /** Where the person changes what "Always apply" turned on. */
-export const ELIGIBILITY_SETTING_PATH = "Settings › Applying";
+const ELIGIBILITY_SETTING_PATH = "Settings › Applying";
 
 /**
  * What "Always apply" does, in the person's words: it continues the waiting
@@ -60,14 +61,18 @@ export function eligibilityScopeLine(task: NeedsYouTask): string {
   const remaining = group ? group.applicationIds.length - group.ready : 0;
   const notes = [
     ...(many ? [companiesLine(many.companies)] : []),
-    ...(remaining ? [`${plural(remaining, "needs", "need")} another step`] : []),
+    ...(remaining
+      ? [`${plural(remaining, "needs", "need")} another step`]
+      : []),
   ];
   const picks = many
     ? plural(many.applicationIds.length, label, `${label}s`)
     : "this job";
-  return `“Always” continues ${picks}${notes.length ? ` (${notes.join("; ")})` : ""}. ` +
+  return (
+    `“Always” continues ${picks}${notes.length ? ` (${notes.join("; ")})` : ""}. ` +
     "Jobs you pick later with any residence, work-permit or language requirement you don’t meet continue too. " +
-    `Change it in ${ELIGIBILITY_SETTING_PATH}.`;
+    `Change it in ${ELIGIBILITY_SETTING_PATH}.`
+  );
 }
 
 /** The Undo toast after "Always apply". */
@@ -118,7 +123,10 @@ export function applicationNeedRoute(
   if (!steps.length) return null;
   const open = steps.filter((step) => !step.parkedAt);
   const next = open[0];
-  if (!next || (open.length > 1 && open.some((step) => step.kind === "question")))
+  if (
+    !next ||
+    (open.length > 1 && open.some((step) => step.kind === "question"))
+  )
     return applicationStepsRoute(applicationId);
   return itemDetailsRoute(next.id, applicationId);
 }

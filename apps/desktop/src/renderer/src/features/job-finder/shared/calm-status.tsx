@@ -1,11 +1,11 @@
 import { APPLICATION_STATUS_WORDS } from "@nestor/contracts";
 
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { StatusBadge } from "./status-badge";
-import type { BadgeTone } from "./job-finder-types";
 import { cn } from "@renderer/lib/cn";
+import type { BadgeTone } from "./job-finder-types";
+import { StatusBadge } from "./status-badge";
 
-export const NEEDS_APPROVAL_LABEL = "Needs approval";
+const NEEDS_APPROVAL_LABEL = "Needs approval";
 export const COULD_NOT_APPLY_LABEL = APPLICATION_STATUS_WORDS.failed.label;
 
 const NEEDS_APPROVAL_HINT =

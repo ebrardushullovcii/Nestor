@@ -2,19 +2,19 @@ import {
   getAiProviderPreset,
   type AiProviderControlState,
 } from "@nestor/contracts";
+import { cn } from "@renderer/lib/cn";
 import { ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
-import { cn } from "@renderer/lib/cn";
 
-export type AiConnectionStatusKind =
+type AiConnectionStatusKind =
   | "default_with_key"
   | "in_app"
   | "env"
   | "missing_credentials";
 
-export type AiConnectionStatusTone = "ready" | "warning";
+type AiConnectionStatusTone = "ready" | "warning";
 
-export interface AiConnectionPresentation {
+interface AiConnectionPresentation {
   readonly kind: AiConnectionStatusKind;
   readonly tone: AiConnectionStatusTone;
   readonly summary: string;
@@ -25,7 +25,7 @@ export interface AiConnectionPresentation {
  * Summarizes the active AI configuration in plain language without probing the
  * network or reading secrets. Even free models require a configured client.
  */
-export function describeAiConnectionState(
+function describeAiConnectionState(
   state: AiProviderControlState,
   surface: "home" | "setup" = "home",
 ): AiConnectionPresentation {
@@ -117,7 +117,8 @@ export function describeAiConnectionState(
  * notice, Home, guided setup) re-reads it instead of keeping the state it
  * read at mount and contradicting Settings.
  */
-export const AI_PROVIDER_STATE_CHANGED_EVENT = "nestor:ai-provider-state-changed";
+export const AI_PROVIDER_STATE_CHANGED_EVENT =
+  "nestor:ai-provider-state-changed";
 
 export function announceAiProviderStateChanged(): void {
   if (typeof window === "undefined") return;
@@ -208,7 +209,9 @@ export function AiConnectionStatus(props: {
           aria-hidden="true"
           className={cn(
             "shrink-0 rounded-full",
-            isWarning ? "size-1.5 bg-(--warning-text)" : "size-2 bg-(--info-text)",
+            isWarning
+              ? "size-1.5 bg-(--warning-text)"
+              : "size-2 bg-(--info-text)",
           )}
         />
         <span className="min-w-0">{presentation.summary}</span>

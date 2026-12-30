@@ -1,12 +1,12 @@
-import { useSyncExternalStore } from "react";
 import type { LaunchContext } from "@nestor/contracts";
+import { useSyncExternalStore } from "react";
 
 /**
  * Settings and setup state for the first frame, read straight from the
  * database at launch: the theme, the side menu and Home's guided-setup
  * redirect use them before any screen loads the old workspace.
  */
-export interface LaunchReads {
+interface LaunchReads {
   context: LaunchContext | null;
 }
 

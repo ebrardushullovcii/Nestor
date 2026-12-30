@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from "react";
 import { needsYouWorkload, type NeedsYouCounts } from "@nestor/contracts";
+import { useSyncExternalStore } from "react";
 import { onApplicationChanges } from "./application-changes";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
 
@@ -18,7 +18,7 @@ export function countOpenNeedsYouTasks(counts: NeedsYouCounts): number {
  * answer covers counts once), plus ready forms, uncertain sends and
  * job site setup steps.
  */
-export function countNeedsYouActions(counts: NeedsYouCounts): number {
+function countNeedsYouActions(counts: NeedsYouCounts): number {
   return needsYouWorkload(counts).total;
 }
 

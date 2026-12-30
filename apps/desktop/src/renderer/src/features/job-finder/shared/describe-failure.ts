@@ -50,7 +50,7 @@ export type FailureKind =
  * `unknown` is the only entry a caller may override, by passing its own
  * action-specific sentence to {@link describeFailure}.
  */
-export const FAILURE_SENTENCES = {
+const FAILURE_SENTENCES = {
   offline:
     "Job Finder could not reach the internet. Check your connection and try again.",
   timed_out: "This took too long and stopped on its own. Try it again.",
@@ -110,7 +110,7 @@ export type FailureDescription = {
   technicalDetails: string | null;
 };
 
-export type DescribeFailureOptions = {
+type DescribeFailureOptions = {
   /**
    * What the person was doing, as a bare verb phrase in second person:
    * `"save your profile"`, `"open the application"`. Used as
@@ -333,88 +333,14 @@ export function describeFailure(
   };
 }
 
-/**
- * The runtime deliberately records exactly what a page tried to do when it was
- * blocked ("Blocked: xhr POST https://example.test/cdn-cgi/rum?..."), and that
- * fact is worth keeping. Appending it to the sentence a person is meant to act
- * on is not: it turned a human instruction on Needs you into a request log.
- *
- * Splits that recorded line off the end so the plain sentence leads and the
- * technical line goes behind a {@link TECHNICAL_DETAILS_LABEL} disclosure.
- * Text without such a line comes back unchanged with no details.
- */
-const BLOCKED_ATTEMPT_NOTE_PATTERN = /\s*(Blocked:\s\S.*)$/i;
-
 const INTERNAL_NO_PROGRESS_MESSAGE =
   /the page did not expose a new form state after the previous safe advance\. the runtime stopped instead of repeating a control or guessing at page behavior\.?/i;
-export const NO_PROGRESS_MESSAGE =
+const NO_PROGRESS_MESSAGE =
   "This page did not change after Job Finder moved forward, so it stopped to avoid repeating the same action.";
 
 /** Rewrites known recorded runtime language before it reaches any screen. */
 export function plainRecordedJobFinderText(value: string): string {
   return value.replace(INTERNAL_NO_PROGRESS_MESSAGE, NO_PROGRESS_MESSAGE);
-}
-
-export function splitBlockedAttemptNote(value: string | null | undefined): {
-  message: string;
-  technicalDetails: string | null;
-} {
-  const text = plainRecordedJobFinderText(value?.trim() ?? "");
-  const match = BLOCKED_ATTEMPT_NOTE_PATTERN.exec(text);
-
-  if (!match?.[1]) {
-    return { message: text, technicalDetails: null };
-  }
-
-  const message = text.slice(0, match.index).trim();
-
-  // A note with no sentence in front of it stays visible: hiding the only
-  // thing that was recorded would leave an empty card.
-  if (!message) {
-    return { message: text, technicalDetails: null };
-  }
-
-  return { message, technicalDetails: match[1].trim() };
-}
-
-// These are service-authored recovery messages, not provider or transport text.
-const LISTING_READ_MESSAGES = new Set([
-  "The listing could not be read from this page. Open the listing and try again.",
-  "The fit assessment could not be completed. Your previous assessment was kept. Try again.",
-  "The listing could not be assessed. Your previous assessment was kept.",
-  "The AI is unavailable. Try again.",
-  "The linked listing names a different role. Open the listing and choose the role you want.",
-  "Only a short excerpt could be read. Open the listing to check the requirements.",
-  "The site asked Job Finder to slow down (HTTP 429). The listing is read again on the next search.",
-]);
-
-/** Preserve the service's recovery advice, while removing IPC wrappers. */
-export function describeListingReadFailure(
-  error: unknown,
-  options: { listingUrl?: string; online?: boolean } = {},
-): string {
-  const online =
-    options.online ??
-    (typeof navigator === "undefined" || navigator.onLine !== false);
-  if (!online) return FAILURE_SENTENCES.offline;
-  if (classifyFailure(error) === "offline") {
-    let host: string | null = null;
-    try {
-      host = options.listingUrl ? new URL(options.listingUrl).hostname : null;
-    } catch {
-      /* No usable site address. */
-    }
-    return host
-      ? `Job Finder could not reach ${host}. Open the listing in the browser and try again.`
-      : "Job Finder could not reach this job site. Open the listing in the browser and try again.";
-  }
-  const detail = getJobFinderErrorDetail(error);
-  if (detail && LISTING_READ_MESSAGES.has(detail)) return detail;
-  if (detail?.startsWith("The page answered "))
-    return "The job site could not provide this listing. Open it in the browser and try again.";
-  return describeFailure(error, {
-    unknownSentence: "Could not assess this listing. Try again.",
-  }).userMessage;
 }
 
 const BROWSER_JOB_MESSAGES = new Set([
@@ -474,15 +400,20 @@ export function plainBrowserFailureText(value: string | null | undefined): {
     message = `Could not open ${page} right now because the connection was blocked. Check your connection and recheck the posting.`;
   } else if (
     code &&
-    /^ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_ACCESS_DENIED|ADDRESS_UNREACHABLE|CONNECTION_\w+|PROXY_\w+|TUNNEL_CONNECTION_FAILED|TIMED_OUT)$/u.test(code)
+    /^ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_ACCESS_DENIED|ADDRESS_UNREACHABLE|CONNECTION_\w+|PROXY_\w+|TUNNEL_CONNECTION_FAILED|TIMED_OUT)$/u.test(
+      code,
+    )
   ) {
     message = `Could not reach ${page} right now. Check your connection and recheck the posting.`;
   } else if (code && /^ERR_(?:CERT_\w+|SSL_\w+)$/u.test(code)) {
     message = `Could not open ${page} because its security certificate was not accepted. Open the listing in the browser to check it.`;
   } else if (/\bTimeout \d+ms exceeded/u.test(text)) {
     message = `${page.charAt(0).toUpperCase()}${page.slice(1)} took too long to open. Recheck the posting in a moment.`;
-  } else if (/\bTarget (?:page, context or browser )?(?:has been )?closed\b/u.test(text)) {
-    message = "The browser closed before the job page finished opening. Recheck the posting.";
+  } else if (
+    /\bTarget (?:page, context or browser )?(?:has been )?closed\b/u.test(text)
+  ) {
+    message =
+      "The browser closed before the job page finished opening. Recheck the posting.";
   } else {
     message = `Could not open ${page} right now. Recheck the posting, or open the listing in the browser.`;
   }

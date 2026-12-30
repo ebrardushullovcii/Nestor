@@ -1,6 +1,6 @@
 import type { JobSearchStatus } from "@nestor/contracts";
 
-export interface PausedSearch {
+interface PausedSearch {
   /** Why it stopped, in one short line ("Nestor sent an invalid AI request"). */
   reason: string;
   /** What happens next, and whose move it is. */
@@ -11,7 +11,7 @@ export interface PausedSearch {
   accountStep: boolean;
 }
 
-export interface StoppedSearch {
+interface StoppedSearch {
   sourcesDone: number;
   sourcesTotal: number;
   sourcesFailed: number;
@@ -25,7 +25,8 @@ export interface StoppedSearch {
  */
 export function stoppedSearch(
   status:
-    | (Pick<JobSearchStatus, "search"> & Partial<Pick<JobSearchStatus, "progress">>)
+    | (Pick<JobSearchStatus, "search"> &
+        Partial<Pick<JobSearchStatus, "progress">>)
     | null
     | undefined,
 ): StoppedSearch | null {

@@ -1,6 +1,11 @@
 import type { ScheduleEventItem } from "@nestor/contracts";
 
-import { addDays, dueDate, isDateOnly, isWebUrl } from "../application-detail/schedule-model";
+import {
+  addDays,
+  dueDate,
+  isDateOnly,
+  isWebUrl,
+} from "../application-detail/schedule-model";
 
 /**
  * A local RFC 5545 calendar file for one Schedule entry, written in the
@@ -28,7 +33,7 @@ function localDate(date: Date): string {
 }
 
 /** TEXT value escaping (RFC 5545 §3.3.11). */
-export function escapeIcsText(value: string): string {
+function escapeIcsText(value: string): string {
   return value
     .replace(/\\/gu, "\\\\")
     .replace(/;/gu, "\\;")
@@ -42,7 +47,7 @@ const encoder = new TextEncoder();
  * Folds a content line at 75 octets (RFC 5545 §3.1), never inside a UTF-8
  * sequence; continuation lines start with one space.
  */
-export function foldIcsLine(line: string): string {
+function foldIcsLine(line: string): string {
   if (encoder.encode(line).length <= 75) return line;
   const parts: string[] = [];
   let current = "";
@@ -113,7 +118,7 @@ function eventLines(item: ScheduleEventItem, now: Date): string[] {
 }
 
 /** One VCALENDAR with a VEVENT per dated entry, CRLF line endings. */
-export function buildScheduleIcs(
+function buildScheduleIcs(
   items: readonly ScheduleEventItem[],
   now: Date = new Date(),
 ): string {
@@ -140,7 +145,7 @@ function slug(value: string): string {
     .replace(/-+$/u, "");
 }
 
-export function icsFileName(item: ScheduleEventItem): string {
+function icsFileName(item: ScheduleEventItem): string {
   const name = [slug(item.company), slug(item.event.title)]
     .filter(Boolean)
     .join("-");
