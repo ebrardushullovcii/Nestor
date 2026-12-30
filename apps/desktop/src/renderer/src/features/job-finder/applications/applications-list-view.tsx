@@ -1,0 +1,181 @@
+import { type TrackerRow } from "@nestor/contracts";
+import { ListDetailLayout, ListPane } from "../lists";
+import type {
+  useSetArchived,
+  useSetStatus,
+} from "../application-detail/application-detail";
+
+import { type FilterState } from "./application-list-filter";
+
+import type {
+  useApplicationsList,
+  applicationCounts,
+} from "./use-applications-list";
+
+import type { applicationListDetails } from "./application-list-details";
+
+import { ApplicationBulkActions } from "./application-bulk-actions";
+import { renderApplicationListNotices } from "./application-list-notices";
+import { ApplicationColumnHeaders } from "./application-row-columns";
+import {
+  ApplicationListEmpty,
+  renderApplicationListSummary,
+} from "./application-list-empty";
+
+import type { ReactNode } from "react";
+import type { useApplicationsView } from "./application-view-preferences";
+import type {
+  useApplicationsSelection,
+  useApplicationsSelectionEffects,
+} from "./use-applications-selection";
+import type { useApplicationsListInteractions } from "./use-applications-list-interactions";
+
+export function ApplicationsListView({
+  view,
+  selectionState,
+  model,
+  interactions,
+  tracker,
+  details,
+  toolbar,
+}: {
+  view: ReturnType<typeof useApplicationsView>;
+  selectionState: ReturnType<typeof useApplicationsSelection> &
+    ReturnType<typeof useApplicationsSelectionEffects>;
+  model: ReturnType<typeof useApplicationsList> &
+    ReturnType<typeof applicationCounts>;
+  interactions: ReturnType<typeof useApplicationsListInteractions>;
+  tracker: {
+    setArchived: ReturnType<typeof useSetArchived>;
+    setStatus: ReturnType<typeof useSetStatus>;
+  };
+  details: ReturnType<typeof applicationListDetails>;
+  toolbar: ReactNode;
+}) {
+  const { prefs, filter, setFilter } = view;
+  const { activeId, selection, listSheet, setSelection, target } =
+    selectionState;
+  const { query, list, groupId, total, sentTrackedCount } = model;
+  const { rows, selectionActions } = interactions;
+  const { setArchived, setStatus } = tracker;
+  const { emptyApplications, listDetail } = details;
+  const {
+    showColumns,
+    showQuickNoReply,
+    handleListRetry,
+    handleListLoadMore,
+    renderSkeletonRow,
+    renderRow,
+  } = rows;
+  const {
+    selectedCount,
+    selecting,
+    moving,
+    setMoving,
+    showBulkMarkNoReply,
+    showBulkArchive,
+    showBulkMove,
+  } = selectionActions;
+  return (
+    <ListDetailLayout
+      applicationState={{
+        ...query,
+        ...prefs,
+        selectedIds: [...selection.ids],
+        all: selection.all,
+      }}
+      detailId="applications-list-detail"
+      detail={listDetail}
+      sheet={{
+        open: listSheet.open && activeId !== null,
+        onClose: listSheet.close,
+      }}
+      table
+      list={
+        <ListPane<TrackerRow>
+          activeId={activeId}
+          bulkActions={
+            <ApplicationBulkActions
+              filter={filter}
+              moving={moving}
+              target={target}
+              setMoving={setMoving}
+              setArchived={setArchived}
+              setSelection={setSelection}
+              showBulkMarkNoReply={showBulkMarkNoReply}
+              setStatus={setStatus}
+              showBulkArchive={showBulkArchive}
+              showBulkMove={showBulkMove}
+              selectedCount={selectedCount}
+            />
+          }
+          notice={renderApplicationListNotices({
+            filter,
+            groupId,
+            selecting,
+            list,
+            setFilter,
+            moving,
+            setMoving,
+            setArchived,
+            setStatus,
+          })}
+          columnHeaders={
+            <ApplicationColumnHeaders
+              columns={showColumns}
+              quickActionSpace={showQuickNoReply}
+            />
+          }
+          endNote={applicationListEndNote(filter)}
+          empty={
+            <ApplicationListEmpty
+              filter={filter}
+              setFilter={setFilter}
+              total={total}
+              emptyApplications={emptyApplications}
+            />
+          }
+          estimatedRowHeight={prefs.density === "compact" ? 53 : 65}
+          fillStacked
+          hasMore={list.nextCursor !== null}
+          immediatePlaceholder={!list.countsKnown}
+          label="Applications"
+          loading={list.loading}
+          error={list.error}
+          onRetry={handleListRetry}
+          noun="application"
+          variableRowHeight
+          windowed
+          onLoadMore={handleListLoadMore}
+          onSelectionChange={setSelection}
+          renderSkeletonRow={renderSkeletonRow}
+          renderRow={renderRow}
+          rows={list.rows}
+          selectedCount={selectedCount}
+          selection={selection}
+          summary={renderApplicationListSummary({
+            filter,
+            list,
+            sentTrackedCount,
+          })}
+          toolbar={toolbar}
+          total={list.total}
+          totalCapped={list.totalCapped}
+        />
+      }
+    />
+  );
+}
+
+function applicationListEndNote(filter: FilterState) {
+  return filter.statuses.length > 0 ||
+    filter.tag ||
+    filter.company ||
+    filter.activity ||
+    filter.text.trim() ||
+    filter.due ||
+    filter.quietForDays !== null ||
+    filter.archived
+    ? null
+    : "Applications appear here as Apply starts them.";
+}

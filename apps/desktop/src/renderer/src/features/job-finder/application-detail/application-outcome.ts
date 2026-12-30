@@ -1,4 +1,7 @@
-import { describeApplicationStatus, type ApplicationRow } from "@nestor/contracts";
+import {
+  describeApplicationStatus,
+  type ApplicationRow,
+} from "@nestor/contracts";
 import { applyFailureLine } from "../shared/apply-failure";
 
 export type ApplicationNotice = {
@@ -52,12 +55,17 @@ export function applicationOutcome(row: ApplicationRow): ApplicationNotice {
     case "awaiting_approval":
       return { text: "Approve the resume in Shortlisted to continue." };
     case "not_sent":
-      if (reason === "failed" || reason === "checked_not_sent")
-        return { text: applyFailureLine(row.error) };
-      if (reason === "closed") return { text: "Posting closed" };
-      if (reason === "skipped") return { text: "Application skipped" };
-      if (reason === "resume_failed" || reason === "left_shortlist")
-        return { text: describeApplicationStatus(row.status).hint };
-      return { text: "Application stopped" };
+      return notSentOutcome(row);
   }
+}
+
+function notSentOutcome(row: ApplicationRow): ApplicationNotice {
+  const { reason } = row.status;
+  if (reason === "failed" || reason === "checked_not_sent")
+    return { text: applyFailureLine(row.error) };
+  if (reason === "closed") return { text: "Posting closed" };
+  if (reason === "skipped") return { text: "Application skipped" };
+  if (reason === "resume_failed" || reason === "left_shortlist")
+    return { text: describeApplicationStatus(row.status).hint };
+  return { text: "Application stopped" };
 }

@@ -50,7 +50,7 @@ function dropStatus(group: Group): DropTarget | null {
 }
 
 /** A stage's colour dot, the same as its colour on Home. */
-export function StageDot(props: { stage: string }) {
+function StageDot(props: { stage: string }) {
   const dot = STAGE_DOT[props.stage];
   if (!dot) return null;
   return (

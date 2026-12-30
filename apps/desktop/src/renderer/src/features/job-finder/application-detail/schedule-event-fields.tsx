@@ -23,11 +23,7 @@ export const DEFAULT_TIME: Record<ScheduleKind, string> = {
   reminder: "09:00",
 };
 
-export interface DateTimeValue {
-  date: string;
-  time: string;
-  dateOnly: boolean;
-}
+import type { DateTimeValue } from "./schedule-date-input";
 
 /** Date, time, and `Date only` (a deadline with no time: never a made-up one). */
 export function DateTimeFields(props: {
