@@ -119,7 +119,7 @@ export function buildResumeRunCopy(
 ) {
   const latestRunSummary = latestResumeImportRun
     ? latestResumeImportRun.status === "review_ready"
-      ? `${latestResumeImportRun.candidateCounts.autoApplied} imported automatically, ${latestResumeImportRun.candidateCounts.needsReview} waiting for review.`
+      ? `${latestResumeImportRun.candidateCounts.autoApplied} imported automatically, ${latestResumeImportRun.candidateCounts.needsReview} flagged for review during import.`
       : latestResumeImportRun.status === "applied"
         ? `${latestResumeImportRun.candidateCounts.autoApplied} imported automatically; the resume is ready to use.`
         : latestResumeImportRun.status === "failed"

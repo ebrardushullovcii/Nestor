@@ -23,7 +23,7 @@ export function ProfileOptionalSection({
     // A plain disclosure under one hairline, never a box inside the
     // section's box: the shared expander, in its block size.
     <Disclosure
-      className="border-t border-(--surface-panel-border) pt-3"
+      className="border-t border-(--border-subtle) pt-3"
       contentClassName="grid gap-4 pt-4 pl-6"
       onOpenChange={setOpen}
       open={open}

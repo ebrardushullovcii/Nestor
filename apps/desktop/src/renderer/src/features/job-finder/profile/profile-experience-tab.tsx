@@ -84,7 +84,7 @@ export function ProfileExperienceTab({
               onClick={handleAddExperience}
               size="compact"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               Add experience
             </Button>
@@ -116,7 +116,7 @@ export function ProfileExperienceTab({
                 onClick={handleAddExperience}
                 size="compact"
                 type="button"
-                variant="outline"
+                variant="soft"
               >
                 Add experience
               </Button>

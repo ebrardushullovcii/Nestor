@@ -44,7 +44,7 @@ export function ProfileSetupReviewRowActions({
         onClick={() => props.onEditReviewItem(item)}
         size="sm"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         {editActionLabel}
       </Button>
@@ -59,6 +59,7 @@ export function ProfileSetupReviewRowActions({
           onClick={() => applyReviewAction(item.id, "confirm")}
           size="sm"
           type="button"
+          variant="soft"
         >
           Confirm
         </Button>
@@ -78,7 +79,7 @@ export function ProfileSetupReviewRowActions({
           onClick={() => applyReviewAction(item.id, "clear_value")}
           size="sm"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           Clear current value
         </Button>

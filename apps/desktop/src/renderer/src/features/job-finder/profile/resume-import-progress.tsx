@@ -96,14 +96,14 @@ export function ResumeImportProgress(props: {
     <div
       aria-atomic="true"
       aria-live="polite"
-      className="grid gap-2 rounded-(--radius-field) border border-accent/30 bg-accent/8 p-4"
+      className="grid gap-2 rounded-(--radius-field) bg-(--surface-well) p-4"
       role="status"
     >
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <LoaderCircle
             aria-hidden="true"
-            className="size-4 shrink-0 animate-spin text-accent"
+            className="size-4 shrink-0 animate-spin text-(--info-text)"
           />
           <strong className="text-sm font-semibold text-foreground">
             {stageLabel}

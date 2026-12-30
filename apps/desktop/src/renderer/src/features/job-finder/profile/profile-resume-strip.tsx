@@ -2,7 +2,7 @@ import { RESUME_IMPORT_INTERRUPTED_MESSAGE } from "@nestor/contracts";
 import { ChevronDown, RefreshCw, Upload } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { getAssetTone } from "../shared/job-finder-utils";
-import { StatusBadge } from "../shared/status-badge";
+import { ProfileStatusText } from "./profile-status-text";
 import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
 import type { ResumePanelPresentation } from "./profile-resume-presentation";
 import { ProfileResumeImportError } from "./profile-resume-import-error";
@@ -59,7 +59,7 @@ export function ProfileResumeStrip({
       // (18rem); otherwise the actions wrap under it. A grid column sized
       // to the buttons squeezed the file name to a letter a line at
       // larger text.
-      className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-(--surface-panel-border) bg-(--surface-overlay-strong) px-3 py-1.5 sm:px-4"
+      className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-(--border-subtle) px-3 py-2 sm:px-4"
       data-profile-resume-summary
     >
       <div className="grid min-w-0 flex-[1_1_18rem] gap-1">
@@ -68,11 +68,14 @@ export function ProfileResumeStrip({
             Resume
           </p>
           {hasImportedResume || resumeStatusTone !== "not_started" ? (
-            <StatusBadge tone={getAssetTone(resumeStatusTone)}>
+            <ProfileStatusText tone={getAssetTone(resumeStatusTone)}>
               {extractionStatusLabel}
-            </StatusBadge>
+            </ProfileStatusText>
           ) : null}
-          <strong className="min-w-0 truncate text-sm text-(--text-headline)">
+          <strong
+            className="min-w-0 truncate text-sm text-(--text-headline)"
+            title={resumeFileName}
+          >
             {resumeFileName}
           </strong>
           {compactSuggestionsHint ? (
@@ -164,7 +167,7 @@ function ProfileResumeCompactActions({
           onClick={onRetryInterruptedImport}
           size="compact"
           type="button"
-          variant="secondary"
+          variant="soft"
         >
           Import {latestResumeImportRun?.sourceResumeFileName} again
         </Button>
@@ -175,7 +178,7 @@ function ProfileResumeCompactActions({
         onClick={onImportResume}
         size="compact"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         <Upload className="size-4" />
         {hasImportedResume ? "Replace resume" : "Import resume"}
@@ -190,7 +193,7 @@ function ProfileResumeCompactActions({
         onClick={onAnalyzeProfileFromResume}
         size="compact"
         type="button"
-        variant="outline"
+        variant="ghost"
       >
         <RefreshCw className="size-4" />
         {/* F80: "Refresh" alone is a verb with no object, and the full

@@ -37,7 +37,7 @@ export function ProfileResumeFileDetails({
     onDismissImportError,
   } = props;
   return (
-    <article className="grid gap-4 rounded-(--radius-panel) border border-(--surface-panel-border-warm) bg-(--surface-overlay-heavy) p-4">
+    <article className="grid gap-4 border-t border-(--border-subtle) pt-4">
       <div className="grid gap-1.5">
         <strong className="text-lg font-semibold text-(--text-headline)">
           {resumeFileName}
@@ -79,7 +79,7 @@ export function ProfileResumeFileDetails({
           onClick={onImportResume}
           size="field"
           type="button"
-          variant="secondary"
+          variant="soft"
         >
           <Upload className="size-4" />
           {hasImportedResume ? "Replace resume" : "Import resume"}
@@ -139,7 +139,7 @@ export function ProfileResumeFileDetails({
       ) : null}
       {originalFileNeedsReimport ? (
         <div
-          className="flex items-start gap-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
+          className="flex items-start gap-2 rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
           role="alert"
         >
           <span
@@ -178,7 +178,7 @@ function ProfileResumeQualityNote({
   return resumeImportStageFallbackSummary !== null ||
     fallbackResumeImportWarnings.length > 0 ? (
     <div
-      className="grid gap-1.5 border-t border-(--surface-panel-border) pt-3"
+      className="grid gap-1.5 border-t border-(--border-subtle) pt-3"
       data-profile-resume-quality-note
     >
       {resumeImportStageFallbackSummary ? (

@@ -15,8 +15,8 @@ export function ProfileResumeImportError({
     <div
       className={
         compact
-          ? "flex w-full flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-panel) px-3 py-2 text-sm leading-6 text-foreground"
-          : "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
+          ? "flex w-full flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-3 py-2 text-sm leading-6 text-foreground"
+          : "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground"
       }
       data-profile-resume-import-error
       role="alert"

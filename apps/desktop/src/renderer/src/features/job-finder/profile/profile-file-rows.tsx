@@ -1,4 +1,5 @@
-import { formatDate } from "@renderer/lib/format-date";
+import { dayNameInSentence } from "@renderer/lib/day-names";
+import { ProfileRemoveMenu } from "./profile-remove-menu";
 import type { CandidateAsset, CandidateAssetKind } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { kindOptions, formatKind } from "./profile-file-kinds";
@@ -8,6 +9,13 @@ function formatByteSize(byteSize: number) {
   if (byteSize < 1024) return `${byteSize} B`;
   if (byteSize < 1024 * 1024) return `${Math.round(byteSize / 1024)} KB`;
   return `${(byteSize / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fileDayLabel(value: string, absolutePrefix = ""): string {
+  const day = dayNameInSentence(new Date(value), new Date());
+  if (!day || day === "today" || day === "tomorrow" || day === "yesterday")
+    return day;
+  return absolutePrefix + day;
 }
 
 export function renderProfileFileRow(
@@ -21,7 +29,7 @@ export function renderProfileFileRow(
   );
   return (
     <li
-      className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 px-3 py-3"
+      className="flex flex-wrap items-center justify-between gap-3 border-b border-(--border-subtle) px-2 py-3 last:border-b-0"
       key={asset.id}
     >
       <div className="min-w-0 flex-1">
@@ -30,7 +38,7 @@ export function renderProfileFileRow(
         </p>
         <p className="text-(length:--text-description) text-foreground-soft">
           {formatKind(asset.kind)} · {formatByteSize(asset.byteSize)} · Added{" "}
-          {formatDate(asset.createdAt)}
+          {fileDayLabel(asset.createdAt)}
         </p>
         {asset.forJob ? (
           <p className="text-(length:--text-description) text-foreground-soft">
@@ -39,11 +47,11 @@ export function renderProfileFileRow(
           </p>
         ) : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
         {!asset.forJob && compatibleKinds.length > 1 ? (
           <select
             aria-label={`Category for ${asset.originalName}`}
-            className="h-8 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small) text-foreground outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
+            className="h-8 max-w-full rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small) text-foreground outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
             disabled={controlsDisabled}
             onChange={(event) =>
               void changeFileKind(
@@ -71,19 +79,13 @@ export function renderProfileFileRow(
         >
           Open
         </Button>
-        <Button
-          aria-label={`Remove ${asset.originalName}`}
-          // The same quiet Remove as every other Profile tab.
-          className="text-foreground-soft hover:text-destructive"
+        <ProfileRemoveMenu
+          label={`Actions for ${asset.originalName}`}
+          removeLabel={`Remove ${asset.originalName}`}
           disabled={controlsDisabled}
-          onClick={() => void removeFile(asset)}
           pending={pendingAction === asset.id}
-          size="toolbar"
-          type="button"
-          variant="ghost"
-        >
-          Remove
-        </Button>
+          onRemove={() => void removeFile(asset)}
+        />
       </div>
     </li>
   );
@@ -100,7 +102,7 @@ export function ProfileRemovedFiles({
 }) {
   const { pendingAction, restoreFile } = fileActions;
   return (
-    <div className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-4">
+    <div className="grid min-w-0 gap-2 border-t border-(--border-subtle) pt-4">
       <h3 className="text-sm font-semibold text-(--text-headline)">Removed</h3>
       <p className="text-(length:--text-description) text-foreground-soft">
         Removed files are not attached to anything. Each one is deleted for good
@@ -109,7 +111,7 @@ export function ProfileRemovedFiles({
       <ul aria-label="Removed files" className="grid gap-2">
         {removedAssets.map((asset) => (
           <li
-            className="flex flex-wrap items-center justify-between gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 px-3 py-3"
+            className="flex flex-wrap items-center justify-between gap-3 border-b border-(--border-subtle) px-2 py-3 last:border-b-0"
             key={asset.id}
           >
             <div className="min-w-0">
@@ -119,7 +121,7 @@ export function ProfileRemovedFiles({
               <p className="text-(length:--text-description) text-foreground-soft">
                 {formatKind(asset.kind)}
                 {asset.lifecycle?.purgeAt
-                  ? ` · Deleted for good on ${formatDate(asset.lifecycle.purgeAt)}`
+                  ? ` · Deleted for good ${fileDayLabel(asset.lifecycle.purgeAt, "on ")}`
                   : ""}
               </p>
             </div>
@@ -130,7 +132,7 @@ export function ProfileRemovedFiles({
               pending={pendingAction === `restore:${asset.id}`}
               size="compact"
               type="button"
-              variant="secondary"
+              variant="ghost"
             >
               Restore
             </Button>

@@ -154,7 +154,6 @@ export {
   getProfileSetupReviewItemCopy,
   formatReviewStatus,
   formatReviewSeverity,
-  badgeVariantForSeverity,
   getReviewItemEditHint,
   getReviewItemEditActionLabel,
   formatProfileSetupRequiredItemCount,

@@ -1,5 +1,5 @@
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { Badge } from "@renderer/components/ui/badge";
+import { ProfileStatusText } from "./profile-status-text";
 import { Button } from "@renderer/components/ui/button";
 import {
   canConfirmReviewItem,
@@ -41,12 +41,14 @@ export function ProfileSetupReviewConflict({
   const { props, applyReviewAction, isReviewActionPending } = queue;
   const conflictLabel = getCandidateConflictLabel(candidate);
   return (candidate?.conflictChoices?.length ?? 0) >= 2 ? (
-    <div className="mt-3 rounded-(--radius-field) border border-(--surface-panel-border) p-3">
+    <div className="mt-3 border-t border-(--border-subtle) pt-3">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-(length:--text-tiny) text-(--warning-text)">
+        <p className="text-(length:--text-field-label) font-medium text-foreground">
           Import comparison
         </p>
-        {conflictLabel ? <Badge variant="status">Needs choice</Badge> : null}
+        {conflictLabel ? (
+          <ProfileStatusText tone="warning">Needs choice</ProfileStatusText>
+        ) : null}
       </div>
       {conflictLabel ? (
         <p className="mt-2 text-sm leading-6 text-foreground-soft">
@@ -56,14 +58,16 @@ export function ProfileSetupReviewConflict({
       <div className="mt-3 grid gap-2">
         {(candidate?.conflictChoices ?? []).map((choice) => (
           <div
-            className="rounded-(--radius-field) border border-border/30 bg-background/70 p-3"
+            className="min-w-0 rounded-(--radius-field) bg-(--surface-well) p-3"
             key={choice.id}
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={choice.recommended ? "default" : "outline"}>
+                <ProfileStatusText
+                  tone={choice.recommended ? "positive" : "neutral"}
+                >
                   {choice.recommended ? "Recommended" : "Alternative"}
-                </Badge>
+                </ProfileStatusText>
                 <span className="text-xs font-medium text-muted-foreground">
                   {choice.sourceLabel}
                 </span>
@@ -86,7 +90,7 @@ export function ProfileSetupReviewConflict({
                   }
                   size="sm"
                   type="button"
-                  variant={choice.recommended ? "primary" : "secondary"}
+                  variant={choice.recommended ? "soft" : "ghost"}
                 >
                   Use {choice.sourceLabel}
                 </Button>

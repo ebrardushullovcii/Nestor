@@ -74,8 +74,8 @@ export function ProfileSetupSummaryCards(props: SetupSummaryProps) {
 
   if (isPristine) {
     return (
-      <Card className="min-w-0 overflow-hidden border-(--surface-panel-border) bg-(--surface-panel)">
-        <CardHeader className="gap-3 border-b border-border/30 pb-5">
+      <Card className="min-w-0 overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-card shadow-none">
+        <CardHeader className="gap-2 pb-0">
           <CardTitle>Start with the resume you already have.</CardTitle>
           <CardDescription className="max-w-[90ch]">
             Job Finder reads your resume and asks only about the gaps. Resume
@@ -97,7 +97,7 @@ export function ProfileSetupSummaryCards(props: SetupSummaryProps) {
           ) : null}
           {props.interruptedImportMessage ? (
             <div
-              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border border-(--surface-panel-border) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
+              className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-(--radius-field) border-l-2 border-l-(--warning-border) bg-(--surface-well) p-3 text-sm leading-6 text-foreground"
               data-profile-setup-import-interrupted
               role="status"
             >
@@ -118,14 +118,14 @@ export function ProfileSetupSummaryCards(props: SetupSummaryProps) {
                   pending={props.isImportResumePending}
                   size="compact"
                   type="button"
-                  variant="outline"
+                  variant="soft"
                 >
                   Import {props.interruptedImportFileName} again
                 </Button>
               ) : null}
             </div>
           ) : null}
-          <div className="grid items-stretch gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <div className="grid items-stretch gap-4 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
             <SetupResumeDropZone
               isDraggingResume={isDraggingResume}
               canDropResume={canDropResume}
@@ -158,7 +158,7 @@ export function ProfileSetupSummaryCards(props: SetupSummaryProps) {
               scale in the softest text colour, which made the one list that
               explains the whole flow the least legible block on the screen.
               It reads at the body scale in the body colour now. */}
-          <div className="border-t border-(--surface-panel-border) pt-4">
+          <div className="border-t border-(--border-subtle) pt-4">
             <p className="text-(length:--text-body) font-semibold text-(--text-headline)">
               What guided setup will ask for
             </p>
@@ -174,10 +174,7 @@ export function ProfileSetupSummaryCards(props: SetupSummaryProps) {
             </p>
           </div>
           {props.actionMessage && props.actionMessage !== props.importError ? (
-            <div
-              className="rounded-(--radius-field) border border-border/25 bg-background/70 p-4 text-sm text-foreground-soft"
-              role="status"
-            >
+            <div className="text-sm text-foreground-soft" role="status">
               {props.actionMessage}
             </div>
           ) : null}
@@ -218,10 +215,8 @@ function SetupResumeDropZone({
       // button. Dropping a file imports it without the picker; the
       // button still opens the picker for people who never drag.
       className={cn(
-        "flex h-full flex-col items-start rounded-(--radius-panel) border-2 border-dashed p-5 transition-colors duration-(--duration-fast)",
-        isDraggingResume
-          ? "border-primary bg-accent-tint"
-          : "border-(--control-border) bg-(--surface-well)",
+        "flex h-full flex-col items-start rounded-(--radius-panel) p-4 transition-colors duration-(--duration-fast)",
+        isDraggingResume ? "bg-accent-tint" : "bg-(--surface-well)",
       )}
       data-profile-setup-drop-zone={isDraggingResume ? "active" : "idle"}
       onDragEnter={(event) => {
@@ -280,7 +275,7 @@ function SetupResumeDropZone({
             : "Importing resume…"
           : "Choose my resume file"}
       </button>
-      <span className="mt-4 block max-w-[70ch] text-sm leading-6 text-foreground-soft">
+      <span className="mt-3 block max-w-[70ch] text-sm leading-6 text-foreground-soft">
         PDF (including scanned PDFs via visual page reading), DOCX, TXT, or
         Markdown. You review everything before it is used.
       </span>
@@ -297,7 +292,7 @@ function SetupManualPathButton({
 }) {
   return (
     <button
-      className="group flex h-full flex-col rounded-(--radius-panel) border border-(--control-border) bg-(--surface-panel) p-5 text-left transition-colors duration-(--duration-fast) hover:border-(--control-border-hover) hover:bg-secondary/35 focus-ring"
+      className="group flex h-full flex-col rounded-(--radius-panel) bg-(--surface-well) p-4 text-left transition-colors duration-(--duration-fast) hover:bg-accent aria-disabled:cursor-not-allowed focus-ring"
       data-profile-setup-manual-path
       aria-busy={props.isProfileSetupPending || undefined}
       aria-disabled={isManualControlLocked || undefined}
@@ -314,14 +309,14 @@ function SetupManualPathButton({
       <span className="block font-semibold text-foreground">
         Enter details manually
       </span>
-      <span className="mt-2 block text-sm leading-6 text-foreground-soft">
+      <span className="mt-2 mb-4 block text-sm leading-6 text-foreground-soft">
         {props.isImportResumePending && props.resumeImportProgress === null
           ? "If the file browser does not return, continue here with contact details and target roles."
           : "Start with contact details and target roles. Fill in the rest later."}
       </span>
       {/* Both paths carry a real button face; a text link beside a
                   filled card made the second path read as an afterthought. */}
-      <span className="mt-auto inline-flex min-h-9 w-fit items-center gap-1.5 rounded-(--radius-button) border border-(--control-border) bg-(--surface-panel) px-4 py-2 text-sm font-medium text-foreground group-hover:bg-secondary/50">
+      <span className="mt-auto inline-flex min-h-9 w-fit items-center gap-2 rounded-(--radius-button) bg-foreground/8 px-4 py-2 text-sm font-medium text-foreground group-hover:bg-foreground/12 group-active:bg-foreground/18 group-aria-disabled:bg-foreground/4">
         {props.isImportResumePending && props.resumeImportProgress !== null
           ? "Stop import and start manually"
           : "Start manually"}

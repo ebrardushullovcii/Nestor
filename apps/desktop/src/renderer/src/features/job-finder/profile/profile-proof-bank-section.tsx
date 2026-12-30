@@ -89,7 +89,7 @@ export function ProfileBackgroundProofBankSection(
             onClick={handleAddProof}
             size="compact"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Add evidence
           </Button>

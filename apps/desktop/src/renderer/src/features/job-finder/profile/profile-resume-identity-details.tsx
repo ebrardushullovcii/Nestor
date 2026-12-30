@@ -11,53 +11,37 @@ export function ProfileResumeIdentityDetails({
   location: string;
   experienceLabel: string;
 }) {
-  return (
-    <aside className="grid gap-3 self-start rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-overlay-strong) p-4">
-      <div className="grid gap-1">
-        <p className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
-          {hasImportedResume ? "Imported details" : "Profile details"}
-        </p>
-        <p className="text-(length:--text-description) leading-6 text-foreground-muted">
-          {hasImportedResume
-            ? "These details came from your resume. Use the tabs to confirm them and fix anything that needs a closer look."
-            : "These are the details currently saved in your profile. Use the tabs to add or update them."}
-        </p>
-      </div>
+  const details = [
+    { label: "Name", value: displayName },
+    { label: "Headline", value: headline },
+    { label: "Location", value: location },
+    { label: "Experience", value: experienceLabel },
+  ];
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
-        <div className="rounded-(--radius-field) border border-(--surface-well-border) bg-(--surface-well) p-4">
-          <span className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
-            Name
-          </span>
-          <strong className="mt-2 block text-base text-(--text-headline)">
-            {displayName}
-          </strong>
-        </div>
-        <div className="rounded-(--radius-field) border border-(--surface-well-border) bg-(--surface-well) p-4">
-          <span className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
-            Headline
-          </span>
-          <strong className="mt-2 block text-base text-(--text-headline)">
-            {headline}
-          </strong>
-        </div>
-        <div className="rounded-(--radius-field) border border-(--surface-well-border) bg-(--surface-well) p-4">
-          <span className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
-            Location
-          </span>
-          <strong className="mt-2 block text-base text-(--text-headline)">
-            {location}
-          </strong>
-        </div>
-        <div className="rounded-(--radius-field) border border-(--surface-well-border) bg-(--surface-well) p-4">
-          <span className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
-            Experience
-          </span>
-          <strong className="mt-2 block text-base text-(--text-headline)">
-            {experienceLabel}
-          </strong>
-        </div>
+  return (
+    <aside className="grid min-w-0 gap-4 self-start rounded-(--radius-panel) bg-(--surface-well) p-4">
+      <div className="grid gap-2">
+        <h3 className="text-base font-semibold text-(--text-headline)">
+          {hasImportedResume ? "Imported details" : "Profile details"}
+        </h3>
+        <p className="text-(length:--text-description) leading-5 text-foreground-muted">
+          {hasImportedResume
+            ? "Use the Profile tabs to review or update these details from your resume."
+            : "Use the Profile tabs to add or update these details."}
+        </p>
       </div>
+      <dl className="grid gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-1">
+        {details.map(({ label, value }) => (
+          <div className="min-w-0" key={label}>
+            <dt className="text-(length:--text-field-label) text-foreground-muted">
+              {label}
+            </dt>
+            <dd className="mt-1 text-base font-semibold text-(--text-headline) [overflow-wrap:anywhere]">
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
     </aside>
   );
 }

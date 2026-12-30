@@ -74,7 +74,7 @@ export function PreferredApplicationLinksField(props: {
 
                   return (
                     <label
-                      className="flex cursor-pointer items-start gap-3 rounded-(--radius-field) border border-border/35 bg-background/55 p-3"
+                      className="flex cursor-pointer items-start gap-3 border-b border-(--border-subtle) px-2 py-3 last:border-b-0"
                       htmlFor={checkboxId}
                       key={link.id}
                     >

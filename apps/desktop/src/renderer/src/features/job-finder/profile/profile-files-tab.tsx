@@ -46,7 +46,7 @@ export function ProfileFilesTab({
   return (
     <section className="grid grid-cols-[minmax(0,1fr)] content-start gap-(--gap-card)">
       <ProfileSectionHeader
-        description="Extra files an application form may ask for: a portfolio, transcript, certificate, or work sample. When a form has a matching upload, Job Finder attaches the file for you. Your resume is handled above. Files are copied into Job Finder's own folder on this device."
+        description="Add a portfolio, transcript, certificate, or work sample. Job Finder attaches matching files to applications and keeps a copy on this device."
         eyebrow="Files"
         title="Files for applications"
       />
@@ -69,7 +69,7 @@ export function ProfileFilesTab({
           // Beside the 40px select: the field tier, so both match (K2).
           size="field"
           type="button"
-          variant="outline"
+          variant="soft"
         >
           Add a file
         </Button>
@@ -77,7 +77,7 @@ export function ProfileFilesTab({
           <Button
             disabled={pendingAction !== null}
             onClick={() => void refreshAssets()}
-            size="compact"
+            size="field"
             type="button"
             variant="ghost"
           >
@@ -97,9 +97,8 @@ export function ProfileFilesTab({
       ) : null}
 
       {loadState === "ready" && activeAssets.length === 0 ? (
-        <p className="rounded-(--radius-field) border border-dashed border-(--border-strong) px-4 py-3 text-sm leading-6 text-foreground-soft">
-          No files yet. Add one only if the applications you go for ask for it;
-          most forms need just the resume.
+        <p className="rounded-(--radius-field) bg-(--surface-well) px-4 py-3 text-sm leading-6 text-foreground-soft">
+          No files yet. Add a file when an application asks for one.
         </p>
       ) : null}
 
@@ -110,7 +109,7 @@ export function ProfileFilesTab({
       ) : null}
 
       {jobSpecificAssets.length > 0 ? (
-        <div className="grid min-w-0 gap-2 border-t border-(--surface-panel-border) pt-3">
+        <div className="grid min-w-0 gap-2 border-t border-(--border-subtle) pt-3">
           <Disclosure
             contentClassName="pt-2"
             defaultOpen={reusableAssets.length === 0}

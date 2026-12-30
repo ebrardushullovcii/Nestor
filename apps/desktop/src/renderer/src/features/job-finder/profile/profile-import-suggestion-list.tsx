@@ -1,6 +1,6 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { Badge } from "@renderer/components/ui/badge";
+import { ProfileStatusText } from "./profile-status-text";
 import { Button } from "@renderer/components/ui/button";
 import { formatStatusLabel } from "../shared/job-finder-utils";
 import { formatProfileSetupReviewValue } from "./profile-setup-screen-helpers";
@@ -133,7 +133,7 @@ export function ProfileImportSuggestionList(props: {
 
         return (
           <article
-            className="grid gap-2 rounded-(--radius-field) border border-(--surface-well-border) bg-(--surface-well) p-3.5"
+            className="min-w-0 border-t border-(--border-subtle) pt-3 pb-2"
             key={candidate.id}
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -145,30 +145,33 @@ export function ProfileImportSuggestionList(props: {
                   {summary}
                 </p>
               </div>
-              <Badge variant="outline">
+              <ProfileStatusText
+                tone={
+                  candidate.resolution === "needs_review"
+                    ? "warning"
+                    : "neutral"
+                }
+              >
                 {formatStatusLabel(candidate.resolution)}
-              </Badge>
+              </ProfileStatusText>
             </div>
 
             {rawPayload ? (
-              <Disclosure
-                className="border-t border-(--surface-panel-border) pt-2"
-                summary="View source value"
-              >
-                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-(--radius-field) bg-background/70 p-3 text-xs leading-5 text-foreground-muted">
+              <Disclosure className="mt-2" summary="View source value">
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-(--radius-field) bg-(--surface-well) p-3 text-xs leading-5 text-foreground-muted">
                   {rawPayload}
                 </pre>
               </Disclosure>
             ) : null}
 
             {props.onReviewCandidate ? (
-              <div className="flex justify-end border-t border-(--surface-panel-border) pt-2">
+              <div className="mt-3 flex justify-end">
                 <Button
                   aria-label={`${destination.actionLabel}: ${getSuggestionTitle(candidate, value)}`}
                   onClick={() => props.onReviewCandidate?.(candidate)}
                   size="sm"
                   type="button"
-                  variant="secondary"
+                  variant="soft"
                 >
                   {destination.actionLabel}
                 </Button>

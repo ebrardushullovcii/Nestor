@@ -24,7 +24,7 @@ export function ProfileApplicationContactFields({
   };
 }) {
   return (
-    <article className="surface-card-tint grid gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-4">
+    <article className="grid gap-4 border-t border-(--border-subtle) pt-4">
       <h3 className="font-semibold text-(--text-headline)">
         Application defaults
       </h3>

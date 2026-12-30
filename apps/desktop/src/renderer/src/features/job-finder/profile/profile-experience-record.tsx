@@ -1,4 +1,4 @@
-import { Button } from "@renderer/components/ui/button";
+import { ProfileRemoveMenu } from "./profile-remove-menu";
 import { ProfileRecordCard } from "./profile-record-card";
 import type { useProfileAppendedRecordOpenSignal } from "./use-profile-appended-record-open-signal";
 import { SUGGESTION_STATUS_LABEL } from "./use-revealed-suggestion-rows";
@@ -125,25 +125,20 @@ export function renderProfileExperienceRow(
           confirm it; any change you make here adds it when you save.
         </p>
       ) : null}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
           Role details
         </p>
         {/* An untouched suggestion has nothing to remove: Dismiss
                       in its review item is how it goes away. */}
         {origin !== "suggestion" ? (
-          <Button
-            aria-label={`Remove ${recordTitle}`}
-            className="text-foreground-soft hover:text-destructive"
+          <ProfileRemoveMenu
+            label={`Actions for ${recordTitle}`}
+            removeLabel={`Remove ${recordTitle}`}
             disabled={isProfileSetupPending}
             pending={isProfileSetupPending}
-            onClick={() => handleRemoveExperience(index)}
-            size="compact"
-            type="button"
-            variant="ghost"
-          >
-            Remove
-          </Button>
+            onRemove={() => handleRemoveExperience(index)}
+          />
         ) : null}
       </div>
 

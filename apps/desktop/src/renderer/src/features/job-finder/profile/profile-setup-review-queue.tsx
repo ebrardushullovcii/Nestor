@@ -1,3 +1,4 @@
+import { cn } from "@renderer/lib/cn";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useEffect, useState } from "react";
 import type { ProfileSetupReviewActionOptions } from "@nestor/contracts";
@@ -103,23 +104,31 @@ export function ProfileSetupReviewQueueCard(props: SetupReviewQueueProps) {
 
   return (
     <Card
-      className="min-h-0 flex-1 overflow-hidden rounded-(--radius-panel) border-(--control-border) scroll-mt-4 sm:scroll-mt-[4rem] xl:scroll-mt-[4rem]"
+      className={cn(
+        "min-h-0 flex-1 overflow-hidden scroll-mt-4 sm:scroll-mt-[4rem] xl:scroll-mt-[4rem]",
+        props.compact && "rounded-none border-0 bg-transparent",
+      )}
       id="profile-setup-review-queue"
       tabIndex={-1}
     >
-      <CardHeader className="gap-2 border-b border-(--surface-panel-border) pb-5">
+      <CardHeader className={cn("gap-2 pb-3", props.compact && "px-0 pt-0")}>
         {/* The stepper chip above owns the count for this step; this card
             owns the items themselves and never restates the number. */}
         <CardTitle>{props.title ?? "Still to confirm on this step"}</CardTitle>
         <CardDescription>
           {props.description ??
-            "Imported suggestions stay here until you confirm, dismiss, or clear them. Required details stay here until you fill them in."}
+            "Review the imported suggestions and fill in any required details."}
         </CardDescription>
       </CardHeader>
-      <CardContent className="flex min-h-0 flex-1 flex-col gap-3 pt-6">
+      <CardContent
+        className={cn(
+          "flex min-h-0 flex-1 flex-col gap-3 pt-0",
+          props.compact && "px-0 pb-0",
+        )}
+      >
         {!props.compact && queueEditHints.length > 0 ? (
           <div
-            className="grid gap-1 rounded-(--radius-field) border border-dashed border-border/40 bg-background/70 p-3 text-sm leading-6 text-foreground-soft"
+            className="grid gap-1 rounded-(--radius-field) bg-(--surface-well) p-3 text-sm leading-6 text-foreground-soft"
             data-profile-setup-review-queue-edit-hint
           >
             {queueEditHints.map((hint) => (

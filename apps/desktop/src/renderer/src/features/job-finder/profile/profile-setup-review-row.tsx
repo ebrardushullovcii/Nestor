@@ -1,8 +1,7 @@
 import { AlertCircle } from "lucide-react";
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { Badge } from "@renderer/components/ui/badge";
+import { ProfileStatusText } from "./profile-status-text";
 import {
-  badgeVariantForSeverity,
   formatReviewSeverity,
   formatReviewStatus,
   formatProfileSetupReviewValue,
@@ -44,7 +43,7 @@ export function ProfileSetupReviewRow({
           : undefined
       }
       tabIndex={-1}
-      className="rounded-(--radius-field) border border-(--surface-panel-border) bg-background/50 p-4"
+      className="min-w-0 border-t border-(--border-subtle) pt-3 pb-2"
     >
       <ProfileSetupReviewRowSummary item={item} copy={itemCopy} />
       <ProfileSetupReviewComparison
@@ -58,7 +57,7 @@ export function ProfileSetupReviewRow({
         queue={queue}
       />
       {item.sourceSnippet && !props.compact ? (
-        <div className="mt-3 flex gap-2 rounded-(--radius-field) bg-secondary/30 p-3 text-sm text-foreground-soft">
+        <div className="mt-3 flex gap-2 rounded-(--radius-field) bg-(--surface-well) p-3 text-sm text-foreground-soft">
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <p>{item.sourceSnippet}</p>
         </div>
@@ -97,19 +96,27 @@ function ProfileSetupReviewRowSummary({
                               the item is still pending; a resolved item
                               shows its outcome and whether it is saved. */}
           {item.status === "pending" ? (
-            <Badge variant={badgeVariantForSeverity(item.severity)}>
+            <ProfileStatusText
+              tone={
+                item.severity === "critical"
+                  ? "critical"
+                  : item.severity === "recommended"
+                    ? "warning"
+                    : "neutral"
+              }
+            >
               {isFinishBlockingReviewItem(item) &&
               isProfileSetupMissingFieldReviewItem(item)
                 ? "Required"
                 : formatReviewSeverity(item.severity)}
-            </Badge>
+            </ProfileStatusText>
           ) : (
-            <Badge
-              variant={item.statusSource === "draft" ? "status" : "default"}
+            <ProfileStatusText
+              tone={item.statusSource === "draft" ? "warning" : "neutral"}
             >
               {formatReviewStatus(item.status)}
               {item.statusSource === "draft" ? " · unsaved" : ""}
-            </Badge>
+            </ProfileStatusText>
           )}
         </div>
         {item.status === "pending" ? (
@@ -140,7 +147,7 @@ function ProfileSetupReviewComparison({
       }
     >
       {savedValue ? (
-        <div className="rounded-(--radius-field) border border-border/40 bg-background/70 p-3">
+        <div className="min-w-0 rounded-(--radius-field) bg-(--surface-well) p-3">
           <p className="text-(length:--text-tiny) text-muted-foreground">
             Currently saved
           </p>
@@ -148,7 +155,7 @@ function ProfileSetupReviewComparison({
         </div>
       ) : null}
       {item.proposedValue ? (
-        <div className="rounded-(--radius-field) border border-dashed border-border/40 bg-background/70 p-3">
+        <div className="min-w-0 rounded-(--radius-field) bg-(--surface-well) p-3">
           <p className="text-(length:--text-tiny) text-muted-foreground">
             Suggested value
           </p>
