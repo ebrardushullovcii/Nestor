@@ -102,7 +102,7 @@ function Attachments({
   microphone,
 }: Actions & { canAttach: boolean; microphone: boolean }) {
   return (
-    <div className="grid gap-1 border-t border-(--surface-panel-border) pt-2">
+    <div className="grid gap-1 border-t border-(--surface-panel-border) pt-2 [@media(max-height:460px)]:pt-1">
       {canAttach ? (
         <Button
           type="button"
@@ -124,10 +124,15 @@ function Attachments({
         <Mic />
         Record voice message
       </Button>
-      <p className="text-xs text-foreground-soft">
+      <p
+        className={cn(
+          "text-xs text-foreground-soft",
+          microphone && "[@media(max-height:460px)]:hidden",
+        )}
+      >
         {microphone
           ? "Up to 60 seconds. Send when ready."
-          : "Turn on Microphone in Audio & access to record."}
+          : "Microphone is off in Audio & access."}
       </p>
     </div>
   );
@@ -167,7 +172,9 @@ function Choices({ close }: { close: () => void }) {
   const { systemAudio, microphone } = settings.capture;
   return (
     <>
-      <p className="font-medium">Question input for this call</p>
+      <p className="font-medium [@media(max-height:460px)]:hidden">
+        Question input for this call
+      </p>
       <InputSelector
         selected={selected}
         systemAudio={systemAudio}
@@ -252,6 +259,8 @@ export function VoiceButton() {
           className={cn(
             POPOVER_SURFACE_CLASS,
             "static grid w-72 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] gap-1 overflow-y-auto p-3 text-sm",
+            // The smallest popup has room for every choice, not for every word.
+            "[@media(max-height:460px)]:gap-0.5 [@media(max-height:460px)]:p-2",
           )}
         >
           <Choices close={() => setOpen(false)} />
