@@ -8,7 +8,6 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import { formatSiteQuotaPauseReason } from "./pacing-and-quota";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import { finishTechnicalApplicationFailure } from "./application-technical-failure";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { buildRetainedPagePolicy } from "./application-retained-page-policy";
@@ -21,11 +20,11 @@ type FinishFailedApplicationResultInput = {
     ReturnType<typeof buildRetainedPagePolicy>
   >["shouldRetainFailedApplicationPage"];
   result: NonNullable<
-    ApplicationStepResult<ReturnType<typeof executeApplicationForm>>
+    Awaited<ReturnType<typeof executeApplicationForm>>
   >["result"];
   browser: BrowserSessionRuntime;
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   current: (row: ApplicationRow) => boolean;
   row: ApplicationRow;
@@ -51,7 +50,7 @@ type FinishFailedApplicationResultInput = {
   closePage: (id: number, attempt: number) => Promise<void>;
 };
 
-export function* finishFailedApplicationResult(
+export async function finishFailedApplicationResult(
   state: FinishFailedApplicationResultInput,
 ) {
   const {
@@ -72,7 +71,7 @@ export function* finishFailedApplicationResult(
   } = state;
 
   const finishTechnicalApplicationFailureResult =
-    yield* finishTechnicalApplicationFailure({
+    await finishTechnicalApplicationFailure({
       shouldRetainFailedApplicationPage,
       result,
       browser,
@@ -89,7 +88,7 @@ export function* finishFailedApplicationResult(
   if (!finishTechnicalApplicationFailureResult) return;
   const { retainedTechnicalFailure, finishTechnicalFailure } =
     finishTechnicalApplicationFailureResult;
-  if (yield* waitFor(deps.isHoldingCurrent())) {
+  if (await deps.isHoldingCurrent()) {
     applications.continuePreparation(row.id, row.attempt);
     return;
   }
@@ -120,9 +119,8 @@ export function* finishFailedApplicationResult(
       state: nextState,
       ...(failureReason ? { error: failureReason } : {}),
     });
-    yield* waitFor(closePage(row.id, row.attempt));
-    if (result.state === "failed")
-      yield* waitFor(requeueAfterNetworkLoss(row, signal));
+    await closePage(row.id, row.attempt);
+    if (result.state === "failed") await requeueAfterNetworkLoss(row, signal);
     return;
   }
   const skipReason =
@@ -137,7 +135,7 @@ export function* finishFailedApplicationResult(
         state: "failed",
         error: skipReason,
       });
-    yield* waitFor(closePage(row.id, row.attempt));
+    await closePage(row.id, row.attempt);
     return;
   }
   return { retainedTechnicalFailure, finishTechnicalFailure };

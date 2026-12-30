@@ -6,13 +6,12 @@ import {
   type PreparedTabLivenessProbe,
 } from "../applying/prepared-application-snapshot";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
 type CheckPreparedApplicationPageInput = {
   personSend: boolean;
   preparedSnapshot: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["preparedSnapshot"];
   page: ApplicationContinuationPage;
 
@@ -22,7 +21,7 @@ type CheckPreparedApplicationPageInput = {
   instructions: string[];
 };
 
-export function* checkPreparedApplicationPage(
+export async function checkPreparedApplicationPage(
   state: CheckPreparedApplicationPageInput,
 ) {
   const {
@@ -42,11 +41,9 @@ export function* checkPreparedApplicationPage(
     });
     if (preparedSnapshotProbe.status !== "live_unchanged") {
       if (state.page.keptPage) {
-        yield* waitFor(
-          browser
-            .releaseApplicationPageBinding?.("target_site", identity.resultId)
-            .catch(() => undefined),
-        );
+        await browser
+          .releaseApplicationPageBinding?.("target_site", identity.resultId)
+          .catch(() => undefined);
       }
       state.page.keptPage = false;
       state.page.startingUrl = preparedSnapshot.jobUrl;

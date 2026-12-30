@@ -5,7 +5,6 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { formatEmployerPacingPauseReason } from "./pacing-and-quota";
-import { waitFor } from "./application-step-runner";
 import type { checkApplicationEmployerPacing } from "./application-admission-pacing";
 
 type FollowConfirmedApplicationLedgerInput = {
@@ -22,7 +21,7 @@ type FollowConfirmedApplicationLedgerInput = {
   planLateReceiptCheck: (row: ApplicationRow) => void;
 };
 
-export function* followConfirmedApplicationLedger(
+export async function followConfirmedApplicationLedger(
   state: FollowConfirmedApplicationLedgerInput,
 ) {
   const {
@@ -59,7 +58,7 @@ export function* followConfirmedApplicationLedger(
         );
       }
     }
-    yield* waitFor(closeAllPages(row.id, row.attempt));
+    await closeAllPages(row.id, row.attempt);
     return;
   }
   if (effectiveUnsettledNonWaiting) {
@@ -71,7 +70,7 @@ export function* followConfirmedApplicationLedger(
       sendFailureReason,
     );
     planLateReceiptCheck(row);
-    yield* waitFor(closeAllPages(row.id, row.attempt));
+    await closeAllPages(row.id, row.attempt);
     return;
   }
   return true;

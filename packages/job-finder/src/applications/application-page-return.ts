@@ -2,7 +2,6 @@ import type { ApplicationContinuationPage } from "./application-continuation-pag
 import type { applicationIdentity } from "./application-identity";
 import type { ApplicationRow, NeedsYouTask } from "@nestor/contracts";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor } from "./application-step-runner";
 
 type ResumeApplicationAccessPageInput = {
   reviewRefill: boolean;
@@ -20,7 +19,7 @@ type ResumeApplicationAccessPageInput = {
   instructions: string[];
 };
 
-export function* resumeApplicationAccessPage(
+export async function resumeApplicationAccessPage(
   state: ResumeApplicationAccessPageInput,
 ) {
   const {
@@ -48,8 +47,10 @@ export function* resumeApplicationAccessPage(
     // address alone is a fresh visit and has no page binding to require.
     const claimed =
       state.page.reopenedAccessPage ||
-      (yield* waitFor(
-        deps.claimReopenedAccessPage?.(row, siteStep.id, identity.resultId),
+      (await deps.claimReopenedAccessPage?.(
+        row,
+        siteStep.id,
+        identity.resultId,
       ));
     if (!current(row) || signal.aborted) return;
     if (claimed) state.page.startingUrl ??= target;

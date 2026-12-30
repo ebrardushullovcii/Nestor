@@ -6,12 +6,11 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 
 type ValidatePreparationReceiptRevisionInput = {
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["previous"];
   identity: ReturnType<typeof applicationIdentity>;
   row: ApplicationRow;
@@ -21,10 +20,10 @@ type ValidatePreparationReceiptRevisionInput = {
     >
   >[0];
   repeatedReport: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["repeatedReport"];
   inferredSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["inferredSend"];
   retainSend: (receipt: SubmissionOutcomeRecord) => void;
   recordPrePressSnapshot: (

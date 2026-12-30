@@ -6,7 +6,6 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { continueApplicationPage } from "./application-page-continuation";
 import type {
@@ -19,10 +18,10 @@ type CreateProgressUsageWriterInput = {
   usageRecorder: ReturnType<typeof createModelUsageRecorder>;
   formProgress: ReturnType<typeof createFormProgress>;
   startingUrl: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["startingUrl"];
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   applications: ApplicationStore;
   row: ApplicationRow;

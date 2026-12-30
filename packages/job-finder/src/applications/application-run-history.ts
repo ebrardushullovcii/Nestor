@@ -10,7 +10,6 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import { unpressedSendNote } from "./send-attempt-facts";
 import { currentSendOutcomes } from "../applying/current-send-outcomes";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { continueApplicationPage } from "./application-page-continuation";
@@ -20,30 +19,30 @@ type ReadApplicationRunHistoryInput = {
   deps: ApplicationServiceDeps;
   row: ApplicationRow;
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   applications: ApplicationStore;
   earlierReview: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["earlierReview"];
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   attachmentArtifacts: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["attachmentArtifacts"];
   keptPage: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["keptPage"];
   instructions: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["instructions"];
 };
 
-export function* readApplicationRunHistory(
+export async function readApplicationRunHistory(
   state: ReadApplicationRunHistoryInput,
 ) {
   const {
@@ -66,7 +65,7 @@ export function* readApplicationRunHistory(
         jobId: String(row.jobId),
       }),
     );
-  const previousSends = yield* waitFor(readSendHistory());
+  const previousSends = await readSendHistory();
   const ownSends = previousSends.flatMap((entry) => {
     const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
     return parsed.success &&

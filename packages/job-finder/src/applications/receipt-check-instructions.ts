@@ -10,7 +10,6 @@ import type { ApplicationServiceDeps } from "./application-service-deps";
 import { UNCERTAIN_SEND_CHECK_INSTRUCTION } from "./application-receipt-instructions";
 import { instructionsFor } from "./application-site-instructions";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { readReceiptCheckInputs } from "./receipt-check-inputs";
 import type { bindReceiptCheckPage } from "./receipt-check-page";
@@ -18,42 +17,40 @@ import type { bindReceiptCheckPage } from "./receipt-check-page";
 type ReadReceiptCheckInstructionsInput = {
   sourceFor: (job: JobDetail) => JobSite | null;
   job: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["job"];
   accountSiteFor: (job: JobDetail, sighted: JobSite | null) => JobSite | null;
   sourceInstructionArtifacts: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["sourceInstructionArtifacts"];
   earlierSend: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["earlierSend"];
   deps: ApplicationServiceDeps;
   row: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["row"];
   origin: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["origin"];
   allowedOrigins: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["allowedOrigins"];
   snapshotFor: NonNullable<
     ReturnType<typeof readReceiptCheckObservations>
   >["snapshotFor"];
-  work: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
-  >["work"];
+  work: NonNullable<Awaited<ReturnType<typeof bindReceiptCheckPage>>>["work"];
   identity: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["identity"];
 };
 
-export function* readReceiptCheckInstructions(
+export async function readReceiptCheckInstructions(
   state: ReadReceiptCheckInstructionsInput,
 ) {
   const {
@@ -81,11 +78,11 @@ export function* readReceiptCheckInstructions(
     // Earlier records of the same call (a confirmation the person reopened
     // for checking) are facts the check needs: what was observed then, and
     // why it is open again.
-    const sendRecords = (yield* waitFor(
-      deps.authorityRepository.listSubmissionOutcomeRecords({
+    const sendRecords = (
+      await deps.authorityRepository.listSubmissionOutcomeRecords({
         jobId: String(row.jobId),
-      }),
-    )).flatMap((record) => {
+      })
+    ).flatMap((record) => {
       const parsed = SubmissionOutcomeRecordSchema.safeParse(record);
       return parsed.success ? [parsed.data] : [];
     });

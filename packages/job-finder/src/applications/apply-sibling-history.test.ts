@@ -309,7 +309,11 @@ function setup() {
           state: string;
           url: string;
           matchingUrls: unknown[];
-          reviewChoices?: { question: string; answer: string; roleLocation: string }[];
+          reviewChoices?: {
+            question: string;
+            answer: string;
+            roleLocation: string;
+          }[];
           submissionOutcome: { outcome: string };
         }[];
         alreadySentToEmployer?: { samePostingUrl?: boolean }[];
@@ -326,10 +330,16 @@ test("a concurrent form sees a newly opened question and stops seeing it after t
   const turns = await inspect([
     () => {
       apps.needsYou.request({
-        applicationId: a.id, attempt: a.attempt, fieldKey: "events",
-        kind: "question", key: "events", scope: {},
+        applicationId: a.id,
+        attempt: a.attempt,
+        fieldKey: "events",
+        kind: "question",
+        key: "events",
+        scope: {},
         prompt: "Can you travel for two company meetings each year?",
-        input: "boolean", options: ["Yes", "No"], answerScope: "employer",
+        input: "boolean",
+        options: ["Yes", "No"],
+        answerScope: "employer",
       });
     },
     () => {
@@ -338,14 +348,19 @@ test("a concurrent form sees a newly opened question and stops seeing it after t
     },
   ]);
   const open = turns.map(({ text }) => {
-    const line = text.split("Open Needs you questions (openNeedsYouQuestions,")[1];
-    return line ? JSON.parse(line.split("\n")[1]!) as unknown[] : [];
+    const line = text.split(
+      "Open Needs you questions (openNeedsYouQuestions,",
+    )[1];
+    return line ? (JSON.parse(line.split("\n")[1]!) as unknown[]) : [];
   });
   expect(open[0]).toEqual([]);
-  expect(open[1]).toMatchObject([{
-    prompt: "Can you travel for two company meetings each year?",
-    answerScope: "employer", applications: [{ id: a.id }],
-  }]);
+  expect(open[1]).toMatchObject([
+    {
+      prompt: "Can you travel for two company meetings each year?",
+      answerScope: "employer",
+      applications: [{ id: a.id }],
+    },
+  ]);
   expect(open[2]).toEqual([]);
 });
 

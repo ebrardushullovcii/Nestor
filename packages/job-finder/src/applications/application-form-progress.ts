@@ -13,7 +13,6 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { sanitizeReopenUrl } from "@nestor/core/run-trace";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { continueApplicationPage } from "./application-page-continuation";
@@ -28,16 +27,16 @@ type CreateFormProgressWriterInput = {
   usageRecorder: ReturnType<typeof createModelUsageRecorder>;
   row: ApplicationRow;
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   attachmentArtifacts: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["attachmentArtifacts"];
   findResumeArtifactForUpload: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["findResumeArtifactForUpload"];
   verifiedUploadReceipts: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["verifiedUploadReceipts"];
   jobs: JobStore;
   hasConfirmedReceipt: NonNullable<
@@ -56,10 +55,10 @@ type CreateFormProgressWriterInput = {
     ReturnType<typeof createProgressUsageWriter>
   >["commitInMemoryProgressState"];
   startingUrl: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["startingUrl"];
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
 };
 

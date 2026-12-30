@@ -9,7 +9,6 @@ import { randomUUID } from "node:crypto";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import { formatLocalClockWithOffset } from "./application-form-instructions";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { lookupInvestigatedSend } from "./receipt-check-send-lookup";
 
 type BuildInvestigatedSendEvidenceInput = {
@@ -20,7 +19,7 @@ type BuildInvestigatedSendEvidenceInput = {
   >[0];
   previousReceipt: SubmissionOutcomeRecord | null;
   previous: Exclude<
-    ApplicationStepResult<ReturnType<typeof lookupInvestigatedSend>>,
+    Awaited<ReturnType<typeof lookupInvestigatedSend>>,
     { completed: unknown }
   >["previous"];
   snapshotFor: NonNullable<

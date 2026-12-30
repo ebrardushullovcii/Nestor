@@ -9,13 +9,12 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import { traceVerificationOutcome } from "./application-verification-trace";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 import type { buildPreparationReceiptRevision } from "./preparation-send-evidence";
 
 type CommitPreparationReceiptRevisionInput = {
   repository: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["repository"];
   previous: SubmissionOutcomeRecord;
   ledger: NonNullable<
@@ -49,7 +48,7 @@ type CommitPreparationReceiptRevisionInput = {
   sanitizedEvidence: string;
 };
 
-export function* commitPreparationReceiptRevision(
+export async function commitPreparationReceiptRevision(
   state: CommitPreparationReceiptRevisionInput,
 ) {
   const {
@@ -69,14 +68,12 @@ export function* commitPreparationReceiptRevision(
     sanitizedEvidence,
   } = state;
 
-  const recorded = yield* waitFor(
-    repository.resolveSubmissionOutcome({
-      expectedOutcomeId: previous.id,
-      expectedIdempotencyRevision: ledger.revision,
-      revisedAt: at,
-      outcome: receipt,
-    }),
-  );
+  const recorded = await repository.resolveSubmissionOutcome({
+    expectedOutcomeId: previous.id,
+    expectedIdempotencyRevision: ledger.revision,
+    revisedAt: at,
+    outcome: receipt,
+  });
   if (recorded.status !== "recorded" && recorded.status !== "duplicate")
     return {
       completed: {

@@ -11,7 +11,6 @@ import type { ApplicationRow, JobDetail } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { stampApplyTimingAttempt } from "./apply-usage";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import type { ApplicationStepResult } from "./application-step-runner";
 import { buildEarlierConfirmedAttemptWork } from "./application-confirmed-attempt-review";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
@@ -31,56 +30,56 @@ type BuildFinalApplicationWorkInput = {
     ReturnType<typeof readApplicationFinalResult>
   >["isOwnBrowserHandoff"];
   result: NonNullable<
-    ApplicationStepResult<ReturnType<typeof executeApplicationForm>>
+    Awaited<ReturnType<typeof executeApplicationForm>>
   >["result"];
   formProgress: ReturnType<typeof createFormProgress>;
   reviewResolvedFromSendSnapshot: NonNullable<
     ReturnType<typeof readApplicationFinalResult>
   >["reviewResolvedFromSendSnapshot"];
   effectiveSubmitted: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["effectiveSubmitted"];
   prepared: NonNullable<
     ReturnType<typeof readApplicationFinalResult>
   >["prepared"];
   sends: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["sends"];
   sanitizedResult: NonNullable<
     ReturnType<typeof sanitizeApplicationResult>
   >["sanitizedResult"];
   job: JobDetail;
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   preparedSnapshot: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["preparedSnapshot"];
   finalUsageTotals: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["finalUsageTotals"];
   questions: NonNullable<
     ReturnType<typeof readApplicationFinalResult>
   >["questions"];
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   answerDependencies: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["answerDependencies"];
   priorSubmittedAttempt: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["priorSubmittedAttempt"];
   applications: ApplicationStore;
   row: ApplicationRow;
   earlierAttemptProgress: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierAttemptProgress"];
   snapshotFor: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["snapshotFor"];
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   durableEvidenceOptions: NonNullable<
     ReturnType<typeof trackApplicationMailboxEvidence>

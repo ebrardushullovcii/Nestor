@@ -21,7 +21,6 @@ import {
   jobFitFactsInstruction,
 } from "./application-form-instructions";
 import { instructionsFor } from "./application-site-instructions";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { readApplicationAdmission } from "./application-admission";
 import type { loadApplicationRunResume } from "./application-run-resume";
 
@@ -38,7 +37,7 @@ type LoadApplicationRunSettingsInput = {
   applications: ApplicationStore;
   row: ApplicationRow;
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   modeFor: (row: ApplicationRow) => Promise<ApplicationAutomationMode | null>;
   settings: JobFinderSettings;
@@ -49,7 +48,7 @@ type LoadApplicationRunSettingsInput = {
   sourceInstructionArtifacts: readonly SourceInstructionArtifact[];
 };
 
-export function* loadApplicationRunSettings(
+export async function loadApplicationRunSettings(
   state: LoadApplicationRunSettingsInput,
 ) {
   const {
@@ -92,9 +91,7 @@ export function* loadApplicationRunSettings(
   // A reviewed Send is a direct instruction for this retained form only.
   const personSend = applications.isPersonSend(row.id);
   const reviewRefill = applications.isReviewRefill(row.id);
-  const requestedMode = personSend
-    ? "autonomous_submit"
-    : yield* waitFor(modeFor(row));
+  const requestedMode = personSend ? "autonomous_submit" : await modeFor(row);
   if (!requestedMode)
     throw new Error("The instruction for this application was withdrawn.");
   // Refill and any automatic retries wait for the person to send.
@@ -106,15 +103,13 @@ export function* loadApplicationRunSettings(
       mode === "prepare_only" ? "confirm_before_submit" : mode,
   };
   const envelope = sends
-    ? yield* waitFor(
-        deps.authorizeSending({
-          application: row,
-          artifact,
-          job,
-          signal,
-          ...(personSend ? { personClicked: true } : {}),
-        }),
-      )
+    ? await deps.authorizeSending({
+        application: row,
+        artifact,
+        job,
+        signal,
+        ...(personSend ? { personClicked: true } : {}),
+      })
     : null;
   const identity = applicationIdentity(row.id, row.attempt);
   const sourceSite = sourceFor(job);

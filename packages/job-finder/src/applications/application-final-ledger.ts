@@ -2,7 +2,6 @@ import type { ApplicationRow, JobDetail } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { accessKind } from "./application-access-kind";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import type { ApplicationStepResult } from "./application-step-runner";
 import { followConfirmedApplicationLedger } from "./application-ledger-confirmed";
 import { followRefusedApplicationLedger } from "./application-ledger-refused";
 import type { readApplicationAdmission } from "./application-admission";
@@ -14,14 +13,14 @@ import type { createFormProgress } from "./application-attempt-state";
 
 type FinishApplicationFromLedgerInput = {
   result: NonNullable<
-    ApplicationStepResult<ReturnType<typeof executeApplicationForm>>
+    Awaited<ReturnType<typeof executeApplicationForm>>
   >["result"];
   formProgress: ReturnType<typeof createFormProgress>;
   sanitizedResult: NonNullable<
     ReturnType<typeof sanitizeApplicationResult>
   >["sanitizedResult"];
   effectiveSubmitted: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["effectiveSubmitted"];
   applications: ApplicationStore;
   row: ApplicationRow;
@@ -31,7 +30,7 @@ type FinishApplicationFromLedgerInput = {
   job: JobDetail;
   closeAllPages: (id: number, maxAttempt: number) => Promise<void>;
   effectiveUnsettledNonWaiting: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["effectiveUnsettledNonWaiting"];
   planLateReceiptCheck: (row: ApplicationRow) => void;
   recordedSend: NonNullable<
@@ -45,7 +44,7 @@ type FinishApplicationFromLedgerInput = {
   parkRejectedRequest: (row: ApplicationRow) => void;
 };
 
-export function* finishApplicationFromLedger(
+export async function finishApplicationFromLedger(
   state: FinishApplicationFromLedgerInput,
 ) {
   const {
@@ -76,7 +75,7 @@ export function* finishApplicationFromLedger(
   const sendFailureReason =
     sanitizedResult.detail?.trim() || sanitizedResult.summary?.trim() || null;
   if (
-    !(yield* followConfirmedApplicationLedger({
+    !(await followConfirmedApplicationLedger({
       effectiveSubmitted,
       applications,
       row,
@@ -90,7 +89,7 @@ export function* finishApplicationFromLedger(
   )
     return;
   if (
-    !(yield* followRefusedApplicationLedger({
+    !(await followRefusedApplicationLedger({
       sanitizedResult,
       result,
       recordedSend,

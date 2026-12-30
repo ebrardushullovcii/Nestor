@@ -12,7 +12,6 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { accumulateApplyUsage } from "./apply-usage";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { readApplicationRunAttachments } from "./application-run-attachments";
@@ -28,39 +27,39 @@ import type {
 type CreateConfirmedWorkWriterInput = {
   row: ApplicationRow;
   earlierAttemptProgress: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierAttemptProgress"];
   applications: ApplicationStore;
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   usageRecorder: ReturnType<typeof createModelUsageRecorder>;
   job: JobDetail;
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   snapshotFor: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["snapshotFor"];
   sendSnapshots: Map<
     string,
     NonNullable<ApplicationAttemptProgress["sends"]>[number]
   >;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   formProgress: ReturnType<typeof createFormProgress>;
   answerDependencies: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["answerDependencies"];
   durableEvidenceOptions: NonNullable<
     ReturnType<typeof trackApplicationMailboxEvidence>
   >["durableEvidenceOptions"];
   envelope: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["envelope"];
   profileDigest: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["profileDigest"];
   confirmedProgress: ReturnType<typeof createConfirmedProgress>;
   jobs: JobStore;

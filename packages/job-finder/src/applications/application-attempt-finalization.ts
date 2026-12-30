@@ -11,12 +11,11 @@ import { recordApplicationEligibilityFollowup } from "./application-eligibility-
 import { finishApplicationAccessFollowup } from "./application-access-followup";
 import { finishApplicationResult } from "./application-finish-result";
 import type { ApplicationAttemptDependencies } from "./application-attempt-dependencies";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { prepareApplicationAttempt } from "./application-attempt-preparation";
 import type { createApplicationAttemptProgress } from "./application-attempt-progress";
 import type { executePreparedApplicationAttempt } from "./application-attempt-execution";
 
-export function* finalizeApplicationAttempt(
+export async function finalizeApplicationAttempt(
   attempt: { row: ApplicationRow; signal: AbortSignal },
   ports: Pick<
     ApplicationAttemptDependencies,
@@ -38,18 +37,14 @@ export function* finalizeApplicationAttempt(
     | "leaveForPerson"
     | "onError"
   >,
-  prepared: NonNullable<
-    ApplicationStepResult<ReturnType<typeof prepareApplicationAttempt>>
-  >,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareApplicationAttempt>>>,
   {
     progress,
     executed,
   }: {
     progress: NonNullable<ReturnType<typeof createApplicationAttemptProgress>>;
     executed: NonNullable<
-      ApplicationStepResult<
-        ReturnType<typeof executePreparedApplicationAttempt>
-      >
+      Awaited<ReturnType<typeof executePreparedApplicationAttempt>>
     >;
   },
 ) {
@@ -65,7 +60,7 @@ export function* finalizeApplicationAttempt(
   const { formProgress, retention } = progress;
   const { result } = executed;
   const { authority } = prepared;
-  const persisted = yield* persistApplicationFinalResult(
+  const persisted = await persistApplicationFinalResult(
     attempt,
     ports,
     prepared,
@@ -75,7 +70,7 @@ export function* finalizeApplicationAttempt(
   const { finalResult, evidence, ledger, storedWork } = persisted;
 
   if (
-    !(yield* finishApplicationFromLedger({
+    !(await finishApplicationFromLedger({
       result,
       formProgress,
       sanitizedResult: evidence.sanitizedResult,
@@ -91,7 +86,7 @@ export function* finalizeApplicationAttempt(
     }))
   )
     return;
-  const failedResult = yield* finishFailedApplicationResult({
+  const failedResult = await finishFailedApplicationResult({
     shouldRetainFailedApplicationPage:
       retention.shouldRetainFailedApplicationPage,
     result,
@@ -107,7 +102,7 @@ export function* finalizeApplicationAttempt(
   });
   if (!failedResult) return;
 
-  const eligibility = yield* recordApplicationEligibilityFollowup({
+  const eligibility = await recordApplicationEligibilityFollowup({
     prepared: finalResult.prepared,
     ...admission,
     ...ports,
@@ -130,7 +125,7 @@ export function* finalizeApplicationAttempt(
     formProgress,
   });
   if (
-    !(yield* finishApplicationAccessFollowup({
+    !(await finishApplicationAccessFollowup({
       ...failedResult,
       ...finalResult,
       ...ports,
@@ -142,7 +137,7 @@ export function* finalizeApplicationAttempt(
     }))
   )
     return;
-  yield* finishApplicationResult({
+  await finishApplicationResult({
     result,
     switchedToAlwaysApplyMidRun: eligibility.switchedToAlwaysApplyMidRun,
     ...ports,
@@ -168,7 +163,7 @@ export function* finalizeApplicationAttempt(
   });
 }
 
-function* persistApplicationFinalResult(
+async function persistApplicationFinalResult(
   attempt: { row: ApplicationRow; signal: AbortSignal },
   ports: Pick<
     ApplicationAttemptDependencies,
@@ -190,18 +185,14 @@ function* persistApplicationFinalResult(
     | "leaveForPerson"
     | "onError"
   >,
-  prepared: NonNullable<
-    ApplicationStepResult<ReturnType<typeof prepareApplicationAttempt>>
-  >,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareApplicationAttempt>>>,
   {
     progress,
     executed,
   }: {
     progress: NonNullable<ReturnType<typeof createApplicationAttemptProgress>>;
     executed: NonNullable<
-      ApplicationStepResult<
-        ReturnType<typeof executePreparedApplicationAttempt>
-      >
+      Awaited<ReturnType<typeof executePreparedApplicationAttempt>>
     >;
   },
 ) {
@@ -241,7 +232,7 @@ function* persistApplicationFinalResult(
     result,
     accessHandoff: finalResult.accessHandoff,
   });
-  const ledger = yield* readEffectiveApplicationResult({
+  const ledger = await readEffectiveApplicationResult({
     ...history,
     identity: runSettingsResult.identity,
     preparationSends: presses.preparationSends,

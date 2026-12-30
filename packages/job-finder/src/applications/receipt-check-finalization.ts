@@ -6,7 +6,6 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import type { currentSendOutcomes } from "../applying/current-send-outcomes";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { bindReceiptCheckPage } from "./receipt-check-page";
 import type { runReceiptCheckBrowserFlow } from "./receipt-check-browser-retry";
@@ -15,11 +14,11 @@ type FinishReceiptCheckInvestigationInput = {
   signal: AbortSignal;
   checkedSummary: null;
   result: NonNullable<
-    ApplicationStepResult<ReturnType<typeof runReceiptCheckBrowserFlow>>
+    Awaited<ReturnType<typeof runReceiptCheckBrowserFlow>>
   >["result"];
   readSendHistory: () => ReturnType<typeof currentSendOutcomes>;
   identity: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["identity"];
   superseded: () => CheckUncertainSendResult | null;
@@ -28,20 +27,20 @@ type FinishReceiptCheckInvestigationInput = {
   applications: ApplicationStore;
   id: number;
   row: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["row"];
   usedRetainedPage: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["usedRetainedPage"];
   retainedAttempt: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["retainedAttempt"];
   closePage: (id: number, attempt: number) => Promise<void>;
   onError: (error: unknown) => void;
 };
 
-export function* finishReceiptCheckInvestigation(
+export async function finishReceiptCheckInvestigation(
   state: FinishReceiptCheckInvestigationInput,
 ) {
   const {
@@ -74,7 +73,7 @@ export function* finishReceiptCheckInvestigation(
   }
   const summary = readVerificationSummary();
   const effectiveAfterCheck = partitionEffectiveApplicationSends(
-    yield* waitFor(readSendHistory()),
+    await readSendHistory(),
     identity.applicationRecordId,
   );
   signal.throwIfAborted();
@@ -126,7 +125,7 @@ export function* finishReceiptCheckInvestigation(
     receiptToRecord?.outcome === "submitted" ||
     receiptToRecord?.outcome === "not_submitted";
   if (settled && usedRetainedPage && retainedAttempt !== null) {
-    yield* waitFor(closePage(id, retainedAttempt).catch(onError));
+    await closePage(id, retainedAttempt).catch(onError);
   }
   return {
     // A browser failure before the model recorded an outcome is an

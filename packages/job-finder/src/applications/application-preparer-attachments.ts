@@ -17,7 +17,6 @@ import type { createApplyFormPreparer } from "../applying/agent-application-prep
 import { buildApplyLetterDependencies } from "../applying/agent-application-preparation";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { checkApplicationSiteQuota } from "./application-admission-quota";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
@@ -38,7 +37,7 @@ type BuildPreparationAttachmentInputInput = {
   retainedReview: ApplicationReviewCard | null;
   verifiedUploadReceipts: ReturnType<typeof collectVerifiedUploadReceipts>;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
   earlierAttemptProgress: ReturnType<
     ApplicationStore["earlierAttemptProgress"]

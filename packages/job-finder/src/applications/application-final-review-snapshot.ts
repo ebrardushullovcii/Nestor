@@ -9,7 +9,6 @@ import {
 } from "@nestor/contracts";
 import { scopeReviewCardToSameOrigin } from "../applying/agent-application-preparation";
 import { filterClearedReviewAnswers } from "./cleared-review-answers";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 import type {
   createSendState,
@@ -30,7 +29,7 @@ type ResolveApplicationSendReviewInput = {
   ) => NonNullable<ApplicationAttemptProgress["sends"]>[number] | undefined;
   formProgress: ReturnType<typeof createFormProgress>;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
   row: ApplicationRow;
   confirmedProgress: ReturnType<typeof createConfirmedProgress>;

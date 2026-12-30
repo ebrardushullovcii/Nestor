@@ -2,7 +2,6 @@ import type { ApplicationContinuationPage } from "./application-continuation-pag
 import type { applicationIdentity } from "./application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationRow, NeedsYouTask } from "@nestor/contracts";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 import type { transferPriorApplicationPage } from "./application-page-transfer";
 
@@ -11,10 +10,10 @@ type RecordApplicationPageTransferInput = {
   row: ApplicationRow;
   signal: AbortSignal;
   transferred: NonNullable<
-    ApplicationStepResult<ReturnType<typeof transferPriorApplicationPage>>
+    Awaited<ReturnType<typeof transferPriorApplicationPage>>
   >["transferred"];
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
   sourceAttempt: number;
   page: ApplicationContinuationPage;
@@ -25,7 +24,7 @@ type RecordApplicationPageTransferInput = {
   target: string;
 };
 
-export function* recordApplicationPageTransfer(
+export async function recordApplicationPageTransfer(
   state: RecordApplicationPageTransferInput,
 ) {
   const {
@@ -46,11 +45,9 @@ export function* recordApplicationPageTransfer(
     state.previous = null;
   if (transferred) {
     state.page.transferredPage =
-      (yield* waitFor(
-        browser
-          .readApplicationPageBinding?.("target_site", identity.resultId)
-          .catch(() => null),
-      )) ?? null;
+      (await browser
+        .readApplicationPageBinding?.("target_site", identity.resultId)
+        .catch(() => null)) ?? null;
     state.page.startingUrl =
       state.page.transferredPage?.url ?? state.page.startingUrl;
   }

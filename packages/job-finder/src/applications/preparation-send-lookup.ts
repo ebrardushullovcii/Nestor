@@ -1,9 +1,8 @@
 import type { applicationIdentity } from "./application-identity";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor } from "./application-step-runner";
 
-export function* lookupPreparationSend(state: {
+export async function lookupPreparationSend(state: {
   identity: ReturnType<typeof applicationIdentity>;
   decision: Parameters<
     NonNullable<
@@ -27,22 +26,19 @@ export function* lookupPreparationSend(state: {
   const repository = deps.authorityRepository;
   const reportOutcomeId = `resolution_${reportedKey}`;
   let ledger =
-    (yield* waitFor(
-      repository.getSubmissionIdempotencyRecord(decision.sendCallId),
-    )) ??
-    (yield* waitFor(repository.getSubmissionIdempotencyRecord(reportedKey)));
+    (await repository.getSubmissionIdempotencyRecord(decision.sendCallId)) ??
+    (await repository.getSubmissionIdempotencyRecord(reportedKey));
   let inferredSend = false;
   let repeatedReport = false;
   if (!ledger && decision.inferSendCallId) {
     // A retry of this finish still refers to the same send after
     // the first report has resolved its uncertainty.
-    const priorReport = yield* waitFor(
-      repository.getSubmissionOutcomeRecord(reportOutcomeId),
-    );
+    const priorReport =
+      await repository.getSubmissionOutcomeRecord(reportOutcomeId);
     let sendCallId = priorReport?.idempotencyKey;
     repeatedReport = priorReport !== null;
     if (!sendCallId) {
-      const history = yield* waitFor(readSendHistory());
+      const history = await readSendHistory();
       const unsettled = history.filter(
         (send) =>
           send.runId === identity.runId && send.outcome === "outcome_uncertain",
@@ -60,26 +56,22 @@ export function* lookupPreparationSend(state: {
       }
     }
     if (sendCallId) {
-      ledger = yield* waitFor(
-        repository.getSubmissionIdempotencyRecord(sendCallId),
-      );
+      ledger = await repository.getSubmissionIdempotencyRecord(sendCallId);
       inferredSend = true;
     }
   }
   if (!ledger && decision.outcome === "confirmed") {
-    const alreadySubmitted = (yield* waitFor(readSendHistory())).find(
+    const alreadySubmitted = (await readSendHistory()).find(
       (send) => send.runId === identity.runId && send.outcome === "submitted",
     );
     if (alreadySubmitted) {
-      ledger = yield* waitFor(
-        repository.getSubmissionIdempotencyRecord(
-          alreadySubmitted.idempotencyKey,
-        ),
+      ledger = await repository.getSubmissionIdempotencyRecord(
+        alreadySubmitted.idempotencyKey,
       );
     }
   }
   const previous = ledger?.outcomeId
-    ? yield* waitFor(repository.getSubmissionOutcomeRecord(ledger.outcomeId))
+    ? await repository.getSubmissionOutcomeRecord(ledger.outcomeId)
     : null;
   return {
     reportedKey,

@@ -6,7 +6,6 @@ import type {
   JobDetail,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { readApplicationRunHistory } from "./application-run-history";
 import type { trackApplicationPresses } from "./application-run-press-tracking";
 import type {
@@ -25,10 +24,10 @@ type BuildRetainedPagePolicyInput = {
     ReturnType<typeof trackApplicationPresses>
   >["preparationSends"];
   priorWaitingSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["priorWaitingSend"];
   earlierSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierSend"];
   job: JobDetail;
 };

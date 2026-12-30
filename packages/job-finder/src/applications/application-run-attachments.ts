@@ -14,38 +14,37 @@ import { resumeDocumentLabel } from "../applying/agent-application-preparation";
 import { resolveApplicationAttachmentsForExecution } from "../applying/workspace-application-attachments";
 import { applicationAnswerDependencies } from "./answer-dependencies";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { continueApplicationPage } from "./application-page-continuation";
 
 type ReadApplicationRunAttachmentsInput = {
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   keptPage: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["keptPage"];
   applications: ApplicationStore;
   row: ApplicationRow;
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   job: JobDetail;
   envelope: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["envelope"];
   deps: ApplicationServiceDeps;
   renderedResume: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["renderedResume"];
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   jobs: JobStore;
 };
 
-export function* readApplicationRunAttachments(
+export async function readApplicationRunAttachments(
   state: ReadApplicationRunAttachmentsInput,
 ) {
   const {
@@ -98,14 +97,12 @@ export function* readApplicationRunAttachments(
     new URL(job.url).origin,
     ...(envelope?.allowedOrigins ?? []).map((value) => new URL(value).origin),
   ]);
-  const attachmentArtifacts = yield* waitFor(
-    resolveApplicationAttachmentsForExecution({
-      jobId: String(job.id),
-      resolver: deps.candidateAssets,
-      questionRecords: [],
-      answerRecords: [],
-    }),
-  );
+  const attachmentArtifacts = await resolveApplicationAttachmentsForExecution({
+    jobId: String(job.id),
+    resolver: deps.candidateAssets,
+    questionRecords: [],
+    answerRecords: [],
+  });
   if (renderedResume.docx?.ok) {
     const docx = renderedResume.docx;
     attachmentArtifacts.unshift({

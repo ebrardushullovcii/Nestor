@@ -1,11 +1,10 @@
 import type { ApplicationRow } from "@nestor/contracts";
 import { executeApplicationForm } from "./application-form-execution";
 import type { ApplicationAttemptDependencies } from "./application-attempt-dependencies";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { prepareApplicationAttempt } from "./application-attempt-preparation";
 import type { createApplicationAttemptProgress } from "./application-attempt-progress";
 
-export function* executePreparedApplicationAttempt(
+export async function executePreparedApplicationAttempt(
   attempt: { row: ApplicationRow; signal: AbortSignal },
   ports: Pick<
     ApplicationAttemptDependencies,
@@ -23,9 +22,7 @@ export function* executePreparedApplicationAttempt(
     | "offline"
     | "lostNetwork"
   >,
-  prepared: NonNullable<
-    ApplicationStepResult<ReturnType<typeof prepareApplicationAttempt>>
-  >,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareApplicationAttempt>>>,
   progress: NonNullable<ReturnType<typeof createApplicationAttemptProgress>>,
 ) {
   const {
@@ -47,7 +44,7 @@ export function* executePreparedApplicationAttempt(
     presses,
     snapshots,
   } = progress;
-  const { result } = yield* executeApplicationForm({
+  const { result } = await executeApplicationForm({
     ...progress,
     facts,
     ...ports,

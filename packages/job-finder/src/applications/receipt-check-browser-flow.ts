@@ -19,7 +19,6 @@ import type { currentSendOutcomes } from "../applying/current-send-outcomes";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import { createApplyHistoryReader } from "./application-history";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
-import type { ApplicationStepResult } from "./application-step-runner";
 import { createApplicationReceiptReport } from "./application-receipt-report";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { readReceiptCheckInputs } from "./receipt-check-inputs";
@@ -33,11 +32,11 @@ type CreateReceiptCheckBrowserFlowInput = {
   >["buildFacts"];
   id: number;
   job: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["job"];
   identity: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["identity"];
   usageRecorder: ReturnType<typeof createModelUsageRecorder>;
@@ -60,16 +59,16 @@ type CreateReceiptCheckBrowserFlowInput = {
       }
     | undefined;
   accountSite: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInstructions>>
+    Awaited<ReturnType<typeof readReceiptCheckInstructions>>
   >["accountSite"];
   profile: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["profile"];
   signal: AbortSignal;
   applications: ApplicationStore;
   searchPreferences: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["searchPreferences"];
   deps: ApplicationServiceDeps;
@@ -77,7 +76,7 @@ type CreateReceiptCheckBrowserFlowInput = {
     ReturnType<typeof readReceiptCheckObservations>
   >["uncertainSendObservations"];
   earlierSend: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["earlierSend"];
   investigations: NonNullable<ApplicationAttemptProgress["investigations"]>;
@@ -85,21 +84,21 @@ type CreateReceiptCheckBrowserFlowInput = {
   superseded: () => CheckUncertainSendResult | null;
   expectedOutcomeIds: Set<string>;
   previousReceipt: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["previousReceipt"];
   snapshotFor: NonNullable<
     ReturnType<typeof readReceiptCheckObservations>
   >["snapshotFor"];
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["target"];
   options: {
     automatic: boolean;
     onScheduleReceiptCheck: (checkAt?: number | null) => void;
   };
   row: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["row"];
   checkedReceipts: Map<string, SubmissionOutcomeRecord>;

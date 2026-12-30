@@ -7,7 +7,6 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import { formatSiteQuotaPauseReason } from "./pacing-and-quota";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import { waitFor } from "./application-step-runner";
 
 type FollowRefusedApplicationLedgerInput = {
   sanitizedResult: NonNullable<
@@ -25,7 +24,7 @@ type FollowRefusedApplicationLedgerInput = {
   planLateReceiptCheck: (row: ApplicationRow) => void;
 };
 
-export function* followRefusedApplicationLedger(
+export async function followRefusedApplicationLedger(
   state: FollowRefusedApplicationLedgerInput,
 ) {
   const {
@@ -89,7 +88,7 @@ export function* followRefusedApplicationLedger(
         ...(closedReason ? { error: closedReason } : {}),
       });
     }
-    yield* waitFor(closePage(row.id, row.attempt));
+    await closePage(row.id, row.attempt);
     return;
   } else if (recordedSend && !isWaitingSendOutcome(recordedSend)) {
     applications.beginSubmission(row.id, row.attempt);
@@ -101,7 +100,7 @@ export function* followRefusedApplicationLedger(
         formatSiteQuotaPauseReason(recordedSiteQuotaCooldown),
         { stopOnNotSubmitted: true },
       );
-      yield* waitFor(closePage(row.id, row.attempt));
+      await closePage(row.id, row.attempt);
     } else {
       applications.recordSubmission(
         row.id,

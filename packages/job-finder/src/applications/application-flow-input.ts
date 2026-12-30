@@ -11,7 +11,6 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import { authorizeReviewedApplicationOrigin } from "../applying/apply-authority-resolution";
 import { toResumeJob } from "../resumes/write-resume";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { readApplicationAdmission } from "./application-admission";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
@@ -21,51 +20,51 @@ import type { readApplicationRunHistory } from "./application-run-history";
 
 type BuildApplicationFlowInputInput = {
   instructions: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["instructions"];
   job: JobDetail;
   listingDiscovery: (job: JobDetail) => { label: string; url: string };
   profile: NonNullable<ReturnType<typeof readApplicationAdmission>>["profile"];
   runSettings: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["runSettings"];
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   attachmentArtifacts: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["attachmentArtifacts"];
   sends: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["sends"];
   envelope: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["envelope"];
   mode: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["mode"];
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   priorWaitingSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["priorWaitingSend"];
   earlierSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierSend"];
   companionOwner: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["companionOwner"];
   startingUrl: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["startingUrl"];
   reopenFromAddress: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["reopenFromAddress"];
   settings: JobFinderSettings;
   deps: ApplicationServiceDeps;
   allowedOrigins: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["allowedOrigins"];
   behavior: NonNullable<
     ReturnType<typeof readApplicationAdmission>

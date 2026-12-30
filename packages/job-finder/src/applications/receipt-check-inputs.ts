@@ -5,17 +5,16 @@ import type {
 } from "@nestor/contracts";
 import type { JobStore } from "@nestor/db/job-store";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 
-export function* readReceiptCheckInputs(state: {
+export async function readReceiptCheckInputs(state: {
   jobs: JobStore;
   row: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["row"];
   previousReceipt: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["previousReceipt"];
   browserReady: boolean;
@@ -40,7 +39,7 @@ export function* readReceiptCheckInputs(state: {
     };
   }
   if (!state.browserReady && deps.waitForBrowserReady) {
-    yield* waitFor(deps.waitForBrowserReady());
+    await deps.waitForBrowserReady();
     state.browserReady = true;
   }
   const {
@@ -48,8 +47,8 @@ export function* readReceiptCheckInputs(state: {
     settings,
     searchPreferences,
     sourceInstructionArtifacts = [],
-  } = yield* waitFor(deps.readInputs());
-  const artifact = yield* waitFor(resolveResumeArtifactForCheck(row, profile));
+  } = await deps.readInputs();
+  const artifact = await resolveResumeArtifactForCheck(row, profile);
   if (!artifact) {
     return {
       completed: {

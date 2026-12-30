@@ -5,7 +5,6 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import { accessEntryUrl } from "./application-handoff-entry";
-import type { ApplicationStepResult } from "./application-step-runner";
 import { findPriorApplicationPage } from "./application-page-search";
 import { resumeApplicationAccessPage } from "./application-page-return";
 import { checkPreparedApplicationPage } from "./prepared-page-probe";
@@ -18,36 +17,38 @@ import type { loadApplicationRunSettings } from "./application-run-settings";
 
 type ContinueApplicationPageInput = {
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   applications: ApplicationStore;
   row: ApplicationRow;
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   job: JobDetail;
   reviewRefill: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["reviewRefill"];
   browser: BrowserSessionRuntime;
   current: (row: ApplicationRow) => boolean;
   signal: AbortSignal;
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   personSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["personSend"];
   deps: ApplicationServiceDeps;
   instructions: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["instructions"];
   preparedSnapshot: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["preparedSnapshot"];
 };
 
-export function* continueApplicationPage(state: ContinueApplicationPageInput) {
+export async function continueApplicationPage(
+  state: ContinueApplicationPageInput,
+) {
   const {
     applications,
     row,
@@ -89,30 +90,28 @@ export function* continueApplicationPage(state: ContinueApplicationPageInput) {
     reopenedAccessPage: false,
     transferredPage: null,
   };
-  const findPriorApplicationPageResult = yield* findPriorApplicationPage({
+  const prior = await findPriorApplicationPage({
     browser,
     row,
     current,
     signal,
     previous: state.previous,
   });
-  if (!findPriorApplicationPageResult) return;
-  let { sourceAttempt } = findPriorApplicationPageResult;
+  if (!prior) return;
+  let { sourceAttempt } = prior;
   while (sourceAttempt !== null) {
-    const transferPriorApplicationPageResult =
-      yield* transferPriorApplicationPage({
-        row,
-        sourceAttempt,
-        applications,
-        previous: state.previous,
-        browser,
-        identity,
-        current,
-        signal,
-      });
-    if (!transferPriorApplicationPageResult) return;
-    const { sourceKey, transferred, sourceStillLive } =
-      transferPriorApplicationPageResult;
+    const transfer = await transferPriorApplicationPage({
+      row,
+      sourceAttempt,
+      applications,
+      previous: state.previous,
+      browser,
+      identity,
+      current,
+      signal,
+    });
+    if (!transfer) return;
+    const { sourceKey, transferred, sourceStillLive } = transfer;
     function canTryAnOlderBoundPage() {
       return (
         !transferred && browser.hasApplicationPageBinding && !sourceStillLive
@@ -121,21 +120,20 @@ export function* continueApplicationPage(state: ContinueApplicationPageInput) {
     if (canTryAnOlderBoundPage()) {
       // The selected tab closed during attachment. Look for an older live tab
       // before allowing a fresh page; a failed attachment is not a retry.
-      const findOlderApplicationPageAfterTransferResult =
-        yield* findOlderApplicationPageAfterTransfer({
-          sourceAttempt,
-          browser,
-          row,
-          current,
-          signal,
-        });
-      if (!findOlderApplicationPageAfterTransferResult) return;
-      const { remaining } = findOlderApplicationPageAfterTransferResult;
+      const older = await findOlderApplicationPageAfterTransfer({
+        sourceAttempt,
+        browser,
+        row,
+        current,
+        signal,
+      });
+      if (!older) return;
+      const { remaining } = older;
       sourceAttempt = remaining;
       continue;
     }
     if (!transferred && sourceStillLive) {
-      const recoveredPage = yield* recoverPriorApplicationPage({
+      const recoveredPage = await recoverPriorApplicationPage({
         browser,
         sourceKey,
         current,
@@ -150,7 +148,7 @@ export function* continueApplicationPage(state: ContinueApplicationPageInput) {
       continue;
     }
     if (
-      !(yield* recordApplicationPageTransfer({
+      !(await recordApplicationPageTransfer({
         current,
         row,
         signal,
@@ -175,7 +173,7 @@ export function* continueApplicationPage(state: ContinueApplicationPageInput) {
     break;
   }
   if (
-    !(yield* resumeApplicationAccessPage({
+    !(await resumeApplicationAccessPage({
       reviewRefill,
       page,
 
@@ -192,7 +190,7 @@ export function* continueApplicationPage(state: ContinueApplicationPageInput) {
     }))
   )
     return;
-  const { preparedSnapshotProbe } = yield* checkPreparedApplicationPage({
+  const { preparedSnapshotProbe } = await checkPreparedApplicationPage({
     personSend,
     preparedSnapshot,
     page,

@@ -1,4 +1,3 @@
-import { runApplicationSteps, waitFor } from "./application-step-runner";
 import type { NeedsYouTask } from "@nestor/contracts";
 import { applicationIdentity } from "./application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
@@ -51,17 +50,15 @@ export function createReopenApplication({
     const key = `${id}:${taskId ?? ""}`;
     const pending = opening.get(key);
     if (pending) return pending;
-    const operation = runApplicationSteps(open(id, taskId)).finally(() =>
-      opening.delete(key),
-    );
+    const operation = open(id, taskId).finally(() => opening.delete(key));
     opening.set(key, operation);
     return operation;
   }
 
-  function* open(
+  async function open(
     id: number,
     taskId?: number,
-  ): Generator<unknown, OpenApplicationResult, unknown> {
+  ): Promise<OpenApplicationResult> {
     const row = applications.getApplication(id);
     if (!row) return { opened: false, retained: false };
     const unavailable = { opened: false, retained: false };
@@ -74,7 +71,7 @@ export function createReopenApplication({
       retained: focused,
       retainedAttempt,
       key,
-    } = yield* focusExistingApplicationPage(
+    } = await focusExistingApplicationPage(
       { applications, browser, onError, findLiveRetainedAttempt },
       row,
       id,
@@ -96,8 +93,11 @@ export function createReopenApplication({
     // Built-in native snapshot restoration never applies to a form held by
     // the paired browser; after a restart those reopen in the paired browser.
     if (!retained && recoverable && !companionOwner) {
-      const restored = yield* waitFor(
-        openSavedApplicationForm(browser, key, stillWaiting, questionOnly),
+      const restored = await openSavedApplicationForm(
+        browser,
+        key,
+        stillWaiting,
+        questionOnly,
       );
       if (!restored || !stillWaiting()) return unavailable;
       retained = restored.retained;
@@ -108,7 +108,7 @@ export function createReopenApplication({
     );
     const task = requestedAccess.find((item) => !item.blockedUrl);
     if (retained)
-      return yield* handRetainedApplicationPageToPerson(
+      return await handRetainedApplicationPageToPerson(
         { browser, applications, deps, waiting, watchClosely },
         {
           id,
@@ -121,7 +121,7 @@ export function createReopenApplication({
           reopenedStep,
         },
       );
-    return yield* reopenApplicationAddress(
+    return await reopenApplicationAddress(
       { jobs, applications, browser, deps, waiting, watchClosely },
       { row, id, key, task, requestedAccess, stillWaiting, unavailable },
     );
@@ -129,7 +129,7 @@ export function createReopenApplication({
   return { openApplication };
 }
 
-function* focusExistingApplicationPage(
+async function focusExistingApplicationPage(
   {
     applications,
     browser,
@@ -146,28 +146,26 @@ function* focusExistingApplicationPage(
   let key = applicationIdentity(id, retainedAttempt).resultId;
   // Prefer the exact live page, including a person-held earlier attempt.
   // Open never runs preparation, changes mode or authorizes a send.
-  let retained = yield* waitFor(
-    browser
-      .focusRetainedApplicationPage?.("target_site", key)
-      .catch((error: unknown) => {
-        onError(error);
-        return false;
-      }),
-  );
+  let retained = await browser
+    .focusRetainedApplicationPage?.("target_site", key)
+    .catch((error: unknown) => {
+      onError(error);
+      return false;
+    });
   if (!retained && row.attempt > 1) {
-    const earlierAttempt = yield* waitFor(
-      findLiveRetainedAttempt(row, applications.getWork(id), row.attempt - 1),
+    const earlierAttempt = await findLiveRetainedAttempt(
+      row,
+      applications.getWork(id),
+      row.attempt - 1,
     );
     if (earlierAttempt !== null) {
       const earlierKey = applicationIdentity(id, earlierAttempt).resultId;
-      retained = yield* waitFor(
-        browser
-          .focusRetainedApplicationPage?.("target_site", earlierKey)
-          .catch((error: unknown) => {
-            onError(error);
-            return false;
-          }),
-      );
+      retained = await browser
+        .focusRetainedApplicationPage?.("target_site", earlierKey)
+        .catch((error: unknown) => {
+          onError(error);
+          return false;
+        });
       if (retained) {
         retainedAttempt = earlierAttempt;
         key = earlierKey;
@@ -184,7 +182,7 @@ type PageOpening = {
   task: NeedsYouTask | undefined;
   unavailable: OpenApplicationResult;
 };
-function* handRetainedApplicationPageToPerson(
+async function handRetainedApplicationPageToPerson(
   {
     browser,
     applications,
@@ -209,10 +207,11 @@ function* handRetainedApplicationPageToPerson(
     retainedAttempt: number;
     reopenedStep: OpenApplicationResult["reopenedStep"];
   },
-): Generator<unknown, OpenApplicationResult, unknown> {
+): Promise<OpenApplicationResult> {
   if (["ready", "needs_you"].includes(row.state)) {
-    const handoff = yield* waitFor(
-      browser.handApplicationPageToPerson?.("target_site", key),
+    const handoff = await browser.handApplicationPageToPerson?.(
+      "target_site",
+      key,
     );
     if (handoff && !handoff.ok)
       throw new Error(
@@ -241,7 +240,7 @@ function* handRetainedApplicationPageToPerson(
     ...(reopenedStep ? { reopenedStep } : {}),
   };
 }
-function* reopenApplicationAddress(
+async function reopenApplicationAddress(
   {
     jobs,
     applications,
@@ -265,7 +264,7 @@ function* reopenApplicationAddress(
     requestedAccess: NeedsYouTask[];
     stillWaiting: () => boolean;
   },
-): Generator<unknown, OpenApplicationResult, unknown> {
+): Promise<OpenApplicationResult> {
   const job = jobs.getJob(row.jobId);
   const work = applications.getWork(id);
   const step = task ?? requestedAccess[0];
@@ -288,18 +287,14 @@ function* reopenApplicationAddress(
   const companionForm = canReopenCompanionForm();
   if ((task || companionForm) && !stillWaiting()) return unavailable;
   if ((task || companionForm) && browser.openApplicationHandoff) {
-    const opened = yield* waitFor(
-      browser.openApplicationHandoff("target_site", key, {
-        url,
-        detail: task?.prompt ?? REOPENED_IN_PAIRED_BROWSER,
-        ...(companionBrowserId ? { companionBrowserId } : {}),
-      }),
-    );
+    const opened = await browser.openApplicationHandoff("target_site", key, {
+      url,
+      detail: task?.prompt ?? REOPENED_IN_PAIRED_BROWSER,
+      ...(companionBrowserId ? { companionBrowserId } : {}),
+    });
     if (!stillWaiting()) {
       if (opened)
-        yield* waitFor(
-          browser.releaseApplicationPageBinding?.("target_site", key),
-        );
+        await browser.releaseApplicationPageBinding?.("target_site", key);
       return unavailable;
     }
     if (opened) {
@@ -315,6 +310,6 @@ function* reopenApplicationAddress(
       task,
       reopenUrl: url,
     });
-  else yield* waitFor(browser.openSession("target_site", { targetUrl: url }));
+  else await browser.openSession("target_site", { targetUrl: url });
   return { opened: true, retained: false };
 }

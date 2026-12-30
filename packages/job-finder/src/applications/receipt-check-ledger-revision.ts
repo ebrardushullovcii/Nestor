@@ -9,13 +9,12 @@ import {
 import { randomUUID } from "node:crypto";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import { traceVerificationOutcome } from "./application-verification-trace";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { lookupInvestigatedSend } from "./receipt-check-send-lookup";
 import type { buildInvestigatedSendEvidence } from "./receipt-check-send-evidence";
 
 type ReviseInvestigatedSendInput = {
   ledger: Exclude<
-    ApplicationStepResult<ReturnType<typeof lookupInvestigatedSend>>,
+    Awaited<ReturnType<typeof lookupInvestigatedSend>>,
     { completed: unknown }
   >["ledger"];
   previous: SubmissionOutcomeRecord | null;
@@ -46,27 +45,23 @@ type ReviseInvestigatedSendInput = {
   >["noteReschedule"];
   at: NonNullable<ReturnType<typeof buildInvestigatedSendEvidence>>["at"];
   repository: Exclude<
-    ApplicationStepResult<ReturnType<typeof lookupInvestigatedSend>>,
+    Awaited<ReturnType<typeof lookupInvestigatedSend>>,
     { completed: unknown }
   >["repository"];
   expectedOutcomeIds: Set<string>;
 };
 
-type InvestigatedSendRevision = Generator<
-  unknown,
-  {
-    completed?: Awaited<
-      ReturnType<
-        NonNullable<
-          Parameters<typeof createApplyFormPreparer>[0]["recordSendOutcome"]
-        >
+type InvestigatedSendRevision = Promise<{
+  completed?: Awaited<
+    ReturnType<
+      NonNullable<
+        Parameters<typeof createApplyFormPreparer>[0]["recordSendOutcome"]
       >
-    >;
-  },
-  unknown
->;
+    >
+  >;
+}>;
 
-export function* reviseInvestigatedSend(
+export async function reviseInvestigatedSend(
   state: ReviseInvestigatedSendInput,
 ): InvestigatedSendRevision {
   const {
@@ -155,14 +150,12 @@ export function* reviseInvestigatedSend(
         reason: "model_observed_outcome",
       },
     });
-    const recorded = yield* waitFor(
-      repository.resolveSubmissionOutcome({
-        expectedOutcomeId: previous.id,
-        expectedIdempotencyRevision: ledger.revision,
-        revisedAt: at,
-        outcome: receipt,
-      }),
-    );
+    const recorded = await repository.resolveSubmissionOutcome({
+      expectedOutcomeId: previous.id,
+      expectedIdempotencyRevision: ledger.revision,
+      revisedAt: at,
+      outcome: receipt,
+    });
     if (recorded.status !== "recorded" && recorded.status !== "duplicate") {
       return {
         completed: {
@@ -179,22 +172,20 @@ export function* reviseInvestigatedSend(
       return outcome === "submitted" || outcome === "not_submitted";
     }
     if (isConfirmedDelivery(outcome)) {
-      const siblings = yield* waitFor(
-        settleAllUnsettledApplicationSends({
-          repository,
-          jobId: String(row.jobId),
-          applicationRecordId: identity.applicationRecordId,
-          resolution: outcome,
-          evidenceKind: "employer_site_state",
-          summary: sanitizedEvidence,
-          destination: destinationRecord,
-          excludeSendCallIds: new Set([receipt.idempotencyKey]),
-          expectedOutcomeIds,
-          browserActionReason: "model_observed_outcome",
-          now: at,
-          onRecorded: traceVerificationOutcome,
-        }),
-      );
+      const siblings = await settleAllUnsettledApplicationSends({
+        repository,
+        jobId: String(row.jobId),
+        applicationRecordId: identity.applicationRecordId,
+        resolution: outcome,
+        evidenceKind: "employer_site_state",
+        summary: sanitizedEvidence,
+        destination: destinationRecord,
+        excludeSendCallIds: new Set([receipt.idempotencyKey]),
+        expectedOutcomeIds,
+        browserActionReason: "model_observed_outcome",
+        now: at,
+        onRecorded: traceVerificationOutcome,
+      });
       for (const sibling of siblings.outcomes) {
         retainCheckedReceipt(sibling);
       }

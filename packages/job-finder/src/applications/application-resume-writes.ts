@@ -3,7 +3,6 @@ import { type ResumeWriteLease } from "@nestor/db/job-store";
 import type { resolveProfileResumeLevel } from "../resumes/write-resume";
 import { writeResume } from "../resumes/write-resume";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor } from "./application-step-runner";
 
 import type { RefreshApplicationPostingAndResumeInput } from "./application-posting-refresh-input";
 type ResumeWriteInputs = {
@@ -18,7 +17,7 @@ type ResumeWriteInputs = {
   >["searchPreferences"];
   freshTargetLevel: ReturnType<typeof resolveProfileResumeLevel>;
 };
-export function* writeApplicationResumeOnDemand(
+export async function writeApplicationResumeOnDemand(
   state: RefreshApplicationPostingAndResumeInput,
   inputs: ResumeWriteInputs,
 ) {
@@ -36,7 +35,7 @@ export function* writeApplicationResumeOnDemand(
       );
     }
   } else {
-    const settled = yield* writeOwnedResumeLease(state, inputs, lease);
+    const settled = await writeOwnedResumeLease(state, inputs, lease);
     if (settled === undefined) return;
     if (!settled) {
       const latest = resumes.get(row.jobId);
@@ -61,7 +60,7 @@ export function* writeApplicationResumeOnDemand(
   }
   return true;
 }
-function* writeOwnedResumeLease(
+async function writeOwnedResumeLease(
   state: RefreshApplicationPostingAndResumeInput,
   inputs: ResumeWriteInputs,
   lease: ResumeWriteLease,
@@ -115,16 +114,14 @@ function* writeOwnedResumeLease(
     } else {
       let draft: Awaited<ReturnType<typeof writeResume>>;
       try {
-        draft = yield* waitFor(
-          writeResume(deps, {
-            profile: writeProfile,
-            settings: writeSettings,
-            searchPreferences: writeSearchPreferences,
-            job: state.job,
-            level: lease.level,
-            signal: writeController.signal,
-          }),
-        );
+        draft = await writeResume(deps, {
+          profile: writeProfile,
+          settings: writeSettings,
+          searchPreferences: writeSearchPreferences,
+          job: state.job,
+          level: lease.level,
+          signal: writeController.signal,
+        });
       } catch (writeError) {
         if (supersededByResumeChange && !signal.aborted) {
           draft = null;
@@ -150,22 +147,20 @@ function* writeOwnedResumeLease(
   }
   return settled;
 }
-export function* rewriteLegacyApplicationResume(
+export async function rewriteLegacyApplicationResume(
   state: RefreshApplicationPostingAndResumeInput,
   inputs: ResumeWriteInputs,
 ) {
   const { deps, signal, current, resumes, row, applications } = state;
   const { writeProfile, writeSettings, writeSearchPreferences } = inputs;
-  const draft = yield* waitFor(
-    writeResume(deps, {
-      profile: writeProfile,
-      settings: writeSettings,
-      searchPreferences: writeSearchPreferences,
-      job: state.job,
-      level: state.resume!.level,
-      signal,
-    }),
-  );
+  const draft = await writeResume(deps, {
+    profile: writeProfile,
+    settings: writeSettings,
+    searchPreferences: writeSearchPreferences,
+    job: state.job,
+    level: state.resume!.level,
+    signal,
+  });
   signal.throwIfAborted();
   if (!current(row)) return;
   if (!draft)

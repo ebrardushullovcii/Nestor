@@ -37,10 +37,7 @@ type UsageLike = Omit<ModelUsageTotals, "estimated"> & {
     | undefined;
 };
 
-function addUsageTotals(
-  left: UsageLike,
-  right: UsageLike,
-): ModelUsageTotals {
+function addUsageTotals(left: UsageLike, right: UsageLike): ModelUsageTotals {
   return {
     calls: left.calls + right.calls,
     unreportedCalls: left.unreportedCalls + right.unreportedCalls,

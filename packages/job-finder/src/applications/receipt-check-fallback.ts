@@ -9,7 +9,6 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import { randomUUID } from "node:crypto";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import { traceVerificationOutcome } from "./application-verification-trace";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { lookupInvestigatedSend } from "./receipt-check-send-lookup";
 import type { buildInvestigatedSendEvidence } from "./receipt-check-send-evidence";
 
@@ -33,7 +32,7 @@ type RecordInvestigatedSendWithoutLedgerInput = {
     ReturnType<typeof buildInvestigatedSendEvidence>
   >["sanitizedEvidence"];
   repository: Exclude<
-    ApplicationStepResult<ReturnType<typeof lookupInvestigatedSend>>,
+    Awaited<ReturnType<typeof lookupInvestigatedSend>>,
     { completed: unknown }
   >["repository"];
   destinationRecord: NonNullable<
@@ -50,21 +49,17 @@ type RecordInvestigatedSendWithoutLedgerInput = {
   >[0];
 };
 
-export function* recordInvestigatedSendWithoutLedger(
+export async function recordInvestigatedSendWithoutLedger(
   state: RecordInvestigatedSendWithoutLedgerInput,
-): Generator<
-  unknown,
-  {
-    completed: Awaited<
-      ReturnType<
-        NonNullable<
-          Parameters<typeof createApplyFormPreparer>[0]["recordSendOutcome"]
-        >
+): Promise<{
+  completed: Awaited<
+    ReturnType<
+      NonNullable<
+        Parameters<typeof createApplyFormPreparer>[0]["recordSendOutcome"]
       >
-    >;
-  },
-  unknown
-> {
+    >
+  >;
+}> {
   const {
     baseReceipt,
     identity,
@@ -127,21 +122,19 @@ export function* recordInvestigatedSendWithoutLedger(
   }
   state.checkedSummary = sanitizedEvidence;
   if (outcome === "submitted" || outcome === "not_submitted") {
-    const remaining = yield* waitFor(
-      settleAllUnsettledApplicationSends({
-        repository,
-        jobId: String(row.jobId),
-        applicationRecordId: identity.applicationRecordId,
-        resolution: outcome,
-        evidenceKind: "employer_site_state",
-        summary: sanitizedEvidence,
-        destination: destinationRecord,
-        expectedOutcomeIds,
-        browserActionReason: "model_observed_outcome",
-        now: at,
-        onRecorded: traceVerificationOutcome,
-      }),
-    );
+    const remaining = await settleAllUnsettledApplicationSends({
+      repository,
+      jobId: String(row.jobId),
+      applicationRecordId: identity.applicationRecordId,
+      resolution: outcome,
+      evidenceKind: "employer_site_state",
+      summary: sanitizedEvidence,
+      destination: destinationRecord,
+      expectedOutcomeIds,
+      browserActionReason: "model_observed_outcome",
+      now: at,
+      onRecorded: traceVerificationOutcome,
+    });
     for (const settledEntry of remaining.outcomes) {
       retainCheckedReceipt(settledEntry);
     }

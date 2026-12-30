@@ -19,7 +19,6 @@ import {
   createConfirmedProgress,
 } from "./application-attempt-state";
 import type { ApplicationAttemptDependencies } from "./application-attempt-dependencies";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { prepareApplicationAttempt } from "./application-attempt-preparation";
 
 type ApplicationSendSnapshots = Map<
@@ -40,9 +39,7 @@ export function createApplicationAttemptProgress(
     | "observeModelWait"
     | "browser"
   >,
-  prepared: NonNullable<
-    ApplicationStepResult<ReturnType<typeof prepareApplicationAttempt>>
-  >,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareApplicationAttempt>>>,
 ) {
   const { row } = attempt;
   const { applications } = ports;

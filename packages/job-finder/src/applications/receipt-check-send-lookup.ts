@@ -7,7 +7,6 @@ import type {
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import type { currentSendOutcomes } from "../applying/current-send-outcomes";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor } from "./application-step-runner";
 
 type LookupInvestigatedSendInput = {
   signal: AbortSignal;
@@ -24,7 +23,9 @@ type LookupInvestigatedSendInput = {
   expectedOutcomeIds: Set<string>;
 };
 
-export function* lookupInvestigatedSend(state: LookupInvestigatedSendInput) {
+export async function lookupInvestigatedSend(
+  state: LookupInvestigatedSendInput,
+) {
   const {
     signal,
     decision,
@@ -49,13 +50,11 @@ export function* lookupInvestigatedSend(state: LookupInvestigatedSendInput) {
   const repository = deps.authorityRepository;
   const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
   let ledger =
-    (yield* waitFor(
-      repository.getSubmissionIdempotencyRecord(decision.sendCallId),
-    )) ??
-    (yield* waitFor(repository.getSubmissionIdempotencyRecord(reportedKey)));
+    (await repository.getSubmissionIdempotencyRecord(decision.sendCallId)) ??
+    (await repository.getSubmissionIdempotencyRecord(reportedKey));
   if (!ledger) {
     const partitioned = partitionEffectiveApplicationSends(
-      yield* waitFor(readSendHistory()),
+      await readSendHistory(),
       identity.applicationRecordId,
     );
     const unsettled = partitioned.unsettled;
@@ -71,23 +70,21 @@ export function* lookupInvestigatedSend(state: LookupInvestigatedSendInput) {
       unsettled.length === 1 &&
       (decision.inferSendCallId || earlierSend.length === 1)
     ) {
-      ledger = yield* waitFor(
-        repository.getSubmissionIdempotencyRecord(unsettled[0]!.idempotencyKey),
+      ledger = await repository.getSubmissionIdempotencyRecord(
+        unsettled[0]!.idempotencyKey,
       );
     } else if (
       decision.outcome === "confirmed" &&
       partitioned.submitted.length > 0 &&
       (decision.inferSendCallId || earlierSend.length === 1)
     ) {
-      ledger = yield* waitFor(
-        repository.getSubmissionIdempotencyRecord(
-          partitioned.submitted[0]!.idempotencyKey,
-        ),
+      ledger = await repository.getSubmissionIdempotencyRecord(
+        partitioned.submitted[0]!.idempotencyKey,
       );
     }
   }
   const previous = ledger?.outcomeId
-    ? yield* waitFor(repository.getSubmissionOutcomeRecord(ledger.outcomeId))
+    ? await repository.getSubmissionOutcomeRecord(ledger.outcomeId)
     : null;
   signal.throwIfAborted();
   if (superseded() || (previous && !expectedOutcomeIds.has(previous.id))) {

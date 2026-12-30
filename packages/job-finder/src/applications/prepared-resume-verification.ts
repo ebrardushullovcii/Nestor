@@ -10,9 +10,8 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
 import { AggressiveApprovalInvalidatedError } from "./application-resume-approval";
-import { waitFor } from "./application-step-runner";
 
-export function* verifyApplicationPreparedResume(state: {
+export async function verifyApplicationPreparedResume(state: {
   applications: ApplicationStore;
   row: ApplicationRow;
   personSendEarly: boolean;
@@ -25,19 +24,15 @@ export function* verifyApplicationPreparedResume(state: {
     > | null,
   ) => boolean;
   resume: NonNullable<ReturnType<ReturnType<typeof createResumeStore>["get"]>>;
-}): Generator<
-  unknown,
-  {
-    previous: ReturnType<ApplicationStore["getWork"]>;
-    companionOwner: NonNullable<
-      ReturnType<ApplicationStore["getWork"]>
-    >["execution"]["companionBrowserId"];
-    preparedSnapshot: ReturnType<typeof readPreparedApplicationSnapshot>;
-    existingArtifact: ApplicationResumeArtifact | null;
-    verifiedPreparedArtifact: ApplicationResumeArtifact | null;
-  },
-  unknown
-> {
+}): Promise<{
+  previous: ReturnType<ApplicationStore["getWork"]>;
+  companionOwner: NonNullable<
+    ReturnType<ApplicationStore["getWork"]>
+  >["execution"]["companionBrowserId"];
+  preparedSnapshot: ReturnType<typeof readPreparedApplicationSnapshot>;
+  existingArtifact: ApplicationResumeArtifact | null;
+  verifiedPreparedArtifact: ApplicationResumeArtifact | null;
+}> {
   const {
     applications,
     row,
@@ -75,7 +70,7 @@ export function* verifyApplicationPreparedResume(state: {
           preparedSnapshot.resumeArtifact.sha256.toLowerCase(),
     ) &&
     preparedArtifactMatchesCurrentApproval(existingArtifact) &&
-    (yield* waitFor(verifyPreparedResumeArtifact(preparedSnapshot))).ok
+    (await verifyPreparedResumeArtifact(preparedSnapshot)).ok
       ? existingArtifact
       : null;
   if (

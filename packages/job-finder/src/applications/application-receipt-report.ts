@@ -11,7 +11,6 @@ import type { createApplyFormPreparer } from "../applying/agent-application-prep
 import type { currentSendOutcomes } from "../applying/current-send-outcomes";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
-import { runApplicationSteps } from "./application-step-runner";
 import { lookupInvestigatedSend } from "./receipt-check-send-lookup";
 import { buildInvestigatedSendEvidence } from "./receipt-check-send-evidence";
 import { reviseInvestigatedSend } from "./receipt-check-ledger-revision";
@@ -67,90 +66,89 @@ export function createApplicationReceiptReport(
     applications,
   } = state;
 
-  return (decision) =>
-    runApplicationSteps(
-      (function* () {
-        const lookupInvestigatedSendResult = yield* lookupInvestigatedSend({
-          signal,
-          decision,
-          deps,
-          identity,
-          readSendHistory,
-          earlierSend,
-          superseded,
-          expectedOutcomeIds,
-        });
-        if (lookupInvestigatedSendResult.completed !== undefined)
-          return lookupInvestigatedSendResult.completed;
-        const { repository, ledger, previous } = lookupInvestigatedSendResult;
-        const {
-          outcome,
-          sanitizedEvidence,
-          at,
-          destinationRecord,
-          evidenceEntry,
-          noteReschedule,
-          baseReceipt,
-        } = buildInvestigatedSendEvidence({
-          decision,
-          previousReceipt,
-          previous,
-          snapshotFor,
-          target,
-          job,
-          options,
-          get investigations() {
-            return state.investigations;
-          },
-        });
-        const reviseInvestigatedSendResult = yield* reviseInvestigatedSend({
-          ledger,
-          previous,
-          identity,
-          row,
-          checkedReceipts,
-          outcome,
-          sanitizedEvidence,
-          destinationRecord,
-          evidenceEntry,
-          retainCheckedReceipt,
-          get checkedSummary() {
-            return state.checkedSummary;
-          },
-          set checkedSummary(value) {
-            state.checkedSummary = value;
-          },
-          decision,
-          noteReschedule,
-          at,
-          repository,
-          expectedOutcomeIds,
-        });
-        if (reviseInvestigatedSendResult.completed !== undefined)
-          return reviseInvestigatedSendResult.completed;
+  return async (decision) => {
+    const lookupInvestigatedSendResult = await lookupInvestigatedSend({
+      signal,
+      decision,
+      deps,
+      identity,
+      readSendHistory,
+      earlierSend,
+      superseded,
+      expectedOutcomeIds,
+    });
+    if (lookupInvestigatedSendResult.completed !== undefined)
+      return lookupInvestigatedSendResult.completed;
+    const { repository, ledger, previous } = lookupInvestigatedSendResult;
+    const {
+      outcome,
+      sanitizedEvidence,
+      at,
+      destinationRecord,
+      evidenceEntry,
+      noteReschedule,
+      baseReceipt,
+    } = buildInvestigatedSendEvidence({
+      decision,
+      previousReceipt,
+      previous,
+      snapshotFor,
+      target,
+      job,
+      options,
+      get investigations() {
+        return state.investigations;
+      },
+    });
+    const reviseInvestigatedSendResult = await reviseInvestigatedSend({
+      ledger,
+      previous,
+      identity,
+      row,
+      checkedReceipts,
+      outcome,
+      sanitizedEvidence,
+      destinationRecord,
+      evidenceEntry,
+      retainCheckedReceipt,
+      get checkedSummary() {
+        return state.checkedSummary;
+      },
+      set checkedSummary(value) {
+        state.checkedSummary = value;
+      },
+      decision,
+      noteReschedule,
+      at,
+      repository,
+      expectedOutcomeIds,
+    });
+    if (reviseInvestigatedSendResult.completed !== undefined)
+      return reviseInvestigatedSendResult.completed;
 
-        return (yield* recordInvestigatedSendWithoutLedger({
-          baseReceipt,
-          identity,
-          row,
-          outcome,
-          at,
-          evidenceEntry,
-          retainCheckedReceipt,
-          applications,
-          get checkedSummary() {
-            return state.checkedSummary;
-          },
-          set checkedSummary(value) {
-            state.checkedSummary = value;
-          },
-          sanitizedEvidence,
-          repository,
-          destinationRecord,
-          expectedOutcomeIds,
-          noteReschedule,
-          decision,
-        })).completed;
-      })(),
-    );
+    return (
+      await recordInvestigatedSendWithoutLedger({
+        baseReceipt,
+        identity,
+        row,
+        outcome,
+        at,
+        evidenceEntry,
+        retainCheckedReceipt,
+        applications,
+        get checkedSummary() {
+          return state.checkedSummary;
+        },
+        set checkedSummary(value) {
+          state.checkedSummary = value;
+        },
+        sanitizedEvidence,
+        repository,
+        destinationRecord,
+        expectedOutcomeIds,
+        noteReschedule,
+        decision,
+      })
+    ).completed;
+  };
 }

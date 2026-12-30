@@ -22,7 +22,6 @@ import { toResumeJob } from "../resumes/write-resume";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import { AggressiveApprovalInvalidatedError } from "./application-resume-approval";
 import type { createApplicationWorkers } from "./application-workers";
-import { waitFor } from "./application-step-runner";
 import { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 import type { readApplicationAdmission } from "./application-admission";
 
@@ -49,10 +48,9 @@ type LoadApplicationRunResumeInput = {
   activeRunState: ReturnType<typeof createApplicationWorkers>["activeRunState"];
 };
 
-export function* loadApplicationRunResume(
+export async function loadApplicationRunResume(
   state: LoadApplicationRunResumeInput,
-): Generator<
-  unknown,
+): Promise<
   | {
       previous: ReturnType<ApplicationStore["getWork"]>;
       companionOwner: NonNullable<
@@ -62,8 +60,7 @@ export function* loadApplicationRunResume(
       artifact: ApplicationResumeArtifact;
       renderedResume: Awaited<ReturnType<typeof renderApplicationResume>>;
     }
-  | undefined,
-  unknown
+  | undefined
 > {
   const {
     applications,
@@ -86,7 +83,7 @@ export function* loadApplicationRunResume(
     preparedSnapshot,
     existingArtifact,
     verifiedPreparedArtifact,
-  } = yield* verifyApplicationPreparedResume({
+  } = await verifyApplicationPreparedResume({
     applications,
     row,
     personSendEarly,
@@ -99,17 +96,15 @@ export function* loadApplicationRunResume(
     artifact = verifiedPreparedArtifact;
   } else if (resume.draft && !resume.pdfPath) {
     // Written and not approved: rendered now, as approval would render it.
-    artifact = yield* waitFor(
-      renderReadyJobResume({
-        resume,
-        profile,
-        job: toResumeJob(job),
-        settings,
-        documentManager: deps.documentManager,
-        existingArtifact,
-        signal,
-      }),
-    );
+    artifact = await renderReadyJobResume({
+      resume,
+      profile,
+      job: toResumeJob(job),
+      settings,
+      documentManager: deps.documentManager,
+      existingArtifact,
+      signal,
+    });
   } else {
     // The PDF made at approval, or the imported file for Original.
     const filePath = resume.pdfPath ?? profile.baseResume.storagePath;
@@ -121,14 +116,12 @@ export function* loadApplicationRunResume(
       ? approvedJobResumeIdentity(resume)
       : null;
     const bytes = exportIdentity
-      ? yield* waitFor(
-          loadApprovedJobResumeBytes(
-            resume,
-            exportIdentity,
-            resume.pdfSha256!.toLowerCase(),
-          ),
+      ? await loadApprovedJobResumeBytes(
+          resume,
+          exportIdentity,
+          resume.pdfSha256!.toLowerCase(),
         )
-      : yield* waitFor(loadOriginalResumeBytes(profile.baseResume));
+      : await loadOriginalResumeBytes(profile.baseResume);
     const digest = createHash("sha256").update(bytes).digest("hex");
     artifact = ApplicationResumeArtifactSchema.parse({
       id: `resume_${row.jobId}_${digest}`,
@@ -145,18 +138,16 @@ export function* loadApplicationRunResume(
       level: resume.level,
     });
   }
-  const renderedResume = yield* waitFor(
-    renderApplicationResume({
-      artifact,
-      resume,
-      profile,
-      job: toResumeJob(job),
-      settings,
-      documentManager: deps.documentManager,
-      existingArtifact,
-      signal,
-    }),
-  );
+  const renderedResume = await renderApplicationResume({
+    artifact,
+    resume,
+    profile,
+    job: toResumeJob(job),
+    settings,
+    documentManager: deps.documentManager,
+    existingArtifact,
+    signal,
+  });
   artifact = renderedResume.artifact;
   signal.throwIfAborted();
   if (!current(row)) return;

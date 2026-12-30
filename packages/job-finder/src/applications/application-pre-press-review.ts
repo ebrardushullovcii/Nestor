@@ -6,7 +6,6 @@ import {
   mergeApplyReviewCards,
   scopeReviewCardToSameOrigin,
 } from "../applying/agent-application-preparation";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { readApplicationAdmission } from "./application-admission";
 import type { readApplicationRunAttachments } from "./application-run-attachments";
 import type { createFormProgress } from "./application-attempt-state";
@@ -15,7 +14,7 @@ export function createPrePressReview(state: {
   job: JobDetail;
   profile: NonNullable<ReturnType<typeof readApplicationAdmission>>["profile"];
   retainedReview: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["retainedReview"];
   formProgress: ReturnType<typeof createFormProgress>;
 }) {

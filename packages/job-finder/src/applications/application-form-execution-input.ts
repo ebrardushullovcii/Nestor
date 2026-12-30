@@ -18,7 +18,6 @@ import type { runApplicationSubmissionRuntime } from "../applying/application-su
 import { type ApplicationSubmissionRuntimeInput } from "../applying/application-submission-runtime";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
-import { type ApplicationStepResult } from "./application-step-runner";
 import type { readApplicationAdmission } from "./application-admission";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
@@ -73,10 +72,10 @@ export type ExecuteApplicationFormInput = {
       }
     | undefined;
   accountSite: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["accountSite"];
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   profile: NonNullable<ReturnType<typeof readApplicationAdmission>>["profile"];
   signal: AbortSignal;
@@ -92,7 +91,7 @@ export type ExecuteApplicationFormInput = {
     ReturnType<typeof readApplicationLinkedAnswers>
   >["initialAnswers"];
   origin: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["origin"];
   earlierQuestionAnswers: (
     | {
@@ -118,22 +117,22 @@ export type ExecuteApplicationFormInput = {
   openQuestions: ReturnType<ApplicationStore["needsYou"]["openFactQuestions"]>;
   previousQuestions: Map<string, ApplyExecutionResult["questions"][number]>;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   describeForRun: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["describeForRun"];
   pickerAttemptsAfterAnswers: (
     row: ApplicationRow,
     execution: ApplyExecutionResult,
   ) => ApplyExecutionResult["pickerAttempts"];
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   searchPreferences: JobSearchPreferences;
   deps: ApplicationServiceDeps;
   envelope: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["envelope"];
   employerWeeklyLimit: NonNullable<
     ReturnType<typeof readApplicationAdmission>
@@ -145,44 +144,44 @@ export type ExecuteApplicationFormInput = {
     ReturnType<typeof readApplicationAdmission>
   >["earlySiteCooldown"];
   runSettings: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["runSettings"];
   confirmedUploadFields: (row: ApplicationRow) => string[];
   retainedReview: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["retainedReview"];
   verifiedUploadReceipts: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["verifiedUploadReceipts"];
   earlierAttemptProgress: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierAttemptProgress"];
   uncertainSendIds: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["uncertainSendIds"];
   sendFacts: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["sendFacts"];
   uncertainSendObservations: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["uncertainSendObservations"];
   reportedNonDeliveries: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["reportedNonDeliveries"];
   earlierSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierSend"];
   priorWaitingSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["priorWaitingSend"];
   saveProgress: NonNullable<
     ReturnType<typeof createFormProgressWriter>
   >["saveProgress"];
   priorWaitingReceipt: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["priorWaitingReceipt"];
   snapshotFor: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["snapshotFor"];
   sendSnapshots: Map<
     string,
@@ -190,19 +189,19 @@ export type ExecuteApplicationFormInput = {
   >;
   formProgress: ReturnType<typeof createFormProgress>;
   preparedSnapshot: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["preparedSnapshot"];
   keptPage: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["keptPage"];
   earlierStep:
     | NonNullable<ApplyExecutionResult["stepReceipts"]>[number]
     | undefined;
   preparedSnapshotProbe: NonNullable<
-    ApplicationStepResult<ReturnType<typeof continueApplicationPage>>
+    Awaited<ReturnType<typeof continueApplicationPage>>
   >["preparedSnapshotProbe"];
   answerDependencies: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["answerDependencies"];
   jobs: JobStore;
   readLinkedAnswers: NonNullable<
@@ -228,7 +227,7 @@ export type ExecuteApplicationFormInput = {
   ) => boolean;
   browser: BrowserSessionRuntime;
   mode: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["mode"];
   openPresses: NonNullable<
     ReturnType<typeof trackApplicationPresses>
@@ -257,13 +256,13 @@ export type ExecuteApplicationFormInput = {
     ReturnType<typeof trackApplicationPresses>
   >["scheduledCheckSendIds"];
   readSendHistory: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["readSendHistory"];
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   earlierReview: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["earlierReview"];
   sendState: ReturnType<typeof createSendState>;
   persistReviewUploadReceipts: NonNullable<

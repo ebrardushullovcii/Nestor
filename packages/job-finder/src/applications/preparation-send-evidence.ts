@@ -10,7 +10,6 @@ import {
 } from "@nestor/contracts";
 import { randomUUID } from "node:crypto";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 import type { validatePreparationReceiptRevision } from "./preparation-send-validation";
 import type { createFormProgress } from "./application-attempt-state";
@@ -40,10 +39,10 @@ type BuildPreparationReceiptRevisionInput = {
     NonNullable<ApplicationAttemptProgress["sends"]>[number]
   >;
   inferredSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["inferredSend"];
   reportOutcomeId: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["reportOutcomeId"];
   outcome: Exclude<
     ReturnType<typeof validatePreparationReceiptRevision>,

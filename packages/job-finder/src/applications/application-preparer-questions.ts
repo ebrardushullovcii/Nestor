@@ -8,7 +8,6 @@ import type { createApplyFormPreparer } from "../applying/agent-application-prep
 import type { describeFormQuestion } from "../applying/questions";
 import { type FormQuestion } from "../applying/questions";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
 type BuildPreparationQuestionInputInput = {
@@ -42,7 +41,7 @@ type BuildPreparationQuestionInputInput = {
   openQuestions: ReturnType<ApplicationStore["needsYou"]["openFactQuestions"]>;
   previousQuestions: Map<string, ApplyExecutionResult["questions"][number]>;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
   describeForRun: (
     question: FormQuestion,

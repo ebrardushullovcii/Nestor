@@ -11,14 +11,12 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import { currentSendOutcomes } from "../applying/current-send-outcomes";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import { waitFor } from "./application-step-runner";
 
-export function* readReceiptCheckHistory(state: {
+export async function readReceiptCheckHistory(state: {
   applications: ApplicationStore;
   id: number;
   deps: ApplicationServiceDeps;
-}): Generator<
-  unknown,
+}): Promise<
   | { completed: CheckUncertainSendResult }
   | {
       completed?: never;
@@ -28,8 +26,7 @@ export function* readReceiptCheckHistory(state: {
       readSendHistory: () => ReturnType<typeof currentSendOutcomes>;
       before: ReturnType<typeof partitionEffectiveApplicationSends>;
       earlierSend: SubmissionOutcomeRecord[];
-    },
-  unknown
+    }
 > {
   const { applications, id, deps } = state;
 
@@ -56,7 +53,7 @@ export function* readReceiptCheckHistory(state: {
       }),
     );
   const before = partitionEffectiveApplicationSends(
-    yield* waitFor(readSendHistory()),
+    await readSendHistory(),
     identity.applicationRecordId,
   );
   const earlierSend = [...before.unsettledNonWaiting];

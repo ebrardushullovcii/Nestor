@@ -3,7 +3,6 @@ import { parseReceiptAttemptNumber } from "./confirmed-submission-details";
 import { partitionEffectiveApplicationSends } from "./uncertain-send-settlement";
 import type { ApplicationRow } from "@nestor/contracts";
 import { accumulateApplyUsage } from "./apply-usage";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { readApplicationRunHistory } from "./application-run-history";
@@ -12,10 +11,10 @@ import type { readApplicationFinalResult } from "./application-final-result";
 
 type ReadEffectiveApplicationResultInput = {
   readSendHistory: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["readSendHistory"];
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   preparationSends: NonNullable<
     ReturnType<typeof trackApplicationPresses>
@@ -25,15 +24,15 @@ type ReadEffectiveApplicationResultInput = {
   >["recordedSend"];
   row: ApplicationRow;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   usageRecorder: ReturnType<typeof createModelUsageRecorder>;
   earlierAttemptProgress: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierAttemptProgress"];
 };
 
-export function* readEffectiveApplicationResult(
+export async function readEffectiveApplicationResult(
   state: ReadEffectiveApplicationResultInput,
 ) {
   const {
@@ -52,7 +51,7 @@ export function* readEffectiveApplicationResult(
   // envelope (keeping any newer attempt's draft archived separately) and
   // never hides an unsettled non-waiting outcome_uncertain key.
   const effectiveSends = partitionEffectiveApplicationSends(
-    yield* waitFor(readSendHistory()),
+    await readSendHistory(),
     identity.applicationRecordId,
     preparationSends,
   );

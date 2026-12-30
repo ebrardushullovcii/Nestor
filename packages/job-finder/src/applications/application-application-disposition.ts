@@ -7,7 +7,6 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { formatSiteQuotaPauseReason } from "./pacing-and-quota";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import { waitFor } from "./application-step-runner";
 
 type RecordApplicationNonReadyResultInput = {
   result: ApplyExecutionResult;
@@ -22,7 +21,7 @@ type RecordApplicationNonReadyResultInput = {
   closePage: (id: number, attempt: number) => Promise<void>;
 };
 
-export function* recordApplicationNonReadyResult(
+export async function recordApplicationNonReadyResult(
   state: RecordApplicationNonReadyResultInput,
 ) {
   const {
@@ -77,7 +76,7 @@ export function* recordApplicationNonReadyResult(
       state: nextState,
       ...(failureReason ? { error: failureReason } : {}),
     });
-    yield* waitFor(closePage(row.id, row.attempt));
+    await closePage(row.id, row.attempt);
     return;
   }
   return true;

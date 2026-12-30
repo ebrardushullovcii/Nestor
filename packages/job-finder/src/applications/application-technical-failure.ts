@@ -8,7 +8,6 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import { waitFor } from "./application-step-runner";
 import type { createFormProgress } from "./application-attempt-state";
 
 type FinishTechnicalApplicationFailureInput = {
@@ -37,7 +36,7 @@ type FinishTechnicalApplicationFailureInput = {
   ) => boolean;
 };
 
-export function* finishTechnicalApplicationFailure(
+export async function finishTechnicalApplicationFailure(
   state: FinishTechnicalApplicationFailureInput,
 ) {
   const {
@@ -103,8 +102,8 @@ export function* finishTechnicalApplicationFailure(
       });
   };
   if (retainedTechnicalFailure && result.questions.length === 0) {
-    yield* waitFor(finishTechnicalFailure());
-    yield* waitFor(requeueAfterNetworkLoss(row, signal));
+    await finishTechnicalFailure();
+    await requeueAfterNetworkLoss(row, signal);
     return;
   }
   // The site took the file this time: its upload item is done, even when

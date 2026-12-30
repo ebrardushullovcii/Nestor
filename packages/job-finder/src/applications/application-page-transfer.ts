@@ -2,7 +2,6 @@ import { applicationIdentity } from "./application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationRow } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
 type TransferPriorApplicationPageInput = {
@@ -10,7 +9,7 @@ type TransferPriorApplicationPageInput = {
   sourceAttempt: number;
   applications: ApplicationStore;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
   browser: BrowserSessionRuntime;
   identity: ReturnType<typeof applicationIdentity>;
@@ -18,7 +17,7 @@ type TransferPriorApplicationPageInput = {
   signal: AbortSignal;
 };
 
-export function* transferPriorApplicationPage(
+export async function transferPriorApplicationPage(
   state: TransferPriorApplicationPageInput,
 ) {
   const {
@@ -52,21 +51,17 @@ export function* transferPriorApplicationPage(
     });
     return;
   }
-  const transferred = yield* waitFor(
-    browser
-      .transferApplicationPageBinding?.(
-        "target_site",
-        sourceKey,
-        identity.resultId,
-      )
-      .catch(() => false),
-  );
+  const transferred = await browser
+    .transferApplicationPageBinding?.(
+      "target_site",
+      sourceKey,
+      identity.resultId,
+    )
+    .catch(() => false);
   if (!current(row) || signal.aborted) return;
   const sourceStillLive =
     !transferred &&
-    (yield* waitFor(
-      browser.hasApplicationPageBinding?.("target_site", sourceKey),
-    ));
+    (await browser.hasApplicationPageBinding?.("target_site", sourceKey));
   if (!current(row) || signal.aborted) return;
   return { sourceKey, transferred, sourceStillLive };
 }

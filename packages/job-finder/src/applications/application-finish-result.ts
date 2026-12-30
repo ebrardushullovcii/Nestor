@@ -7,7 +7,6 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import type { ApplicationStepResult } from "./application-step-runner";
 import { finishReadyApplicationResult } from "./application-ready-result";
 import { recordApplicationNonReadyResult } from "./application-application-disposition";
 import type { loadApplicationRunResume } from "./application-run-resume";
@@ -21,12 +20,10 @@ import type { createFormProgress } from "./application-attempt-state";
 
 type FinishApplicationResultInput = {
   result: NonNullable<
-    ApplicationStepResult<ReturnType<typeof executeApplicationForm>>
+    Awaited<ReturnType<typeof executeApplicationForm>>
   >["result"];
   switchedToAlwaysApplyMidRun: NonNullable<
-    ApplicationStepResult<
-      ReturnType<typeof recordApplicationEligibilityFollowup>
-    >
+    Awaited<ReturnType<typeof recordApplicationEligibilityFollowup>>
   >["switchedToAlwaysApplyMidRun"];
   jobs: JobStore;
   applications: ApplicationStore;
@@ -52,35 +49,37 @@ type FinishApplicationResultInput = {
     > | null,
   ) => boolean;
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   send: (input: ReadyApplicationSend) => Promise<void>;
   envelope: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["envelope"];
   profileDigest: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["profileDigest"];
   signal: AbortSignal;
   formProgress: ReturnType<typeof createFormProgress>;
   earlierSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierSend"];
   sends: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["sends"];
   leaveForPerson: (row: ApplicationRow, reason?: string) => Promise<void>;
   reviewRefill: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["reviewRefill"];
   browser: BrowserSessionRuntime;
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   onError: (error: unknown) => void;
 };
 
-export function* finishApplicationResult(state: FinishApplicationResultInput) {
+export async function finishApplicationResult(
+  state: FinishApplicationResultInput,
+) {
   const {
     result,
     switchedToAlwaysApplyMidRun,
@@ -108,7 +107,7 @@ export function* finishApplicationResult(state: FinishApplicationResultInput) {
   } = state;
 
   if (
-    !(yield* recordApplicationNonReadyResult({
+    !(await recordApplicationNonReadyResult({
       result,
       switchedToAlwaysApplyMidRun,
       jobs,
@@ -120,7 +119,7 @@ export function* finishApplicationResult(state: FinishApplicationResultInput) {
     }))
   )
     return;
-  yield* finishReadyApplicationResult({
+  await finishReadyApplicationResult({
     recordedSiteQuotaCooldown,
     prepared,
     applications,

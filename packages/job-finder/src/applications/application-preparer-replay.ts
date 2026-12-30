@@ -5,23 +5,22 @@ import type { JobStore } from "@nestor/db/job-store";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import type { applicationAnswerDependencies } from "./answer-dependencies";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 import type { checkPreparedApplicationPage } from "./prepared-page-probe";
 
 type BuildPreparationReplayInputInput = {
   preparedSnapshot: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["preparedSnapshot"];
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
   keptPage: boolean;
   earlierStep:
     | NonNullable<ApplyExecutionResult["stepReceipts"]>[number]
     | undefined;
   preparedSnapshotProbe: NonNullable<
-    ApplicationStepResult<ReturnType<typeof checkPreparedApplicationPage>>
+    Awaited<ReturnType<typeof checkPreparedApplicationPage>>
   >["preparedSnapshotProbe"];
   answerDependencies: ReturnType<typeof applicationAnswerDependencies>;
   jobs: JobStore;

@@ -1,5 +1,4 @@
 import type { ApplicationRow, JobDetail } from "@nestor/contracts";
-import { waitFor } from "./application-step-runner";
 import { readApplicationAdmission } from "./application-admission";
 import { refreshApplicationPostingAndResume } from "./application-posting-refresh";
 import { loadApplicationRunResume } from "./application-run-resume";
@@ -10,7 +9,7 @@ import { readApplicationRunHistory } from "./application-run-history";
 import { buildApplicationFlowInput } from "./application-flow-input";
 import type { ApplicationAttemptDependencies } from "./application-attempt-dependencies";
 
-export function* prepareApplicationAttempt(
+export async function prepareApplicationAttempt(
   attempt: { row: ApplicationRow; signal: AbortSignal },
   ports: Pick<
     ApplicationAttemptDependencies,
@@ -32,7 +31,7 @@ export function* prepareApplicationAttempt(
   >,
 ) {
   const { row } = attempt;
-  const candidate = yield* loadCandidateApplicationAttempt(attempt, ports);
+  const candidate = await loadCandidateApplicationAttempt(attempt, ports);
   if (!candidate) return;
   const {
     job,
@@ -44,7 +43,7 @@ export function* prepareApplicationAttempt(
     resumeFiles,
   } = candidate;
   let { previous } = resumeFiles;
-  const runSettingsResult = yield* loadApplicationRunSettings({
+  const runSettingsResult = await loadApplicationRunSettings({
     savedProfile,
     ...admission,
     job,
@@ -58,7 +57,7 @@ export function* prepareApplicationAttempt(
   });
   if (!runSettingsResult) return;
   const authority = { envelope: runSettingsResult.envelope };
-  const page = yield* continueApplicationPage({
+  const page = await continueApplicationPage({
     get previous() {
       return previous;
     },
@@ -74,7 +73,7 @@ export function* prepareApplicationAttempt(
   });
   if (!page) return;
 
-  const attachments = yield* readApplicationRunAttachments({
+  const attachments = await readApplicationRunAttachments({
     previous,
     keptPage: page.keptPage,
     ...ports,
@@ -86,7 +85,7 @@ export function* prepareApplicationAttempt(
     renderedResume: resumeFiles.renderedResume,
     artifact: resumeFiles.artifact,
   });
-  const history = yield* readApplicationRunHistory({
+  const history = await readApplicationRunHistory({
     ...ports,
     row,
     ...runSettingsResult,
@@ -135,7 +134,7 @@ export function* prepareApplicationAttempt(
   };
 }
 
-function* loadCandidateApplicationAttempt(
+async function loadCandidateApplicationAttempt(
   attempt: { row: ApplicationRow; signal: AbortSignal },
   ports: Pick<
     ApplicationAttemptDependencies,
@@ -169,7 +168,7 @@ function* loadCandidateApplicationAttempt(
     settings,
     searchPreferences,
     sourceInstructionArtifacts = [],
-  } = yield* waitFor(deps.readInputs());
+  } = await deps.readInputs();
   const admission = readApplicationAdmission({
     get resume() {
       return resume;
@@ -187,7 +186,7 @@ function* loadCandidateApplicationAttempt(
   if (!admission) return;
 
   if (
-    !(yield* refreshApplicationPostingAndResume({
+    !(await refreshApplicationPostingAndResume({
       ...admission,
       get job() {
         return job;
@@ -208,7 +207,7 @@ function* loadCandidateApplicationAttempt(
     }))
   )
     return;
-  const resumeFiles = yield* loadApplicationRunResume({
+  const resumeFiles = await loadApplicationRunResume({
     ...ports,
     ...attempt,
     ...admission,

@@ -7,7 +7,6 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { accessKind } from "./application-access-kind";
-import type { ApplicationStepResult } from "./application-step-runner";
 import { resolveApplicationSendReview } from "./application-final-review-snapshot";
 import { collectApplicationFinalQuestions } from "./application-final-questions";
 import type { readApplicationAdmission } from "./application-admission";
@@ -26,35 +25,35 @@ type ReadApplicationFinalResultInput = {
   signal: AbortSignal;
   sendState: ReturnType<typeof createSendState>;
   earlierSend: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["earlierSend"];
   identity: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["identity"];
   sendSnapshots: Map<
     string,
     NonNullable<ApplicationAttemptProgress["sends"]>[number]
   >;
   snapshotFor: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunHistory>>
+    Awaited<ReturnType<typeof readApplicationRunHistory>>
   >["snapshotFor"];
   formProgress: ReturnType<typeof createFormProgress>;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   row: ApplicationRow;
   confirmedProgress: ReturnType<typeof createConfirmedProgress>;
   profile: NonNullable<ReturnType<typeof readApplicationAdmission>>["profile"];
   job: JobDetail;
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   handoffReview: NonNullable<
     ReturnType<typeof createFormProgressWriter>
   >["handoffReview"];
   openQuestions: ReturnType<ApplicationStore["needsYou"]["openFactQuestions"]>;
   result: NonNullable<
-    ApplicationStepResult<ReturnType<typeof executeApplicationForm>>
+    Awaited<ReturnType<typeof executeApplicationForm>>
   >["result"];
   previousQuestions: Map<string, ApplyExecutionResult["questions"][number]>;
   applications: ApplicationStore;

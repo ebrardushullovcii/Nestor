@@ -8,7 +8,6 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { readApplicationAdmission } from "./application-admission";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { readApplicationRunAttachments } from "./application-run-attachments";
@@ -28,10 +27,10 @@ type RecordApplicationEligibilityFollowupInput = {
   applications: ApplicationStore;
   row: ApplicationRow;
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   origin: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["origin"];
   sanitizedResult: NonNullable<
     ReturnType<typeof sanitizeApplicationResult>
@@ -40,7 +39,7 @@ type RecordApplicationEligibilityFollowupInput = {
   closePage: (id: number, attempt: number) => Promise<void>;
 };
 
-export function* recordApplicationEligibilityFollowup(
+export async function recordApplicationEligibilityFollowup(
   state: RecordApplicationEligibilityFollowupInput,
 ) {
   const {
@@ -63,7 +62,7 @@ export function* recordApplicationEligibilityFollowup(
     let effectiveEligibilityConflictPolicy = eligibilityConflictPolicy;
     if (!isDailyRun && effectiveEligibilityConflictPolicy === "ask_once") {
       try {
-        const latestInputs = yield* waitFor(deps.readInputs());
+        const latestInputs = await deps.readInputs();
         const latestBehavior = AiBehaviorPreferenceSchema.parse(
           latestInputs.settings.aiBehavior ?? {},
         ).applying.eligibilityConflictBehavior;
@@ -140,7 +139,7 @@ export function* recordApplicationEligibilityFollowup(
           error: conflictSkipReason,
         });
       }
-      yield* waitFor(closePage(row.id, row.attempt));
+      await closePage(row.id, row.attempt);
       return;
     }
   }

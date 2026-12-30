@@ -10,7 +10,6 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import { randomUUID } from "node:crypto";
 import { toResumeJob } from "../resumes/write-resume";
 import type { ApplicationServiceDeps } from "./application-service-deps";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { readReceiptCheckInputs } from "./receipt-check-inputs";
 import type { bindReceiptCheckPage } from "./receipt-check-page";
@@ -18,48 +17,46 @@ import type { readReceiptCheckInstructions } from "./receipt-check-instructions"
 
 type BuildReceiptCheckFlowInputInput = {
   settings: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["settings"];
   identity: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["identity"];
   instructions: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInstructions>>
+    Awaited<ReturnType<typeof readReceiptCheckInstructions>>
   >["instructions"];
   job: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["job"];
   listingDiscovery: (job: JobDetail) => { label: string; url: string };
   profile: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["profile"];
   artifact: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["artifact"];
   retainedKey: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["retainedKey"];
   retainedUrl: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["retainedUrl"];
-  work: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
-  >["work"];
+  work: NonNullable<Awaited<ReturnType<typeof bindReceiptCheckPage>>>["work"];
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["target"];
   deps: ApplicationServiceDeps;
   allowedOrigins: NonNullable<
-    ApplicationStepResult<ReturnType<typeof bindReceiptCheckPage>>
+    Awaited<ReturnType<typeof bindReceiptCheckPage>>
   >["allowedOrigins"];
   applications: ApplicationStore;
   row: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["row"];
 };

@@ -1,16 +1,15 @@
 import { applicationIdentity } from "./application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationRow } from "@nestor/contracts";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
-export function* findPriorApplicationPage(state: {
+export async function findPriorApplicationPage(state: {
   browser: BrowserSessionRuntime;
   row: ApplicationRow;
   current: (row: ApplicationRow) => boolean;
   signal: AbortSignal;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
 }) {
   const { browser, row, current, signal, previous } = state;
@@ -19,11 +18,9 @@ export function* findPriorApplicationPage(state: {
   if (browser.hasApplicationPageBinding) {
     for (let attempt = row.attempt - 1; attempt >= 1; attempt -= 1) {
       if (
-        yield* waitFor(
-          browser.hasApplicationPageBinding(
-            "target_site",
-            applicationIdentity(row.id, attempt).resultId,
-          ),
+        await browser.hasApplicationPageBinding(
+          "target_site",
+          applicationIdentity(row.id, attempt).resultId,
         )
       ) {
         sourceAttempt = attempt;

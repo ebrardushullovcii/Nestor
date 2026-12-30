@@ -9,7 +9,6 @@ import type { JobStore } from "@nestor/db/job-store";
 import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
 import { formatSiteQuotaPauseReason } from "./pacing-and-quota";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunResume } from "./application-run-resume";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { readApplicationRunAttachments } from "./application-run-attachments";
@@ -22,7 +21,7 @@ type SaveFinalApplicationWorkInput = {
   row: ApplicationRow;
   jobs: JobStore;
   priorSubmittedAttempt: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["priorSubmittedAttempt"];
   priorSubmittedResume: NonNullable<
     ReturnType<typeof buildFinalApplicationWork>
@@ -32,19 +31,19 @@ type SaveFinalApplicationWorkInput = {
   >["priorSubmittedDetails"];
   applications: ApplicationStore;
   effectiveSubmitted: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["effectiveSubmitted"];
   profileDigest: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["profileDigest"];
   priorUncertainAttempt: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readEffectiveApplicationResult>>
+    Awaited<ReturnType<typeof readEffectiveApplicationResult>>
   >["priorUncertainAttempt"];
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["previous"];
   artifact: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunResume>>
+    Awaited<ReturnType<typeof loadApplicationRunResume>>
   >["artifact"];
   finalWorkExecution: NonNullable<
     ReturnType<typeof buildFinalApplicationWork>
@@ -53,7 +52,7 @@ type SaveFinalApplicationWorkInput = {
     ReturnType<typeof buildFinalApplicationWork>
   >["finalWorkReview"];
   envelope: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["envelope"];
   settledIds: NonNullable<
     ReturnType<typeof readApplicationFinalResult>
@@ -65,7 +64,7 @@ type SaveFinalApplicationWorkInput = {
     ReturnType<typeof sanitizeApplicationResult>
   >["sanitizedResult"];
   origin: NonNullable<
-    ApplicationStepResult<ReturnType<typeof readApplicationRunAttachments>>
+    Awaited<ReturnType<typeof readApplicationRunAttachments>>
   >["origin"];
   evidenceOptions: NonNullable<
     ReturnType<typeof sanitizeApplicationResult>

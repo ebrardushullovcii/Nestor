@@ -19,11 +19,10 @@ import {
 } from "../resumes/read-resume-listing";
 import { createBrowserPostingReader } from "../job-search/browser-listing-read";
 import { readPriorApplicationVerdict } from "./prior-application-verdict";
-import { waitFor } from "./application-step-runner";
 
 import type { RefreshApplicationPostingAndResumeInput } from "./application-posting-refresh-input";
 
-export function* readLiveApplicationPosting(
+export async function readLiveApplicationPosting(
   state: RefreshApplicationPostingAndResumeInput,
 ) {
   const {
@@ -37,42 +36,39 @@ export function* readLiveApplicationPosting(
     signal,
   } = state;
   try {
-    state.job = yield* waitFor(
-      createResumeListingReader({
-        store: jobs,
-        resumes,
-        ...(browser.runAgentDiscovery
-          ? {
-              readPosting: createBrowserPostingReader({
-                browserRuntime: browser,
-                aiClient: deps.aiClient,
-                readInputs: () => deps.readInputs(),
-                readHttpPage: getHttpPageReader(),
-                readCompanyHistory: (company) =>
-                  readFitCompanyApplicationHistory(jobs, [company]).get(
-                    normalizeEmployerKey(company),
-                  ),
-                readSameUrlSendLedgerMatches: (urls) =>
-                  readSameUrlSendLedgerMatches(jobs, {
-                    urls,
-                    excludeApplicationId: row.id,
-                  }),
-                readSavedAnswers: () => readSavedFitAnswers(jobs),
-                readCountryOptionFallbacks: (currentCountry) =>
-                  readSavedCountryOptionFallbacks(jobs, currentCountry),
-                resolveEligibilityConflictPolicy: () =>
-                  eligibilityConflictPolicy,
-                readPriorApplication: readPriorApplicationVerdict({
-                  jobs,
-                  row,
+    state.job = await createResumeListingReader({
+      store: jobs,
+      resumes,
+      ...(browser.runAgentDiscovery
+        ? {
+            readPosting: createBrowserPostingReader({
+              browserRuntime: browser,
+              aiClient: deps.aiClient,
+              readInputs: () => deps.readInputs(),
+              readHttpPage: getHttpPageReader(),
+              readCompanyHistory: (company) =>
+                readFitCompanyApplicationHistory(jobs, [company]).get(
+                  normalizeEmployerKey(company),
+                ),
+              readSameUrlSendLedgerMatches: (urls) =>
+                readSameUrlSendLedgerMatches(jobs, {
+                  urls,
+                  excludeApplicationId: row.id,
                 }),
+              readSavedAnswers: () => readSavedFitAnswers(jobs),
+              readCountryOptionFallbacks: (currentCountry) =>
+                readSavedCountryOptionFallbacks(jobs, currentCountry),
+              resolveEligibilityConflictPolicy: () => eligibilityConflictPolicy,
+              readPriorApplication: readPriorApplicationVerdict({
+                jobs,
+                row,
               }),
-            }
-          : {}),
-      })(state.job, signal, {
-        fallbackToSavedOnReadError: true,
-      }),
-    );
+            }),
+          }
+        : {}),
+    })(state.job, signal, {
+      fallbackToSavedOnReadError: true,
+    });
   } catch (error) {
     return handlePostingRefreshFailure(state, error);
   }

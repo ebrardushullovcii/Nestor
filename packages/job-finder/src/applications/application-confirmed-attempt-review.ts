@@ -12,7 +12,6 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
 import type { applicationAnswerDependencies } from "./answer-dependencies";
-import type { ApplicationStepResult } from "./application-step-runner";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
 type BuildEarlierConfirmedAttemptWorkInput = {
@@ -24,7 +23,7 @@ type BuildEarlierConfirmedAttemptWorkInput = {
     ApplicationStore["earlierAttemptProgress"]
   >;
   previous: NonNullable<
-    ApplicationStepResult<ReturnType<typeof verifyApplicationPreparedResume>>
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
   >["previous"];
   snapshotFor: (
     send: SubmissionOutcomeRecord,

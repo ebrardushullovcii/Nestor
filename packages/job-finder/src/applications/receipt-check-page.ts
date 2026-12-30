@@ -2,27 +2,26 @@ import { applicationIdentity } from "./application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import { applicationPageUrl, type ApplicationRow } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { readReceiptCheckInputs } from "./receipt-check-inputs";
 
 type BindReceiptCheckPageInput = {
   applications: ApplicationStore;
   row: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["row"];
   job: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckInputs>>,
+    Awaited<ReturnType<typeof readReceiptCheckInputs>>,
     { completed: unknown }
   >["job"];
   earlierSend: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["earlierSend"];
   browser: BrowserSessionRuntime;
   identity: Exclude<
-    ApplicationStepResult<ReturnType<typeof readReceiptCheckHistory>>,
+    Awaited<ReturnType<typeof readReceiptCheckHistory>>,
     { completed: unknown }
   >["identity"];
   findLiveRetainedAttempt: (
@@ -32,7 +31,7 @@ type BindReceiptCheckPageInput = {
   ) => Promise<number | null>;
 };
 
-export function* bindReceiptCheckPage(state: BindReceiptCheckPageInput) {
+export async function bindReceiptCheckPage(state: BindReceiptCheckPageInput) {
   const {
     applications,
     row,
@@ -63,17 +62,13 @@ export function* bindReceiptCheckPage(state: BindReceiptCheckPageInput) {
       addAllowedOrigin(entry.destination.origin);
     }
   }
-  let retainedAttempt: number | null = (yield* waitFor(
-    browser
-      .hasApplicationPageBinding?.("target_site", identity.resultId)
-      .catch(() => false),
-  ))
+  let retainedAttempt: number | null = (await browser
+    .hasApplicationPageBinding?.("target_site", identity.resultId)
+    .catch(() => false))
     ? row.attempt
     : null;
   if (retainedAttempt === null && row.attempt > 1) {
-    retainedAttempt = yield* waitFor(
-      findLiveRetainedAttempt(row, work, row.attempt - 1),
-    );
+    retainedAttempt = await findLiveRetainedAttempt(row, work, row.attempt - 1);
   }
   const retainedKey =
     retainedAttempt !== null
@@ -84,9 +79,8 @@ export function* bindReceiptCheckPage(state: BindReceiptCheckPageInput) {
   if (usedRetainedPage && browser.readApplicationPageBinding) {
     try {
       retainedUrl =
-        (yield* waitFor(
-          browser.readApplicationPageBinding("target_site", retainedKey),
-        ))?.url ?? undefined;
+        (await browser.readApplicationPageBinding("target_site", retainedKey))
+          ?.url ?? undefined;
     } catch {
       // A native tab held or parked by the person (or detached/closed right
       // before the check) cannot be bound as an automation continuation page.

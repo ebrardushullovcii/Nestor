@@ -1,5 +1,4 @@
 import { resolveProfileResumeLevel } from "../resumes/write-resume";
-import { waitFor } from "./application-step-runner";
 
 import type { RefreshApplicationPostingAndResumeInput } from "./application-posting-refresh-input";
 import { readLiveApplicationPosting } from "./application-live-posting";
@@ -8,7 +7,7 @@ import {
   rewriteLegacyApplicationResume,
 } from "./application-resume-writes";
 
-export function* refreshApplicationPostingAndResume(
+export async function refreshApplicationPostingAndResume(
   state: RefreshApplicationPostingAndResumeInput,
 ) {
   const {
@@ -25,8 +24,8 @@ export function* refreshApplicationPostingAndResume(
     (needsOnDemandResume && targetLevel !== "original") ||
     needsLegacyRewrite
   ) {
-    if (!(yield* readLiveApplicationPosting(state))) return;
-    const freshInputs = yield* waitFor(deps.readInputs());
+    if (!(await readLiveApplicationPosting(state))) return;
+    const freshInputs = await deps.readInputs();
     signal.throwIfAborted();
     if (!current(row)) return;
     const writeProfile = freshInputs.profile;
@@ -43,8 +42,8 @@ export function* refreshApplicationPostingAndResume(
       freshTargetLevel,
     };
     if (needsOnDemandResume) {
-      if (!(yield* writeApplicationResumeOnDemand(state, inputs))) return;
-    } else if (!(yield* rewriteLegacyApplicationResume(state, inputs))) {
+      if (!(await writeApplicationResumeOnDemand(state, inputs))) return;
+    } else if (!(await rewriteLegacyApplicationResume(state, inputs))) {
       return;
     }
   }

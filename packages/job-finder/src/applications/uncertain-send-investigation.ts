@@ -18,7 +18,6 @@ import type { originalProfileResume } from "../applying/agent-application-prepar
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { createLifecycleState } from "./application-workers";
 import { readReceiptCheckObservations } from "./application-receipt-handoff";
-import { waitFor, runApplicationSteps } from "./application-step-runner";
 import { readReceiptCheckHistory } from "./receipt-check-history";
 import { readReceiptCheckInputs } from "./receipt-check-inputs";
 import { bindReceiptCheckPage } from "./receipt-check-page";
@@ -81,13 +80,11 @@ export function createUncertainSendInvestigation(
       signal: AbortSignal,
       options: ReceiptCheckOptions,
     ): Promise<CheckUncertainSendResult> {
-      return runApplicationSteps(
-        checkUncertainSendSteps(ports, id, signal, options),
-      );
+      return checkUncertainSendSteps(ports, id, signal, options);
     },
   };
 }
-function* prepareReceiptInvestigation(
+async function prepareReceiptInvestigation(
   ports: CreateUncertainSendInvestigationInput,
   id: number,
 ) {
@@ -103,10 +100,10 @@ function* prepareReceiptInvestigation(
     accountSiteFor,
     listingDiscovery,
   } = ports;
-  const history = yield* readReceiptCheckHistory({ applications, id, deps });
+  const history = await readReceiptCheckHistory({ applications, id, deps });
   if (history.completed !== undefined) return { completed: history.completed };
 
-  const inputs = yield* readReceiptCheckInputs({
+  const inputs = await readReceiptCheckInputs({
     jobs,
     ...history,
     get browserReady() {
@@ -131,7 +128,7 @@ function* prepareReceiptInvestigation(
     retainedKey,
     usedRetainedPage: canUseRetainedPage,
     retainedUrl,
-  } = yield* bindReceiptCheckPage({
+  } = await bindReceiptCheckPage({
     applications,
     ...history,
     job: inputs.job,
@@ -144,7 +141,7 @@ function* prepareReceiptInvestigation(
     ...history,
     addAllowedOrigin,
   });
-  const instructions = yield* readReceiptCheckInstructions({
+  const instructions = await readReceiptCheckInstructions({
     sourceFor,
     ...inputs,
     accountSiteFor,
@@ -181,12 +178,12 @@ function* prepareReceiptInvestigation(
     target,
   };
 }
-function* checkUncertainSendSteps(
+async function checkUncertainSendSteps(
   ports: CreateUncertainSendInvestigationInput,
   id: number,
   signal: AbortSignal,
   options: ReceiptCheckOptions,
-): Generator<unknown, CheckUncertainSendResult, unknown> {
+): Promise<CheckUncertainSendResult> {
   const {
     applications,
     jobs,
@@ -197,7 +194,7 @@ function* checkUncertainSendSteps(
     closePage,
     onError,
   } = ports;
-  const prepared = yield* prepareReceiptInvestigation(ports, id);
+  const prepared = await prepareReceiptInvestigation(ports, id);
   if (prepared.completed !== undefined) return prepared.completed;
   const {
     history,
@@ -287,7 +284,7 @@ function* checkUncertainSendSteps(
     },
   });
   try {
-    const { result } = yield* runReceiptCheckBrowserFlow({
+    const { result } = await runReceiptCheckBrowserFlow({
       runCheckFlow,
       get usedRetainedPage() {
         return usedRetainedPage;
@@ -302,7 +299,7 @@ function* checkUncertainSendSteps(
       },
       superseded,
     });
-    return yield* finishReceiptCheckInvestigation({
+    return await finishReceiptCheckInvestigation({
       signal,
       checkedSummary,
       result,
@@ -319,11 +316,9 @@ function* checkUncertainSendSteps(
     });
   } finally {
     if (!usedRetainedPage) {
-      yield* waitFor(
-        browser
-          .releaseApplicationPageBinding?.("target_site", flowInput.checkKey)
-          .catch(onError),
-      );
+      await browser
+        .releaseApplicationPageBinding?.("target_site", flowInput.checkKey)
+        .catch(onError);
     }
   }
 }

@@ -5,7 +5,6 @@ import {
   readApplicationHandoffBlockers,
   recordApplicationHandoffBlocker,
 } from "./application-handoff-blockers";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { loadApplicationRunSettings } from "./application-run-settings";
 import type { executeApplicationForm } from "./application-form-execution";
 import type { readApplicationFinalResult } from "./application-final-result";
@@ -14,10 +13,10 @@ import type { createFormProgress } from "./application-attempt-state";
 
 type FinishApplicationAccessFollowupInput = {
   retainedTechnicalFailure: NonNullable<
-    ApplicationStepResult<ReturnType<typeof finishFailedApplicationResult>>
+    Awaited<ReturnType<typeof finishFailedApplicationResult>>
   >["retainedTechnicalFailure"];
   finishTechnicalFailure: NonNullable<
-    ApplicationStepResult<ReturnType<typeof finishFailedApplicationResult>>
+    Awaited<ReturnType<typeof finishFailedApplicationResult>>
   >["finishTechnicalFailure"];
   prepared: NonNullable<
     ReturnType<typeof readApplicationFinalResult>
@@ -25,10 +24,10 @@ type FinishApplicationAccessFollowupInput = {
   applications: ApplicationStore;
   row: ApplicationRow;
   result: NonNullable<
-    ApplicationStepResult<ReturnType<typeof executeApplicationForm>>
+    Awaited<ReturnType<typeof executeApplicationForm>>
   >["result"];
   target: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["target"];
   snapshot: NonNullable<
     ReturnType<typeof readApplicationFinalResult>
@@ -39,12 +38,12 @@ type FinishApplicationAccessFollowupInput = {
   closePage: (id: number, attempt: number) => Promise<void>;
   waiting: Map<number, number>;
   reviewRefill: NonNullable<
-    ApplicationStepResult<ReturnType<typeof loadApplicationRunSettings>>
+    Awaited<ReturnType<typeof loadApplicationRunSettings>>
   >["reviewRefill"];
   showAccessPage: (row: ApplicationRow) => Promise<void>;
 };
 
-export function* finishApplicationAccessFollowup(
+export async function finishApplicationAccessFollowup(
   state: FinishApplicationAccessFollowupInput,
 ) {
   const {
@@ -65,7 +64,7 @@ export function* finishApplicationAccessFollowup(
   } = state;
 
   if (retainedTechnicalFailure) {
-    yield* waitFor(finishTechnicalFailure());
+    await finishTechnicalFailure();
     return;
   }
   // The raw engine's typed blockers distinguish access steps from technical failures.
@@ -93,7 +92,7 @@ export function* finishApplicationAccessFollowup(
   if (ownBrowser) {
     // Own-browser handoffs send the person to their external Chrome with the
     // answer sheet; close the blocked embedded tab and its subframes now.
-    yield* waitFor(closePage(row.id, row.attempt));
+    await closePage(row.id, row.attempt);
     return;
   }
   if (result.state === "paused")
@@ -108,7 +107,7 @@ export function* finishApplicationAccessFollowup(
         applications.needsYou.accessForApplication(row.id).length &&
         !applications.isQuietNeedsYou(row.id))
     ) {
-      yield* waitFor(showAccessPage(row));
+      await showAccessPage(row);
     }
     return;
   }

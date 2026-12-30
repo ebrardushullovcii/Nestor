@@ -16,7 +16,6 @@ import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import { formatLocalClockWithOffset } from "./application-form-instructions";
-import { runApplicationSteps } from "./application-step-runner";
 import { lookupPreparationSend } from "./preparation-send-lookup";
 import { recordPreparationWithoutArmedSend } from "./preparation-send-no-ledger";
 import { validatePreparationReceiptRevision } from "./preparation-send-validation";
@@ -109,122 +108,120 @@ export function createApplicationPreparationSendReport(
     sendSnapshots,
   } = state;
 
-  return (decision) =>
-    runApplicationSteps(
-      (function* () {
-        signal.throwIfAborted();
-        captureMailboxProvenance();
-        const sanitizedEvidence = sanitizeDurableMailboxEvidence(
-          decision.evidence,
-          durableEvidenceOptions(),
-        );
-        const requestedReceiptCheckAt =
-          decision.outcome === "uncertain" && decision.receiptCheck
-            ? Date.parse(decision.receiptCheck.checkAt)
-            : Number.NaN;
-        const applyScheduledReceiptCheck = (
-          receipt: SubmissionOutcomeRecord,
-        ): string => {
-          if (
-            decision.outcome === "uncertain" &&
-            receipt.outcome === "outcome_uncertain" &&
-            !isWaitingSendOutcome(receipt) &&
-            Number.isFinite(requestedReceiptCheckAt)
-          ) {
-            applications.scheduleReceiptCheck(row.id, row.attempt, {
-              checkAt: requestedReceiptCheckAt,
-            });
-            scheduledCheckSendIds.add(receipt.idempotencyKey);
-            return ` Scheduled an automatic verification-only receipt check for ${new Date(requestedReceiptCheckAt).toISOString()} (local ${formatLocalClockWithOffset(new Date(requestedReceiptCheckAt))}); this send will never be replayed.`;
-          }
-          if (
-            (decision.outcome === "confirmed" ||
-              decision.outcome === "failed") &&
-            scheduledCheckSendIds.delete(receipt.idempotencyKey) &&
-            scheduledCheckSendIds.size === 0 &&
-            !offline()
-          ) {
-            applications.finishReceiptCheck(row.id, row.attempt);
-          }
-          return "";
-        };
-        const lookup = yield* lookupPreparationSend({
-          identity,
-          decision,
-          deps,
-          readSendHistory,
-        });
-        const recordPreparationWithoutArmedSendResult =
-          yield* recordPreparationWithoutArmedSend({
-            ...lookup,
-            decision,
-            recordPrePressSnapshot,
-            identity,
-            row,
-            get envelope() {
-              return state.envelope;
-            },
-            mode,
-            resumeForPress,
-            artifact,
-            reviewForPress,
-            sanitizedEvidence,
-            target,
-            job,
-            retainSend,
-            persistConfirmedSubmissionDetails,
-            applications,
-            applyScheduledReceiptCheck,
-          });
-        if (recordPreparationWithoutArmedSendResult.completed !== undefined)
-          return recordPreparationWithoutArmedSendResult.completed;
-
-        const validatePreparationReceiptRevisionResult =
-          validatePreparationReceiptRevision({
-            ...lookup,
-            identity,
-            row,
-            decision,
-            retainSend,
-            recordPrePressSnapshot,
-            persistConfirmedSubmissionDetails,
-            applyScheduledReceiptCheck,
-          });
-        if (validatePreparationReceiptRevisionResult.completed !== undefined)
-          return validatePreparationReceiptRevisionResult.completed;
-        const { outcome, reason } = validatePreparationReceiptRevisionResult;
-        const { receipt, at } = buildPreparationReceiptRevision({
-          previous: lookup.previous!,
-          identity,
-          formProgress: state.formProgress,
-          decision,
-          recordPrePressSnapshot,
-          snapshotFor,
-          target,
-          job,
-          sendSnapshots,
-          inferredSend: lookup.inferredSend,
-          reportOutcomeId: lookup.reportOutcomeId,
-          outcome,
-          sanitizedEvidence,
-          reason,
-        });
-        return (yield* commitPreparationReceiptRevision({
-          repository: lookup.repository,
-          previous: lookup.previous!,
-          ledger: lookup.ledger!,
-          at,
-          receipt,
-          retainSend,
-          decision,
-          identity,
-          recordPrePressSnapshot,
-          persistConfirmedSubmissionDetails,
-          applications,
-          row,
-          applyScheduledReceiptCheck,
-          sanitizedEvidence,
-        })).completed;
-      })(),
+  return async (decision) => {
+    signal.throwIfAborted();
+    captureMailboxProvenance();
+    const sanitizedEvidence = sanitizeDurableMailboxEvidence(
+      decision.evidence,
+      durableEvidenceOptions(),
     );
+    const requestedReceiptCheckAt =
+      decision.outcome === "uncertain" && decision.receiptCheck
+        ? Date.parse(decision.receiptCheck.checkAt)
+        : Number.NaN;
+    const applyScheduledReceiptCheck = (
+      receipt: SubmissionOutcomeRecord,
+    ): string => {
+      if (
+        decision.outcome === "uncertain" &&
+        receipt.outcome === "outcome_uncertain" &&
+        !isWaitingSendOutcome(receipt) &&
+        Number.isFinite(requestedReceiptCheckAt)
+      ) {
+        applications.scheduleReceiptCheck(row.id, row.attempt, {
+          checkAt: requestedReceiptCheckAt,
+        });
+        scheduledCheckSendIds.add(receipt.idempotencyKey);
+        return ` Scheduled an automatic verification-only receipt check for ${new Date(requestedReceiptCheckAt).toISOString()} (local ${formatLocalClockWithOffset(new Date(requestedReceiptCheckAt))}); this send will never be replayed.`;
+      }
+      if (
+        (decision.outcome === "confirmed" || decision.outcome === "failed") &&
+        scheduledCheckSendIds.delete(receipt.idempotencyKey) &&
+        scheduledCheckSendIds.size === 0 &&
+        !offline()
+      ) {
+        applications.finishReceiptCheck(row.id, row.attempt);
+      }
+      return "";
+    };
+    const lookup = await lookupPreparationSend({
+      identity,
+      decision,
+      deps,
+      readSendHistory,
+    });
+    const recordPreparationWithoutArmedSendResult =
+      await recordPreparationWithoutArmedSend({
+        ...lookup,
+        decision,
+        recordPrePressSnapshot,
+        identity,
+        row,
+        get envelope() {
+          return state.envelope;
+        },
+        mode,
+        resumeForPress,
+        artifact,
+        reviewForPress,
+        sanitizedEvidence,
+        target,
+        job,
+        retainSend,
+        persistConfirmedSubmissionDetails,
+        applications,
+        applyScheduledReceiptCheck,
+      });
+    if (recordPreparationWithoutArmedSendResult.completed !== undefined)
+      return recordPreparationWithoutArmedSendResult.completed;
+
+    const validatePreparationReceiptRevisionResult =
+      validatePreparationReceiptRevision({
+        ...lookup,
+        identity,
+        row,
+        decision,
+        retainSend,
+        recordPrePressSnapshot,
+        persistConfirmedSubmissionDetails,
+        applyScheduledReceiptCheck,
+      });
+    if (validatePreparationReceiptRevisionResult.completed !== undefined)
+      return validatePreparationReceiptRevisionResult.completed;
+    const { outcome, reason } = validatePreparationReceiptRevisionResult;
+    const { receipt, at } = buildPreparationReceiptRevision({
+      previous: lookup.previous!,
+      identity,
+      formProgress: state.formProgress,
+      decision,
+      recordPrePressSnapshot,
+      snapshotFor,
+      target,
+      job,
+      sendSnapshots,
+      inferredSend: lookup.inferredSend,
+      reportOutcomeId: lookup.reportOutcomeId,
+      outcome,
+      sanitizedEvidence,
+      reason,
+    });
+    return (
+      await commitPreparationReceiptRevision({
+        repository: lookup.repository,
+        previous: lookup.previous!,
+        ledger: lookup.ledger!,
+        at,
+        receipt,
+        retainSend,
+        decision,
+        identity,
+        recordPrePressSnapshot,
+        persistConfirmedSubmissionDetails,
+        applications,
+        row,
+        applyScheduledReceiptCheck,
+        sanitizedEvidence,
+      })
+    ).completed;
+  };
 }

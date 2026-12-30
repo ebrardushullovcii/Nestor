@@ -13,7 +13,6 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import { formatSiteQuotaPauseReason } from "./pacing-and-quota";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import { waitFor } from "./application-step-runner";
 import type { createFormProgress } from "./application-attempt-state";
 
 type FinishReadyApplicationResultInput = {
@@ -48,7 +47,7 @@ type FinishReadyApplicationResultInput = {
   onError: (error: unknown) => void;
 };
 
-export function* finishReadyApplicationResult(
+export async function finishReadyApplicationResult(
   state: FinishReadyApplicationResultInput,
 ) {
   const {
@@ -81,7 +80,7 @@ export function* finishReadyApplicationResult(
       state: "stopped",
       error: formatSiteQuotaPauseReason(recordedSiteQuotaCooldown),
     });
-    yield* waitFor(closePage(row.id, row.attempt));
+    await closePage(row.id, row.attempt);
     return;
   }
   if (!recordedSend && !matchesCurrentApprovedAggressive(row.jobId, artifact)) {
@@ -91,21 +90,19 @@ export function* finishReadyApplicationResult(
       state: "stopped",
       error: AGGRESSIVE_APPROVAL_REQUIRED_ERROR,
     });
-    yield* waitFor(closePage(row.id, row.attempt));
+    await closePage(row.id, row.attempt);
     return;
   }
   if (prepared?.readyToSend) {
-    yield* waitFor(
-      send({
-        row,
-        artifact,
-        original: envelope,
-        profileDigest,
-        signal,
-        personClicked: false,
-        decision: prepared.readyToSend,
-      }),
-    );
+    await send({
+      row,
+      artifact,
+      original: envelope,
+      profileDigest,
+      signal,
+      personClicked: false,
+      decision: prepared.readyToSend,
+    });
   } else {
     function hasReviewableForm() {
       return Boolean(
@@ -137,25 +134,21 @@ export function* finishReadyApplicationResult(
         state: "stopped",
         error: readUnsentPreparationReason(),
       });
-      yield* waitFor(closePage(row.id, row.attempt));
+      await closePage(row.id, row.attempt);
       return;
     }
     // Fill in for me leaves the send to the person: its finish is the
     // run's summary, already saved with its execution, never an error. A
     // Send for me run that finished without sending keeps why it waits.
-    yield* waitFor(
-      leaveForPerson(
-        row,
-        sends
-          ? `The model finished without sending: ${sanitizedResult.detail}`
-          : undefined,
-      ),
+    await leaveForPerson(
+      row,
+      sends
+        ? `The model finished without sending: ${sanitizedResult.detail}`
+        : undefined,
     );
     if (reviewRefill && applications.getApplication(row.id)?.state === "ready")
-      yield* waitFor(
-        browser
-          .focusRetainedApplicationPage?.("target_site", identity.resultId)
-          .catch(onError),
-      );
+      await browser
+        .focusRetainedApplicationPage?.("target_site", identity.resultId)
+        .catch(onError);
   }
 }

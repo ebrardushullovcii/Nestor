@@ -14,12 +14,11 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import type { createApplyFormPreparer } from "../applying/agent-application-preparation";
 import { recordReportedSend } from "../applying/record-reported-send";
 import { traceVerificationOutcome } from "./application-verification-trace";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 
 type RecordPreparationWithoutArmedSendInput = {
   ledger: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["ledger"];
   decision: Parameters<
     NonNullable<
@@ -33,10 +32,10 @@ type RecordPreparationWithoutArmedSendInput = {
     review?: ApplicationReviewCard,
   ) => void;
   reportedKey: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["reportedKey"];
   repository: NonNullable<
-    ApplicationStepResult<ReturnType<typeof lookupPreparationSend>>
+    Awaited<ReturnType<typeof lookupPreparationSend>>
   >["repository"];
   identity: ReturnType<typeof applicationIdentity>;
   row: ApplicationRow;
@@ -64,7 +63,7 @@ type RecordPreparationWithoutArmedSendInput = {
   applyScheduledReceiptCheck: (receipt: SubmissionOutcomeRecord) => string;
 };
 
-export function* recordPreparationWithoutArmedSend(
+export async function recordPreparationWithoutArmedSend(
   state: RecordPreparationWithoutArmedSendInput,
 ) {
   const {
@@ -96,36 +95,32 @@ export function* recordPreparationWithoutArmedSend(
     if (decision.outcome === "confirmed" && decision.prePressSnapshot) {
       recordPrePressSnapshot(reportedKey, decision.prePressSnapshot, reportAt);
     }
-    const recorded = yield* waitFor(
-      recordReportedSend({
-        repository,
-        lineage: {
-          ...identity,
-          jobId: String(row.jobId),
-          campaignId: null,
-        },
-        envelope: state.envelope,
-        mode,
-        resumeBytes: yield* waitFor(
-          resumeForPress(
-            row,
-            artifact,
-            decision.prePressSnapshot
-              ? reviewForPress(decision.prePressSnapshot, reportAt).attachments
-              : undefined,
-          ).loadBytes(),
-        ),
-        decision: {
-          ...decision,
-          evidence: sanitizedEvidence,
-          sendCallId: reportedKey,
-          pageUrl: resolveSafeSendDestinationUrl(decision.pageUrl, target, [
-            job.url,
-          ]).toString(),
-        },
-        now: reportAt,
-      }),
-    );
+    const recorded = await recordReportedSend({
+      repository,
+      lineage: {
+        ...identity,
+        jobId: String(row.jobId),
+        campaignId: null,
+      },
+      envelope: state.envelope,
+      mode,
+      resumeBytes: await resumeForPress(
+        row,
+        artifact,
+        decision.prePressSnapshot
+          ? reviewForPress(decision.prePressSnapshot, reportAt).attachments
+          : undefined,
+      ).loadBytes(),
+      decision: {
+        ...decision,
+        evidence: sanitizedEvidence,
+        sendCallId: reportedKey,
+        pageUrl: resolveSafeSendDestinationUrl(decision.pageUrl, target, [
+          job.url,
+        ]).toString(),
+      },
+      now: reportAt,
+    });
     const receipt = "outcome" in recorded ? recorded.outcome : null;
     if (!receipt)
       return {

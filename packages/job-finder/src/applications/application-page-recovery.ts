@@ -2,13 +2,12 @@ import { applicationIdentity } from "./application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationRow } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { waitFor, type ApplicationStepResult } from "./application-step-runner";
 import type { transferPriorApplicationPage } from "./application-page-transfer";
 
 type RecoverPriorApplicationPageInput = {
   browser: BrowserSessionRuntime;
   sourceKey: NonNullable<
-    ApplicationStepResult<ReturnType<typeof transferPriorApplicationPage>>
+    Awaited<ReturnType<typeof transferPriorApplicationPage>>
   >["sourceKey"];
   current: (row: ApplicationRow) => boolean;
   row: ApplicationRow;
@@ -18,7 +17,7 @@ type RecoverPriorApplicationPageInput = {
   applications: ApplicationStore;
 };
 
-export function* recoverPriorApplicationPage(
+export async function recoverPriorApplicationPage(
   state: RecoverPriorApplicationPageInput,
 ) {
   const {
@@ -32,28 +31,22 @@ export function* recoverPriorApplicationPage(
     applications,
   } = state;
 
-  const sourcePageState = yield* waitFor(
-    browser
-      .getApplicationPageState?.("target_site", sourceKey)
-      .catch(() => null),
-  );
+  const sourcePageState = await browser
+    .getApplicationPageState?.("target_site", sourceKey)
+    .catch(() => null);
   if (sourcePageState?.state === "reopenable") {
     // A saved/hibernated snapshot with no live open tab cannot hold a
     // person's Send press. Release the failed snapshot and fall through
     // to fresh preparation or prepared-snapshot replay.
-    yield* waitFor(
-      browser
-        .releaseApplicationPageBinding?.("target_site", sourceKey)
-        .catch(() => undefined),
-    );
+    await browser
+      .releaseApplicationPageBinding?.("target_site", sourceKey)
+      .catch(() => undefined);
     if (!current(row) || signal.aborted) return;
     let remaining: number | null = null;
     for (let attempt = sourceAttempt - 1; attempt >= 1; attempt -= 1) {
-      const live = yield* waitFor(
-        browser.hasApplicationPageBinding?.(
-          "target_site",
-          applicationIdentity(row.id, attempt).resultId,
-        ),
+      const live = await browser.hasApplicationPageBinding?.(
+        "target_site",
+        applicationIdentity(row.id, attempt).resultId,
       );
       if (!current(row) || signal.aborted) return;
       if (live) {
@@ -63,15 +56,13 @@ export function* recoverPriorApplicationPage(
     }
     return { remaining };
   }
-  const adopted = yield* waitFor(
-    browser
-      .adoptApplicationPageOwnership?.(
-        "target_site",
-        sourceKey,
-        identity.resultId,
-      )
-      .catch(() => false),
-  );
+  const adopted = await browser
+    .adoptApplicationPageOwnership?.(
+      "target_site",
+      sourceKey,
+      identity.resultId,
+    )
+    .catch(() => false);
   if (!current(row) || signal.aborted) return;
   if (!adopted) {
     applications.finishPreparation({
