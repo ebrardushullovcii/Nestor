@@ -175,7 +175,8 @@ export function ApplyingWritingChoices({
       >
         <ToggleField
           checked={applying.representMe}
-          description="Let Nestor write personal answers in your voice, including prompts asking for your own words. When off, those prompts wait for you. Routine fields and enabled agreements stay active. Nestor answers AI-use questions honestly and leaves required human-only responses and false no-AI declarations for you."
+          description="Nestor writes personal answers in your voice, including prompts asking for your own words. When off, those wait for you."
+          hint="Routine fields and enabled agreements stay active. Nestor answers AI-use questions honestly and leaves required human-only responses and false no-AI declarations for you."
           label="Let Nestor represent me"
           onCheckedChange={(representMe) =>
             editApplying(() => ({ representMe }))
@@ -189,7 +190,8 @@ export function ApplyingWritingChoices({
       >
         <ToggleField
           checked={applying.workHistoryComplete}
-          description="Your original CV and Profile list every employer you have worked for. When a form asks whether you have worked at a company that isn’t there, Nestor answers No instead of asking you. Past applications, interviews and referrals are still asked separately."
+          description="When a form asks if you worked at a company that isn’t in your CV or Profile, Nestor answers No instead of asking you."
+          hint="Turn this on only if your original CV and Profile list every employer you have worked for. Past applications, interviews and referrals are still asked separately."
           label="My CV history is complete — answer No for unlisted employers"
           onCheckedChange={(workHistoryComplete) =>
             editApplying(() => ({ workHistoryComplete }))

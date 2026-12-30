@@ -3,12 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { dayName } from "@renderer/lib/day-names";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
-import {
-  ArrowRight,
-  CalendarClock,
-  ClipboardList,
-  MessagesSquare,
-} from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
   describeDue,
@@ -18,63 +13,51 @@ import {
 } from "../application-detail/tracker-format";
 import { plural } from "../lists";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
-import { PANEL } from "./home-panel";
+import { PANEL, PANEL_SUBTITLE, PANEL_TITLE } from "./home-panel";
 import { WarningDot } from "./home-warning-dot";
 
-export function UpcomingHeader({
-  interviews = 0,
-  awaitingOutcome = 0,
-}: {
-  interviews?: number;
-  awaitingOutcome?: number;
-}) {
+export function UpcomingHeader({ interviews = 0 }: { interviews?: number }) {
   return (
-    <div className="mb-2 flex items-start gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-        <h2
-          className="inline-flex min-h-6 items-center text-sm font-semibold text-(--text-headline)"
-          id="home-upcoming"
-        >
+    <>
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className={PANEL_TITLE} id="home-upcoming">
           Coming up
         </h2>
-        {interviews > 0 ? (
-          <Link
-            className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:underline focus-ring"
-            to={JOB_FINDER_ROUTE_PATHS.schedule}
-          >
-            {plural(interviews, "interview")} this week
-          </Link>
-        ) : null}
-        {awaitingOutcome > 0 ? (
-          <Link
-            className="inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) tabular-nums text-foreground-soft hover:text-foreground hover:underline focus-ring"
-            to={JOB_FINDER_ROUTE_PATHS.schedule}
-          >
-            {awaitingOutcome.toLocaleString()} awaiting outcome
-          </Link>
-        ) : null}
-      </div>
-      <Button asChild className="ml-auto" size="xs" variant="ghost">
-        <Link to={JOB_FINDER_ROUTE_PATHS.schedule}>
-          View schedule
-          <ArrowRight aria-hidden />
+        <Link
+          className="-my-1 inline-flex min-h-6 items-center rounded-(--radius-small) text-(length:--text-small) font-medium text-(--link) hover:underline focus-ring"
+          to={JOB_FINDER_ROUTE_PATHS.schedule}
+        >
+          Schedule
         </Link>
-      </Button>
-    </div>
+      </div>
+      {interviews > 0 ? (
+        <p className={cn(PANEL_SUBTITLE, "mt-1")}>
+          {plural(interviews, "interview")} this week
+        </p>
+      ) : null}
+    </>
   );
 }
-
-const UPCOMING_ICONS = {
-  interview: MessagesSquare,
-  assessment: ClipboardList,
-  reminder: CalendarClock,
-};
 
 function dateOnlyDue(item: HomeUpcoming, now: number) {
   return item.dueAtPrecision === "day"
     ? describeDueDateOnly(item.at, now, { kind: item.kind })
     : null;
 }
+
+/** An interview that already happened and waits for its outcome. */
+function awaitsOutcome(item: HomeUpcoming, now: number) {
+  return (
+    item.kind === "interview" &&
+    (dateOnlyDue(item, now)?.overdue ??
+      isDuePassed(item.at, now, { kind: item.kind }))
+  );
+}
+
+const ROW =
+  "min-w-0 border-t border-(--surface-panel-border) py-3 first:border-t-0";
+const ROW_BUTTON =
+  "-mx-2 flex min-w-0 items-start gap-3 rounded-(--radius-small) px-2 text-left outline-none hover:bg-secondary/40 focus-ring";
 
 function UpcomingItem(props: {
   item: HomeUpcoming;
@@ -90,22 +73,14 @@ function UpcomingItem(props: {
     (at.getTime() <= now
       ? describeDue(item.at, now, due)
       : dayName(at, new Date(now)));
-  const passed = day?.overdue ?? isDuePassed(item.at, now, due);
-  // An interview that already happened awaits its outcome, calmly, as
-  // Schedule shows it; only a passed deadline or reminder carries the dot.
-  const overdue = passed && item.kind !== "interview";
-  const Icon = UPCOMING_ICONS[item.kind];
+  const overdue = day?.overdue ?? isDuePassed(item.at, now, due);
   return (
-    <li className="min-w-0 border-t border-(--surface-panel-border) first:border-t-0">
+    <li className={ROW}>
       <button
-        className="flex w-full min-w-0 items-start gap-3 rounded-(--radius-small) px-1 py-2 text-left outline-none hover:bg-secondary/40 focus-ring"
+        className={cn(ROW_BUTTON, "w-[calc(100%+1rem)]")}
         onClick={props.onOpen}
         type="button"
       >
-        <Icon
-          aria-hidden
-          className="mt-0.5 size-4 shrink-0 text-foreground-soft"
-        />
         <span className="grid min-w-0 flex-1">
           <span
             className="line-clamp-2 wrap-anywhere text-(length:--text-item) font-medium text-(--text-headline)"
@@ -114,23 +89,24 @@ function UpcomingItem(props: {
             {item.what}
           </span>
           <span
-            className="truncate text-(length:--text-small) text-foreground-soft"
+            className="truncate text-(length:--text-small) leading-5 text-foreground-soft"
             title={`${item.company} · ${item.title}`}
           >
             {item.company} · {item.title}
           </span>
         </span>
         <time
-          className="grid shrink-0 justify-items-end text-(length:--text-small) tabular-nums"
+          className="grid shrink-0 justify-items-end text-(length:--text-small) leading-5 tabular-nums"
           data-upcoming-when
           dateTime={day?.date ?? item.at}
           title={day ? formatDate(at) : formatDateTime(at)}
         >
           <span
             className={cn(
-              overdue
-                ? "inline-flex items-center gap-1.5 font-semibold text-foreground"
-                : "font-medium text-(--text-headline)",
+              "text-(--text-headline)",
+              when === "Today" && "font-semibold",
+              // Only a passed deadline or reminder carries the dot.
+              overdue && "inline-flex items-center gap-1.5 font-semibold",
             )}
           >
             {overdue ? <WarningDot /> : null}
@@ -147,79 +123,138 @@ function UpcomingItem(props: {
   );
 }
 
+/** A held interview asks one calm question instead of showing a passed time. */
+function OutcomeItem(props: {
+  item: HomeUpcoming;
+  now: number;
+  to: string;
+  onAddOutcome: () => void;
+}) {
+  const { item, now } = props;
+  const at = new Date(item.at);
+  const day = dayName(at, new Date(now));
+  const about = `${item.what} · ${item.company}`;
+  return (
+    <li className={cn(ROW, "flex items-center justify-between gap-3")}>
+      <Link className={cn(ROW_BUTTON, "flex-1")} to={props.to}>
+        <span className="grid min-w-0 flex-1">
+          <span className="text-(length:--text-item) font-medium text-(--text-headline)">
+            How did it go?
+          </span>
+          <span
+            className="line-clamp-2 wrap-anywhere text-(length:--text-small) leading-5 text-foreground-soft"
+            title={`${about} · ${item.title}`}
+          >
+            {about},{" "}
+            <time data-upcoming-when dateTime={item.at}>
+              {day === "Today" || day === "Yesterday" ? day.toLowerCase() : day}
+            </time>
+          </span>
+        </span>
+      </Link>
+      <Button
+        aria-label={`Add outcome for ${about}`}
+        className="shrink-0"
+        onClick={props.onAddOutcome}
+        size="compact"
+        variant="soft"
+      >
+        Add outcome
+      </Button>
+    </li>
+  );
+}
+
 export function HomeUpcomingPanel({
   summary,
   navigate,
 }: {
   summary: HomeSummary;
-  navigate: (to: string) => void;
+  navigate: (to: string, state?: unknown) => void;
 }) {
   const now = Date.now();
-  const awaitingOutcome = summary.upcoming.filter(
-    (item) =>
-      item.kind === "interview" &&
-      (dateOnlyDue(item, now)?.overdue ??
-        isDuePassed(item.at, now, { kind: item.kind })),
-  ).length;
+  const later = (summary.upcomingTotal ?? 0) - summary.upcoming.length;
   return (
-    <section aria-labelledby="home-upcoming" className={PANEL}>
-      <UpcomingHeader
-        awaitingOutcome={awaitingOutcome}
-        interviews={summary.interviewsThisWeek}
-      />
+    <section
+      aria-labelledby="home-upcoming"
+      className={cn(PANEL, "flex flex-1 flex-col")}
+    >
+      <UpcomingHeader interviews={summary.interviewsThisWeek} />
       {summary.upcoming.length === 0 ? (
-        <div className="grid gap-1 py-2">
-          <p className="text-sm text-foreground-soft">
-            No interviews, assessments or reminders in the next 7 days.
-          </p>
-          {(summary.undatedScheduleCount ?? 0) > 0 ? (
-            <p
-              className="flex min-w-0 items-baseline gap-2 text-sm text-foreground"
-              data-home-undated-schedule
-            >
-              <span className="min-w-0">
-                {`${(summary.undatedScheduleCount ?? 0).toLocaleString()} active ${
-                  summary.undatedScheduleCount === 1
-                    ? "role needs"
-                    : "roles need"
-                } a date`}
-              </span>
-              <Link
-                className="inline-flex min-h-6 shrink-0 items-center rounded-(--radius-small) text-(length:--text-small) font-medium text-primary hover:underline focus-ring"
-                to={JOB_FINDER_ROUTE_PATHS.schedule}
-              >
-                Set dates
-              </Link>
-            </p>
-          ) : null}
-        </div>
+        <NothingUpcoming undated={summary.undatedScheduleCount ?? 0} />
       ) : (
-        <ul className="grid min-w-0">
-          {summary.upcoming.map((item) => (
-            <UpcomingItem
-              item={item}
-              key={`${item.jobId}:${item.at}:${item.what}`}
-              now={now}
-              onOpen={() =>
-                navigate(
-                  `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${item.jobId}`,
-                )
-              }
-            />
-          ))}
+        <ul className="mt-3 grid min-w-0">
+          {summary.upcoming.map((item) => {
+            const to = `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${item.jobId}`;
+            const key = `${item.jobId}:${item.at}:${item.what}`;
+            return awaitsOutcome(item, now) ? (
+              <OutcomeItem
+                item={item}
+                now={now}
+                to={to}
+                key={key}
+                onAddOutcome={() =>
+                  navigate(JOB_FINDER_ROUTE_PATHS.schedule, {
+                    addOutcome: {
+                      jobId: item.jobId,
+                      at: item.at,
+                      what: item.what,
+                    },
+                  })
+                }
+              />
+            ) : (
+              <UpcomingItem
+                item={item}
+                now={now}
+                onOpen={() => navigate(to)}
+                key={key}
+              />
+            );
+          })}
         </ul>
       )}
-      {(summary.upcomingTotal ?? 0) > summary.upcoming.length ? (
-        <Button
-          className="mt-1"
-          onClick={() => navigate(JOB_FINDER_ROUTE_PATHS.schedule)}
-          size="compact"
-          variant="ghost"
-        >
-          {`${((summary.upcomingTotal ?? 0) - summary.upcoming.length).toLocaleString()} more coming up`}
-          <ArrowRight aria-hidden />
-        </Button>
+      {later > 0 ? (
+        <div className="border-t border-(--surface-panel-border) pt-2">
+          <Button
+            className="-ml-2 px-2 has-[>svg]:px-2"
+            onClick={() => navigate(JOB_FINDER_ROUTE_PATHS.schedule)}
+            size="compact"
+            variant="ghost"
+          >
+            <ChevronRight aria-hidden />
+            {`${later.toLocaleString()} more later`}
+          </Button>
+        </div>
       ) : null}
     </section>
+  );
+}
+
+function NothingUpcoming({ undated }: { undated: number }) {
+  return (
+    <div className="mt-1 grid gap-1">
+      <p className={PANEL_SUBTITLE}>
+        No interviews, assessments or reminders in the next 7 days.
+      </p>
+      {undated > 0 ? (
+        <p
+          className="flex min-w-0 items-baseline gap-2 text-(length:--text-small) text-foreground"
+          data-home-undated-schedule
+        >
+          <span className="min-w-0">
+            {`${undated.toLocaleString()} active ${
+              undated === 1 ? "role needs" : "roles need"
+            } a date`}
+          </span>
+          <Link
+            className="inline-flex min-h-6 shrink-0 items-center rounded-(--radius-small) font-medium text-(--link) hover:underline focus-ring"
+            to={JOB_FINDER_ROUTE_PATHS.schedule}
+          >
+            Set dates
+          </Link>
+        </p>
+      ) : null}
+    </div>
   );
 }

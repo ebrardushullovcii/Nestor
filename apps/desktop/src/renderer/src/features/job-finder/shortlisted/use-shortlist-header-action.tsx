@@ -1,11 +1,10 @@
-import type { Tab, useShortlistTab } from "./use-shortlist-tab";
+import type { Tab, useShortlistTab } from "./list/use-shortlist-tab";
 import type { ShortlistStatus, ShortlistedRow } from "@nestor/contracts";
 import type {
   ShortlistBusyAction,
   ShortlistApplyScope,
   ShortlistApplyOptions,
 } from "./shortlist-screen-model";
-import { useId } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { modShortcut } from "../lists";
@@ -50,7 +49,6 @@ export function useShortlistHeaderAction({
   singleReadyJob,
   hasUnblockedSubset,
 }: ShortlistHeaderActionInput) {
-  const pageDescriptionId = useId();
   const pageDescription =
     tab === "shortlisted"
       ? "Apply directly or review your resume first. Aggressive resumes require your approval before applying."
@@ -103,16 +101,7 @@ export function useShortlistHeaderAction({
               }
               pending={busy === "apply"}
               size="toolbar"
-              // In To review, the open job's own Approve & apply is the pane's
-              // one filled action. The list’s Fill button stays quiet in both tabs.
-              variant={
-                !sendsAutomatically ||
-                bulkReadyTotal === 0 ||
-                allApplying ||
-                tab === "shortlisted"
-                  ? "soft"
-                  : "primary"
-              }
+              variant="soft"
             >
               <span className="max-w-64 truncate">{applyLabel}</span>
             </Button>
@@ -121,5 +110,5 @@ export function useShortlistHeaderAction({
       </>
     ) : null;
 
-  return { pageDescriptionId, pageDescription, pageActions };
+  return { pageDescription, pageActions };
 }

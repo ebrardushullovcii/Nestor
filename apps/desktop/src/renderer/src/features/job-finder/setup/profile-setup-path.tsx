@@ -5,7 +5,7 @@ import {
 
 import { flattenDirtyFields } from "../shared/assistant-context-capture";
 
-import { ProfileSetupPathCard } from "../profile/profile-setup-screen-sections";
+import { ProfileSetupPathCard } from "../profile/setup/profile-setup-screen-sections";
 
 import { formatUnreadImportStepLabel } from "./profile-setup-import-sections";
 

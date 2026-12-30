@@ -20,6 +20,8 @@ interface WorkflowPresetDefinition {
   title: string;
   tagline: string;
   description: string;
+  /** The description in one short sentence, for Settings. */
+  summary: string;
   highlights: (surface: WorkflowPresetSurface) => readonly string[];
 }
 
@@ -30,6 +32,8 @@ export const WORKFLOW_PRESETS: readonly WorkflowPresetDefinition[] = [
     tagline: "Daily autopilot",
     description:
       "Search daily, tailor automatically, and send strong and good matches while pausing only when a site genuinely needs you.",
+    summary:
+      "Finds, tailors and sends every day. Stops only when a site needs you.",
     highlights: (surface) => [
       "Send for me",
       "Daily run on",
@@ -45,6 +49,7 @@ export const WORKFLOW_PRESETS: readonly WorkflowPresetDefinition[] = [
     tagline: "Review every step",
     description:
       "Focus on top matches, review each tailored resume’s changes in Shortlisted, and let Nestor fill forms for you to press Send.",
+    summary: "You check each resume, Nestor fills the form, you press Send.",
     highlights: () => [
       "Fill in for me",
       `Strong (${JOB_FIT_BANDS.strong}+)`,

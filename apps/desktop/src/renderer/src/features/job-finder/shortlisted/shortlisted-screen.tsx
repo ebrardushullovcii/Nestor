@@ -1,30 +1,31 @@
-import type { Tab } from "./use-shortlist-tab";
+import type { Tab } from "./list/use-shortlist-tab";
 import type { ReactNode } from "react";
 import { useMemo } from "react";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "../shared/locked-screen-layout";
 import { ListDetailLayout } from "../lists";
-import { jobsText } from "./shortlist-jobs-text";
-import { shortlistApplySummary } from "./shortlist-apply-summary";
-import { shortlistDetailSummary } from "./shortlist-detail-summary";
-import { shortlistTabCounts } from "./shortlist-counts";
-import { ShortlistDetail } from "./shortlist-detail";
+import { jobsText } from "./apply/shortlist-jobs-text";
+import { shortlistApplySummary } from "./apply/shortlist-apply-summary";
+import { shortlistDetailSummary } from "./job/shortlist-detail-summary";
+import { shortlistTabCounts } from "./list/shortlist-counts";
+import { ShortlistDetail } from "./job/shortlist-detail";
 import { ShortlistHeading } from "./shortlist-heading";
-import { ShortlistListBody } from "./shortlist-list-body";
-import { shortlistMaintenanceActions } from "./shortlist-maintenance-actions";
-import { ShortlistRecheckDialog } from "./shortlist-recheck-dialog";
-import { useDisplayedShortlistRow } from "./use-displayed-shortlist-row";
-import { useShortlistActionStatus } from "./use-shortlist-action-status";
-import { useShortlistBatch } from "./use-shortlist-batch";
-import { useShortlistBlockerEffects } from "./use-shortlist-blocker-effects";
-import { useShortlistBlockerFocus } from "./use-shortlist-blocker-focus";
+import { ShortlistListBody } from "./list/shortlist-list-body";
+import { shortlistMaintenanceControls } from "./apply/shortlist-maintenance-controls";
+import { shortlistMaintenanceActions } from "./apply/shortlist-maintenance-actions";
+import { ShortlistRecheckDialog } from "./apply/shortlist-recheck-dialog";
+import { useDisplayedShortlistRow } from "./job/use-displayed-shortlist-row";
+import { useShortlistActionStatus } from "./apply/use-shortlist-action-status";
+import { useShortlistBatch } from "./apply/use-shortlist-batch";
+import { useShortlistBlockerEffects } from "./apply/use-shortlist-blocker-effects";
+import { useShortlistBlockerFocus } from "./apply/use-shortlist-blocker-focus";
 import { useShortlistContinuity } from "./use-shortlist-continuity";
-import { useShortlistEmptyRecovery } from "./use-shortlist-empty-recovery";
+import { useShortlistEmptyRecovery } from "./list/use-shortlist-empty-recovery";
 import { useShortlistHeaderAction } from "./use-shortlist-header-action";
-import { useShortlistJobActions } from "./use-shortlist-job-actions";
+import { useShortlistJobActions } from "./job/use-shortlist-job-actions";
 import { useShortlistKeys } from "./use-shortlist-keys";
-import { useShortlistQueue } from "./use-shortlist-queue";
-import { useShortlistResumeSelection } from "./use-shortlist-resume-selection";
+import { useShortlistQueue } from "./list/use-shortlist-queue";
+import { useShortlistResumeSelection } from "./apply/use-shortlist-resume-selection";
 import { useShortlistRouteTargets } from "./use-shortlist-route-targets";
 
 export function ShortlistedScreen() {
@@ -108,16 +109,18 @@ export function ShortlistedScreen() {
     tab,
     latest,
   });
-  const { summary, detail, header } = useShortlistPresentation({
-    queue,
-    batch,
-    blockers,
-    status,
-    actions,
-    view,
-    activeRow,
-    displayedRow,
-  });
+  const { summary, detail, header, maintenanceControls } =
+    useShortlistPresentation({
+      queue,
+      batch,
+      blockers,
+      status,
+      actions,
+      view,
+      activeRow,
+      displayedRow,
+      maintenance,
+    });
   const { nothingInTab, rechecking } = recovery;
   return (
     <ShortlistLayout
@@ -153,6 +156,7 @@ export function ShortlistedScreen() {
           summary={summary}
           actions={actions}
           maintenance={maintenance}
+          maintenanceControls={maintenanceControls}
           keys={keys}
           navigate={navigate}
           visualActiveId={resume.visualActiveId}
@@ -242,6 +246,7 @@ interface ShortlistPresentationInput {
   blockers: ReturnType<typeof useShortlistBlockerEffects>;
   status: ReturnType<typeof useShortlistActionStatus>;
   actions: ReturnType<typeof useShortlistJobActions>;
+  maintenance: ReturnType<typeof shortlistMaintenanceActions>;
   view: ReturnType<typeof useShortlistResumeSelection>["view"];
   activeRow: ReturnType<typeof useDisplayedShortlistRow>["activeRow"];
   displayedRow: ReturnType<typeof useDisplayedShortlistRow>["displayedRow"];
@@ -256,6 +261,7 @@ function useShortlistPresentation({
   view,
   activeRow,
   displayedRow,
+  maintenance,
 }: ShortlistPresentationInput) {
   const { tab } = queue.stages;
   const { list, activeId } = queue.rows;
@@ -296,5 +302,30 @@ function useShortlistPresentation({
     busy,
     apply,
   });
-  return { summary, detail, header };
+  const maintenanceControls = shortlistMaintenanceControls({
+    ...batch.selected,
+    retryResumes: maintenance.retryResumes,
+    tab,
+    list,
+    filtered,
+    counting: batch.counts.counting,
+    busy,
+    setRecheckConfirm: batch.recheck.setRecheckConfirm,
+  });
+  return {
+    summary,
+    detail,
+    header: {
+      ...header,
+      pageActions: maintenanceControls.recheckMenu ? (
+        <>
+          {header.pageActions}
+          {maintenanceControls.recheckMenu}
+        </>
+      ) : (
+        header.pageActions
+      ),
+    },
+    maintenanceControls,
+  };
 }

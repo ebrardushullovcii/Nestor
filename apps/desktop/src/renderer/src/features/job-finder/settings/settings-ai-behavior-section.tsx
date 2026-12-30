@@ -243,7 +243,7 @@ export function SettingsAiBehaviorSection({
       data-testid="settings-ai-behavior"
     >
       <SettingsSectionHeading
-        description="How much the assistant suggests, how locations count when it searches, and what it may do by itself in the in-app browser."
+        description="What the assistant may suggest, and do by itself."
         title={SETTINGS_AI_BEHAVIOR_LABEL}
       >
         <SettingsSectionSaveControl
@@ -284,7 +284,7 @@ export function SettingsAiBehaviorSection({
       >
         <GroupHeading
           title="Finding jobs"
-          description="How locations count when a search judges fit. You choose how picky each search is on Find jobs."
+          description="You choose how picky each search is on Find jobs."
         />
         <ToggleField
           checked={draft.remoteCountsAsAnyLocation}
@@ -303,7 +303,7 @@ export function SettingsAiBehaviorSection({
       >
         <GroupHeading
           title="In-app browser"
-          description="What the agent may do by itself in the in-app browser, in searches, applications and any other browser work. A new profile starts with all of them on; turn off any you would rather do yourself. When one is off, or a step needs something only you have, it stops and asks you. Whether an application is sent stays your choice under Applying."
+          description="What Nestor may do by itself on websites. When one is off, it stops and asks you."
         />
         <div className="grid min-w-0">
           {browserPermissionChoices.map((choice) => (

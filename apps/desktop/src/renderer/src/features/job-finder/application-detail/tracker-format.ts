@@ -21,7 +21,7 @@ import { eventStatusLabel, isTrackedRoundKind } from "./event-outcome";
 import { dayName, dayNameInSentence } from "@renderer/lib/day-names";
 import { describeDue } from "./tracker-due-labels";
 
-/** The board's columns and the list's status chips, in pipeline order. */
+/** The board's columns and Applications stage options, in pipeline order. */
 export const STAGE_GROUPS: readonly {
   id: string;
   label: string;
@@ -153,13 +153,6 @@ export function countGroup(
   statuses: readonly TrackerFilterStatus[],
 ): number {
   return statuses.reduce((sum, status) => sum + (counts[status] ?? 0), 0);
-}
-
-/** The groups to offer now: one shown only while it has applications waits. */
-export function shownGroups(counts: TrackerStatusCounts) {
-  return STAGE_GROUPS.filter(
-    (group) => !group.onlyWhenAny || countGroup(counts, group.statuses) > 0,
-  );
 }
 
 /** True when an unarchived Applied row has gone quiet for at least `quietDays`. */

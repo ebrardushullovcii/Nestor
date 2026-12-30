@@ -5,14 +5,12 @@ import type { ApplyActionsProps } from "./application-action-types";
 
 export function ApplicationActionNotes({
   unconfirmed,
-  checkDescription,
   application,
   line,
   props,
   needsAggressiveResumeReview,
 }: {
   unconfirmed: boolean;
-  checkDescription: string | null;
   application: ApplicationDetails["application"];
   line: ActionNeeded | null;
   props: ApplyActionsProps;
@@ -20,15 +18,9 @@ export function ApplicationActionNotes({
 }) {
   return (
     <>
-      {unconfirmed && checkDescription ? (
-        <p className="max-w-prose text-sm text-foreground">
-          {checkDescription}{" "}
-          {application.receiptCheckInterruption
-            ? "Use Check with AI to try again without resending."
-            : "Check the employer’s site or your email, then mark what you find. Checking again won’t resend the application."}
-        </p>
-      ) : line && !props.hideActionNeededLine ? (
-        <ActionNeededLine line={line} />
+      {/* An unconfirmed send already says what to do above its buttons. */}
+      {line && !unconfirmed && !props.hideActionNeededLine ? (
+        <ActionNeededLine compact line={line} />
       ) : null}
       {application.resumeApprovalRequired && needsAggressiveResumeReview ? (
         <p className="text-sm text-foreground-soft">

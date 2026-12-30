@@ -1,3 +1,17 @@
+import { pageHost } from "./record-description";
+import {
+  applicationPageUrl,
+  type ApplicationDetails,
+  type TrackedApplication,
+} from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
+import { Briefcase, ExternalLink, FileText, History } from "lucide-react";
+import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { savedJobHref } from "../shared/job-finder-route-hrefs";
+import { useApplyActions } from "./apply-actions";
+import { TrackerBadge } from "./tracker-badge";
+import { DetailFold, DetailFolds } from "./detail-fold";
+import { ApplicationSoFar } from "./application-so-far";
 import { ApplicationTimeline } from "./application-timeline";
 import { useApplicationDraft } from "./application-event-draft";
 import { useApplicationTrackerActions } from "./use-application-tracker-actions";
@@ -29,14 +43,12 @@ import {
 import { applicationAddTag } from "./application-detail-commands";
 
 import { ApplicationDetailHeader } from "./application-detail-header";
-import {
-  DETAIL_FRAME_CLASS,
-  SECTION_RULE_CLASS,
-} from "./application-detail-style";
+import { DETAIL_FRAME_CLASS } from "./application-detail-style";
 
 import { ArchivedApplicationBanner } from "./archived-application-banner";
 import { ApplicationWorkStatus } from "./application-work-status";
-import { ApplicationRecordPanels } from "./application-record-panels";
+import { ApplicationRecordSummary } from "./application-record-summary";
+import { ApplicationWorkRecord } from "./application-work";
 
 import { ApplicationTags } from "./application-tags";
 
@@ -44,9 +56,6 @@ import { ApplicationTags } from "./application-tags";
 export function ApplicationDetail(props: ApplicationDetailProps) {
   const regionId = useListDetailRegionId();
   const detailId = props.id ?? regionId;
-  const timelineHeadingId = useId();
-  const navigate = useNavigate();
-  const offline = useDeviceOffline();
   const framed = props.framed ?? true;
   const headerClass = cn(
     "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-3",
@@ -60,7 +69,15 @@ export function ApplicationDetail(props: ApplicationDetailProps) {
   const timeline = useTimelineFocus();
   const { detailRef } = useApplicationDetailMotion({ shown });
 
-  if (!shown)
+  const state = shown ? applicationDetailState(shown.row, work) : null;
+  const apply = useApplyActions({
+    details: work,
+    applyUrl: shown ? applicationPageUrl(shown.job) : null,
+    hideActionNeededLine: state?.hideActionNeededLine ?? false,
+    ...(shown ? { trackerStatus: shown.row.status } : {}),
+  });
+
+  if (!shown || !state)
     return renderApplicationReadState({
       props,
       detailId,
@@ -72,7 +89,6 @@ export function ApplicationDetail(props: ApplicationDetailProps) {
     });
 
   const { job, row, events } = shown;
-  const state = applicationDetailState(row, work);
   const links = applicationRelatedLinks({
     row,
     events,
@@ -80,13 +96,6 @@ export function ApplicationDetail(props: ApplicationDetailProps) {
     sendOpen: state.sendOpen,
     job,
   });
-  const { addTag } = applicationAddTag({
-    tag: current.draft.tag,
-    run: tracking.run,
-    job,
-    editDraft: current.editDraft,
-  });
-
   return (
     <section
       aria-busy={stale || undefined}
@@ -120,60 +129,23 @@ export function ApplicationDetail(props: ApplicationDetailProps) {
         headerClass={headerClass}
         shown={shown}
         onFilterCompany={props.onFilterCompany}
-        work={work}
+        actions={apply.actions}
         state={state}
         links={links}
         tracking={tracking}
         setOutcomeTarget={timeline.setOutcomeTarget}
-        navigate={navigate}
       />
-      <div
-        className={cn(
-          // Inherited: notes, quotes and long URLs anywhere in the body
-          // wrap inside the pane rather than clip at its right edge.
-          "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4 wrap-anywhere",
-          framed && "min-h-0 flex-1 overflow-y-auto px-6 py-5",
-        )}
-        data-detail-body-job-id={job.id}
-        data-detail-body-state="loaded"
-        data-locked-pane-scroll-region={framed ? true : undefined}
-      >
-        <ArchivedApplicationBanner row={row} tracking={tracking} />
-        <ApplicationWorkStatus
-          shown={shown}
-          state={state}
-          work={work}
-          offline={offline}
-        />
-        <ApplicationRecordPanels
-          shown={shown}
-          state={state}
-          work={work}
-          links={links}
-        />
-        <div className={SECTION_RULE_CLASS}>
-          <JobPosting
-            formUrl={links.formUrl}
-            hideFormLinks={links.hideFormLinks}
-            job={job}
-          />
-        </div>
-        <ApplicationTags
-          row={row}
-          run={tracking.run}
-          job={job}
-          addTag={addTag}
-          editDraft={current.editDraft}
-          tag={current.draft.tag}
-        />
-        <ApplicationTimeline
-          shown={shown}
-          timeline={timeline}
-          current={current}
-          run={tracking.run}
-          timelineHeadingId={timelineHeadingId}
-        />
-      </div>
+      <ApplicationDetailBody
+        shown={shown}
+        state={state}
+        work={work}
+        links={links}
+        apply={apply}
+        tracking={tracking}
+        current={current}
+        timeline={timeline}
+        framed={framed}
+      />
       <EventOutcomeDialog
         onClose={() => timeline.setOutcomeTarget(null)}
         onSaved={(summary, result) =>
@@ -183,6 +155,169 @@ export function ApplicationDetail(props: ApplicationDetailProps) {
         target={timeline.outcomeTarget}
       />
     </section>
+  );
+}
+
+function ApplicationDetailBody({
+  shown,
+  state,
+  work,
+  links,
+  apply,
+  tracking,
+  current,
+  timeline,
+  framed,
+}: {
+  shown: TrackedApplication;
+  state: ReturnType<typeof applicationDetailState>;
+  work: ApplicationDetails | null;
+  links: ReturnType<typeof applicationRelatedLinks>;
+  apply: ReturnType<typeof useApplyActions>;
+  tracking: ReturnType<typeof useApplicationTrackerActions>;
+  current: ReturnType<typeof useApplicationDraft>;
+  timeline: ReturnType<typeof useTimelineFocus>;
+  framed: boolean;
+}) {
+  const { job, row, events } = shown;
+  const timelineHeadingId = useId();
+  const offline = useDeviceOffline();
+  const { addTag } = applicationAddTag({
+    tag: current.draft.tag,
+    run: tracking.run,
+    job,
+    editDraft: current.editDraft,
+  });
+
+  const resumeLink = state.recordJumpsShown ? null : (
+    <OpenInShortlisted jobId={job.id} />
+  );
+
+  return (
+    <div
+      className={cn(
+        // Inherited: notes, quotes and long URLs anywhere in the body
+        // wrap inside the pane rather than clip at its right edge.
+        "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4 wrap-anywhere",
+        framed && "min-h-0 flex-1 overflow-y-auto px-6 py-5",
+      )}
+      data-detail-body-job-id={job.id}
+      data-detail-body-state="loaded"
+      data-locked-pane-scroll-region={framed ? true : undefined}
+    >
+      <ArchivedApplicationBanner row={row} tracking={tracking} />
+      <div className="grid min-w-0 gap-2 rounded-(--radius-panel) bg-(--surface-well) p-3">
+        <TrackerBadge
+          focusable
+          status={{
+            ...state.status,
+            label:
+              state.reason === "question"
+                ? "Needs your answer"
+                : state.status.label,
+          }}
+        />
+        <ApplicationWorkStatus
+          shown={shown}
+          state={state}
+          work={work}
+          offline={offline}
+        />
+        {apply.content}
+      </div>
+      <ApplicationSoFar
+        row={row}
+        work={work}
+        recordedProgress={apply.progress}
+      />
+      <ApplicationRecordSummary
+        shown={shown}
+        state={state}
+        work={work}
+        links={links}
+      />
+      {/* One list of folds with one line between each, no gaps. */}
+      <DetailFolds key={`folds:${job.id}`}>
+        <div className="grid min-w-0 border-b border-(--surface-panel-border)">
+          {!state.record && resumeLink ? (
+            <DetailFold
+              key={`resume:${job.id}`}
+              icon={FileText}
+              summary="Resume"
+              meta={work?.resumeFileName ?? undefined}
+            >
+              {resumeLink}
+            </DetailFold>
+          ) : null}
+          <ApplicationWorkRecord details={work} resumeLink={resumeLink} />
+          <DetailFold
+            key={`listing:${job.id}`}
+            icon={Briefcase}
+            summary="Job listing"
+            meta={pageHost(job.url) ?? undefined}
+          >
+            {!state.recordJumpsShown && !links.hideListingLink ? (
+              <Button
+                className="justify-self-start"
+                onClick={() => openUrlInJobFinderBrowser(job.url)}
+                size="toolbar"
+                variant="soft"
+              >
+                <ExternalLink aria-hidden /> Listing
+              </Button>
+            ) : null}
+            <JobPosting
+              formUrl={links.formUrl}
+              hideFormLinks={links.hideFormLinks}
+              job={job}
+            />
+          </DetailFold>
+          <DetailFold
+            key={`timeline:${job.id}`}
+            icon={History}
+            summary="Notes and timeline"
+            meta={
+              events.length
+                ? `${events.length} ${events.length === 1 ? "entry" : "entries"}`
+                : undefined
+            }
+          >
+            <ApplicationTimeline
+              shown={shown}
+              timeline={timeline}
+              current={current}
+              run={tracking.run}
+              timelineHeadingId={timelineHeadingId}
+            />
+          </DetailFold>
+        </div>
+      </DetailFolds>
+      <ApplicationTags
+        row={row}
+        run={tracking.run}
+        job={job}
+        addTag={addTag}
+        editDraft={current.editDraft}
+        tag={current.draft.tag}
+      />
+    </div>
+  );
+}
+
+function OpenInShortlisted({ jobId }: { jobId: number }) {
+  const navigate = useNavigate();
+  return (
+    <Button
+      className="justify-self-start"
+      data-open-resume
+      onClick={() => void navigate(savedJobHref(jobId, "shortlisted"))}
+      size="toolbar"
+      title="Open resume and cover letter in Shortlisted"
+      type="button"
+      variant="soft"
+    >
+      Open in Shortlisted
+    </Button>
   );
 }
 

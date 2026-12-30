@@ -22,7 +22,9 @@ export function isConfirmedSent({ application }: ApplicationDetails) {
  * how many it waits on: the step its status names, so its filled action
  * leads there and its lead line names it.
  */
-export function useWaitingTask(application: ApplicationDetails["application"]) {
+export function useWaitingTask(
+  application: ApplicationDetails["application"] | undefined,
+) {
   const [waiting, setWaiting] = useState<{
     applicationId: number;
     route: string;
@@ -31,23 +33,23 @@ export function useWaitingTask(application: ApplicationDetails["application"]) {
   } | null>(null);
   // Waiting on the person is the status rule's answer, so the step named
   // here is the one Needs you lists: an open item on this attempt.
-  const { lane } = application.status;
+  const lane = application?.status.lane;
+  const id = application?.id;
+  const attempt = application?.attempt;
   const isWaiting = lane === "needs_you" || lane === "parked";
   useEffect(() => {
     setWaiting(null);
-    if (!isWaiting) return;
+    if (!isWaiting || id === undefined) return;
     let live = true;
     void Promise.resolve()
-      .then(() =>
-        window.nestor.needsYou.run("application_needs", { id: application.id }),
-      )
+      .then(() => window.nestor.needsYou.run("application_needs", { id }))
       .then((tasks) => {
         const open = tasks.filter((task) => !task.parkedAt);
         const first = open[0] ?? tasks[0];
-        const route = applicationNeedRoute(tasks, application.id);
+        const route = applicationNeedRoute(tasks, id);
         if (live && first && route)
           setWaiting({
-            applicationId: application.id,
+            applicationId: id,
             route,
             task: first,
             count: open.length || tasks.length,
@@ -57,10 +59,8 @@ export function useWaitingTask(application: ApplicationDetails["application"]) {
     return () => {
       live = false;
     };
-  }, [application.id, application.attempt, isWaiting]);
-  return isWaiting && waiting?.applicationId === application.id
-    ? waiting
-    : null;
+  }, [id, attempt, isWaiting]);
+  return isWaiting && waiting?.applicationId === id ? waiting : null;
 }
 
 /**

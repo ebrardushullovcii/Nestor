@@ -3,9 +3,9 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { LockedScreenLayout } from "../shared/locked-screen-layout";
 import { useAiAccountNeeds } from "../shared/use-ai-account-needs";
 import { useSiteProfileSteps } from "../shared/use-needs-you-count";
-import { NeedsWorkbenchBody } from "./needs-workbench-body";
-import { NeedsWorkbenchHeader } from "./needs-workbench-header";
-import { workbenchCounts } from "./workbench-counts";
+import { NeedsWorkbenchBody } from "./workbench/needs-workbench-body";
+import { NeedsWorkbenchHeader } from "./workbench/needs-workbench-header";
+import { workbenchCounts } from "./workbench/workbench-counts";
 
 /**
  * The Workbench in the units it shows: its cards (an answer card covers

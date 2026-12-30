@@ -31,6 +31,42 @@ export const JOB_FINDER_AREAS = {
 };
 
 /**
+ * The biggest screens keep the screen itself at the top of their folder and
+ * the rest in these smaller folders, by what the person is doing.
+ */
+export const JOB_FINDER_AREA_PARTS = {
+  shortlisted: [
+    "list",
+    "apply",
+    "job",
+    "resume",
+    "editor",
+    "changes",
+    "cover-letter",
+  ],
+  "needs-you": [
+    "list",
+    "workbench",
+    "answers",
+    "task",
+    "browser-steps",
+    "sends",
+    "progress",
+    "profile-answers",
+  ],
+  profile: [
+    "basics",
+    "background",
+    "preferences",
+    "files",
+    "resume",
+    "sites",
+    "setup",
+    "editing",
+  ],
+};
+
+/**
  * The package behind the screens (packages/job-finder/src), by job. The same
  * rules: every folder may use `shared`, and nothing may be reached in a circle.
  */

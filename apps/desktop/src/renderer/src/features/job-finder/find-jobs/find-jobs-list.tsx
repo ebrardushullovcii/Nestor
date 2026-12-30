@@ -1,9 +1,11 @@
-import { JOB_FIT_BANDS, type JobRow } from "@nestor/contracts";
-import { Input } from "@renderer/components/ui/input";
+import { JOB_FIT_BANDS, type JobSort, type JobRow } from "@nestor/contracts";
 import { memo, useMemo } from "react";
 import {
   Fit,
   ListRowFrame,
+  ListTools,
+  ListSearch,
+  ListSort,
   describeAge,
   describeDay,
   describeEmployerPacing,
@@ -12,12 +14,16 @@ import {
   describeWhere,
   type ListRowState,
 } from "../lists";
-import type {
-  FindJobsToolbarProps,
-  PostingDateChoice,
-} from "./find-scope-controls";
-import { POSTING_DATES, renderFindScopeControls } from "./find-scope-controls";
-import { renderFindSortAndFloor } from "./find-sort-and-floor";
+import type { FindJobsToolbarProps } from "./find-scope-controls";
+import { renderFindScopeControls } from "./find-scope-controls";
+import { FindFilters } from "./find-filters";
+
+const SORT_LABEL: Record<JobSort, string> = {
+  best_fit: "Best fit",
+  newest: "Newest found",
+  posted: "Newest posted",
+  recent: "Recently moved",
+};
 
 export const FIND_JOBS_FILTER_SELECTOR = "[data-find-jobs-filter]";
 export function describeFloor(floor: number): string {
@@ -148,47 +154,37 @@ export const FindJobsToolbar = memo(function FindJobsToolbar(
   props: FindJobsToolbarProps,
 ) {
   return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+    <div
+      className="flex min-w-0 flex-1 flex-col gap-2 [&_[data-list-tools]]:flex-wrap [&_[data-list-tools]>div:first-child]:min-w-36"
+      data-find-jobs-toolbar
+    >
       {renderFindScopeControls(props)}
-      <Input
-        aria-label={props.review ? "Search saved jobs" : "Filter jobs"}
-        // Takes nearly all the free room while the pair sits beside it;
-        // wrapped, the pair below takes its row's room (the sort grows).
-        className="min-w-32 flex-[999_1_0%]"
-        data-find-jobs-filter
-        data-list-search
-        onChange={(event) => props.onText(event.target.value)}
-        maxLength={200}
-        placeholder={
-          props.review ? "Search descriptions and fit history  /" : "Filter  /"
-        }
-        size="toolbar"
-        title={
-          props.review
-            ? "Search titles, companies, places, full descriptions and past fit explanations  /"
-            : "Filter by title, company or place  /"
-        }
-        value={props.text}
-      />
-      {props.postingDate ? (
-        <select
-          aria-label="Filter by posting date"
-          className="h-8 shrink-0 rounded-(--radius-button) border border-(--field-border) bg-transparent px-2 text-xs text-foreground field-sizing-content"
-          data-find-jobs-dates
-          onChange={(event) =>
-            props.postingDate?.onChange(event.target.value as PostingDateChoice)
+      <ListTools>
+        <ListSearch
+          label={props.review ? "Search saved jobs" : "Filter jobs"}
+          data={{ "data-find-jobs-filter": "" }}
+          onChange={props.onText}
+          maxLength={200}
+          placeholder={props.review ? "Search saved jobs" : "Filter jobs"}
+          title={
+            props.review
+              ? "Search titles, companies, places, full descriptions and past fit explanations  /"
+              : "Filter by title, company or place  /"
           }
-          title="Filter saved jobs by the published date. Undated jobs have no posting date."
-          value={props.postingDate.choice}
-        >
-          {Object.entries(POSTING_DATES).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      ) : null}
-      {renderFindSortAndFloor({ props })}
+          value={props.text}
+        />
+        <FindFilters {...props} />
+        <ListSort
+          label="Sort"
+          data={{ "data-find-jobs-sort": "" }}
+          onChange={props.onSort}
+          options={props.sorts.map((sort) => ({
+            value: sort,
+            label: SORT_LABEL[sort],
+          }))}
+          value={props.sort}
+        />
+      </ListTools>
     </div>
   );
 });

@@ -1,12 +1,12 @@
 import { LIST_DETAIL_REGION_ID, ListDetailLayout } from "../lists";
 import { LockedScreenLayout } from "../shared/locked-screen-layout";
-import { NeedsListDetail } from "./needs-list-detail";
+import { NeedsListDetail } from "./list/needs-list-detail";
 import type { NeedsViewProps } from "./needs-view-props";
-import type { useTriage } from "./use-triage";
+import type { useTriage } from "./workbench/use-triage";
 
-import { NeedsListRows } from "./needs-list-rows";
-import { NeedsListTop } from "./needs-list-top";
-import { useNeedsListModel } from "./use-needs-list-model";
+import { NeedsListRows } from "./list/needs-list-rows";
+import { NeedsListTop } from "./list/needs-list-top";
+import { useNeedsListModel } from "./list/use-needs-list-model";
 export function NeedsYouList(
   props: NeedsViewProps & { workbench: ReturnType<typeof useTriage> },
 ) {

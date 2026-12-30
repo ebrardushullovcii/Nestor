@@ -15,6 +15,7 @@ import {
   sourceFiles,
 } from "./feature-structure.mjs";
 import {
+  JOB_FINDER_AREA_PARTS,
   JOB_FINDER_AREAS,
   JOB_FINDER_CORE_AREAS,
 } from "./job-finder-areas.mjs";
@@ -33,7 +34,9 @@ const PLACES = [
     home: FEATURES,
     // Every screen folder sits right under the root.
     rootFiles: [],
-    subfolders: [],
+    subfolders: Object.entries(JOB_FINDER_AREA_PARTS).flatMap(([area, parts]) =>
+      parts.map((part) => `${area}/${part}`),
+    ),
     withTests: false,
   },
   {

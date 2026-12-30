@@ -2,7 +2,6 @@ import { APPLICATION_STATUS_WORDS } from "@nestor/contracts";
 
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
-import { StatusBadge } from "../shared/status-badge";
 import { COULD_NOT_APPLY_LABEL, RowStatusMark } from "../shared/calm-status";
 import type { BadgeTone } from "../shared/job-finder-types";
 import type { describeStatus } from "./tracker-format";
@@ -21,15 +20,13 @@ const STATUS_DOT: Record<BadgeTone, string> = {
 
 export function TrackerBadge(props: {
   status: ReturnType<typeof describeStatus>;
-  detail?: boolean;
+  focusable?: boolean;
 }) {
   const { label, tone } = props.status;
   if (label === COULD_NOT_APPLY_LABEL) {
     return <RowStatusMark label={label} tone={tone} />;
   }
-  const mark = props.detail ? (
-    <StatusBadge tone={tone}>{label}</StatusBadge>
-  ) : (
+  const mark = (
     <span
       className="inline-flex min-w-0 max-w-full items-start gap-1.5 text-foreground-soft"
       // The hint below already explains this one; never two tooltips at once.
@@ -53,7 +50,7 @@ export function TrackerBadge(props: {
     <HintTip content={UNCONFIRMED.hint}>
       <span
         className="inline-flex min-w-0 rounded-(--radius-small) focus-ring"
-        tabIndex={props.detail ? 0 : undefined}
+        tabIndex={props.focusable ? 0 : undefined}
       >
         {mark}
       </span>

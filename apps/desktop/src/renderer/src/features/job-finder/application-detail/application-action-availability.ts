@@ -24,7 +24,7 @@ export function isUnfilledDeclinedReady(details: ApplicationDetails): boolean {
   return details.application.status.reason === "declined";
 }
 
-export function canStopApply(details: ApplicationDetails) {
+function canStopApply(details: ApplicationDetails) {
   return (
     !isConfirmedSent(details) &&
     !isUnfilledDeclinedReady(details) &&
@@ -77,7 +77,7 @@ export function applicationPreparationActions({
     receipt,
     application,
   });
-  const canStop = props.showStop && canStopApply(props.details);
+  const canStop = canStopApply(props.details);
   const paused = aiAccessStep(application.status.reason);
   const needsAggressiveResumeReview =
     !confirmedSent &&

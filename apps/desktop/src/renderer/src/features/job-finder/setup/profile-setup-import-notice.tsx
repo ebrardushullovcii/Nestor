@@ -1,4 +1,4 @@
-import { ResumeImportProgress } from "../profile/resume-import-progress";
+import { ResumeImportProgress } from "../profile/resume/resume-import-progress";
 import { useState } from "react";
 import { X } from "lucide-react";
 import {
@@ -11,9 +11,9 @@ import {
   type ResumeImportProgressEvent,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { ProfileSetupImportErrorAlert } from "../profile/profile-setup-import-error-alert";
-import { getResumeImportStageFallbackNotes } from "../profile/profile-resume-panel";
-import { getResumeImportStageFallbackSummary } from "../profile/resume-import-quality-note";
+import { ProfileSetupImportErrorAlert } from "../profile/setup/profile-setup-import-error-alert";
+import { getResumeImportStageFallbackNotes } from "../profile/resume/profile-resume-panel";
+import { getResumeImportStageFallbackSummary } from "../profile/resume/resume-import-quality-note";
 import { resumeReadRefusedMessage } from "../shared/ai-account-import-message";
 import { useAiAccountRefusals } from "../shared/use-ai-account-needs";
 

@@ -80,6 +80,12 @@ export function useAiBudgetTarget() {
   };
 }
 
+export function describeBudgetLeft(leftUsd: number, targetUsd: number) {
+  return leftUsd >= 0
+    ? `${formatUsd(leftUsd)} left of ${formatUsd(targetUsd)}`
+    : `${formatUsd(Math.abs(leftUsd))} over ${formatUsd(targetUsd)} target`;
+}
+
 export function AiBudgetTracker({
   usage,
   budget,
@@ -130,17 +136,14 @@ export function AiBudgetTracker({
               }
               data-testid="ai-budget-remaining"
             >
-              {budgetRemainingUsd >= 0
-                ? `${formatUsd(budgetRemainingUsd)} left of ${formatUsd(monthlyBudgetUsd)}`
-                : `${formatUsd(Math.abs(budgetRemainingUsd))} over ${formatUsd(monthlyBudgetUsd)} target`}
+              {describeBudgetLeft(budgetRemainingUsd, monthlyBudgetUsd)}
             </strong>
           ) : (
             <span
               className="text-xs text-foreground-soft"
               data-testid="ai-budget-remaining"
             >
-              Set an informational target to see how much of your monthly AI
-              budget is left.
+              See how much of your monthly AI budget is left.
             </span>
           )}
         </div>
@@ -228,8 +231,7 @@ export function AiBudgetTracker({
       ) : null}
 
       <p className="max-w-[70ch] text-xs text-muted-foreground">
-        Informational target only — Nestor never blocks, pauses, or caps AI
-        calls when reached.
+        Only for your information. Nestor never stops when it is reached.
       </p>
     </div>
   );

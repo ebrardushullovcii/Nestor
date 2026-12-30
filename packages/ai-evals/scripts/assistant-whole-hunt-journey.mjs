@@ -1299,11 +1299,15 @@ export default async function journey(ctx) {
       foundJobsCount = foundPage.rows.length;
 
       // Ensure visible Find jobs list renders at least one discovered row.
-      const anyFit = page
-        .locator("main:visible [data-find-jobs-fit-floor]")
-        .getByRole("button", { name: "Any fit", exact: true });
-      if (await anyFit.isVisible().catch(() => false)) {
-        await anyFit.click();
+      const filters = page.locator("main:visible [data-find-jobs-list-filters]");
+      if (await filters.isVisible().catch(() => false)) {
+        await filters.click();
+        const anyFit = page
+          .getByRole("dialog", { name: "Filters", exact: true })
+          .locator("[data-find-jobs-fit-floor]")
+          .getByRole("button", { name: "Any fit", exact: true });
+        if (await anyFit.isVisible().catch(() => false)) await anyFit.click();
+        await page.keyboard.press("Escape");
       }
       const visibleRowCount = await pollUntil(
         async () => {

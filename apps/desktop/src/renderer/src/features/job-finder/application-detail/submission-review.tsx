@@ -1,3 +1,5 @@
+import { ClipboardList, FileText, Mail } from "lucide-react";
+import { DetailFold } from "./detail-fold";
 import type { ApplicationDetails } from "@nestor/contracts";
 import { receiptBasis } from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
@@ -23,6 +25,7 @@ export function SubmissionReview({
   const { receipt, mailboxReceipt } = details;
   const {
     receiptBlock,
+    notes,
     choiceNote,
     filledLine,
     otherFilesList,
@@ -35,11 +38,11 @@ export function SubmissionReview({
   return (
     <section
       aria-labelledby={`sent-record-${details.application.id}`}
-      className="grid min-w-0 gap-5 text-sm"
+      className="grid min-w-0 text-sm"
       data-sent-record
       data-record-section="sent"
     >
-      <div className="grid min-w-0 gap-2">
+      <DetailFold icon={Mail} summary="Receipts">
         <h3
           className="font-display text-(length:--text-heading-3) font-semibold text-(--text-headline) outline-none"
           id={`sent-record-${details.application.id}`}
@@ -50,7 +53,7 @@ export function SubmissionReview({
         <EmailReceiptConfirmed mailboxReceipt={mailboxReceipt} />
         {receiptBlock}
         {choiceNote}
-        <SendHistory details={details} />
+        {notes}
         <PostSendPageEvidence details={details} />
         <EmailReceiptUnavailable
           mailboxReceipt={mailboxReceipt}
@@ -62,50 +65,67 @@ export function SubmissionReview({
             Intended email for this application · {card.intendedEmail}
           </p>
         ) : null}
-      </div>
-      <ResumeFile
-        key={`${details.application.id}:${resume?.provenance ?? "none"}:${resume?.fileName ?? ""}`}
-        attachmentReceipt={card?.attachmentReceipt}
-        attachment={resumeAttachment}
-        reportedWithoutSnapshot={
-          !card && !!receipt && receiptBasis(receipt) === "person"
-        }
-        id={details.application.id}
-        resume={resume}
-        earlierPdfUpload={details.earlierPdfUpload}
-        host={recordedHost}
-      />
-      {otherFilesList ? (
-        <div className="grid min-w-0 gap-1.5">
-          <Subheading>
-            {resumeAttachment ? "Other attachments" : "Attachments"}
-          </Subheading>
-          {otherFilesList}
-        </div>
-      ) : null}
-      {waiting}
-      {card?.letter ? (
-        <CoverLetter
-          details={details}
-          files={card.attachments}
-          letter={card.letter}
-          sent
+      </DetailFold>
+      <SendHistory details={details} />
+      <DetailFold
+        icon={FileText}
+        summary="Resume"
+        meta={resume?.fileName ?? undefined}
+      >
+        <ResumeFile
+          key={`${details.application.id}:${resume?.provenance ?? "none"}:${resume?.fileName ?? ""}`}
+          attachmentReceipt={card?.attachmentReceipt}
+          attachment={resumeAttachment}
+          reportedWithoutSnapshot={
+            !card && !!receipt && receiptBasis(receipt) === "person"
+          }
+          id={details.application.id}
+          resume={resume}
+          earlierPdfUpload={details.earlierPdfUpload}
+          host={recordedHost}
         />
+        {otherFilesList ? (
+          <div className="grid min-w-0 gap-1.5">
+            <Subheading>
+              {resumeAttachment ? "Other attachments" : "Attachments"}
+            </Subheading>
+            {otherFilesList}
+          </div>
+        ) : null}
+      </DetailFold>
+      <div className="px-2 pb-3 empty:hidden">{waiting}</div>
+      {card?.letter ? (
+        <DetailFold icon={FileText} summary="Cover letter">
+          <CoverLetter
+            details={details}
+            files={card.attachments}
+            letter={card.letter}
+            sent
+          />
+        </DetailFold>
       ) : null}
-      {visibleAnswers.length ? (
-        <RecordedAnswers answers={visibleAnswers} details={details} sent />
-      ) : (
-        <section
-          aria-label="Recorded answers"
-          className="grid min-w-0 gap-1"
-          data-record-section="answers"
-        >
-          <Subheading>Recorded answers</Subheading>
-          <p className="text-sm text-foreground-soft">
-            No form answers were recorded for this application.
-          </p>
-        </section>
-      )}
+      <DetailFold
+        icon={ClipboardList}
+        summary="What was filled in"
+        meta={
+          visibleAnswers.length ? `${visibleAnswers.length} fields` : undefined
+        }
+      >
+        {visibleAnswers.length ? (
+          <RecordedAnswers answers={visibleAnswers} details={details} sent />
+        ) : (
+          <section
+            aria-label="Recorded answers"
+            className="grid min-w-0 gap-1"
+            data-record-section="answers"
+          >
+            <Subheading>Recorded answers</Subheading>
+            <p className="text-sm text-foreground-soft">
+              No form answers were recorded for this application.
+            </p>
+          </section>
+        )}
+      </DetailFold>
     </section>
   );
 }

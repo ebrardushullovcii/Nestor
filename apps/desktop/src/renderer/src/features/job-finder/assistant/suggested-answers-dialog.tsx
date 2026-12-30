@@ -1,7 +1,7 @@
 import { waitingQuestionKey } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { AnswerProgress } from "../needs-you/answer-progress";
+import { AnswerProgress } from "../needs-you/progress/answer-progress";
 import { SuggestedAnswerReview } from "./suggested-answer-review";
 
 import type { ReactNode } from "react";

@@ -1,15 +1,7 @@
 import type { ScheduleUndatedItem } from "@nestor/contracts";
 
-import { Input } from "@renderer/components/ui/input";
-import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@renderer/components/ui/select";
-
+import { ListSearch, ListSort, ListTools } from "../lists";
+import { PageTabs } from "../shared/page-tabs";
 import { AddButton } from "./schedule-agenda";
 import {
   CalendarPopoverButton,
@@ -32,18 +24,27 @@ const SCOPE_OPTIONS = [
   { value: "past", label: "Past" },
 ] as const satisfies readonly { value: ScheduleScope; label: string }[];
 
-function isTypeFilter(value: string): value is ScheduleTypeFilter {
-  return TYPE_OPTIONS.some((option) => option.value === value);
+/** Upcoming | Past, beside the page's title. */
+export function ScheduleTabs(props: {
+  scope: ScheduleScope;
+  onScopeChange: (scope: ScheduleScope) => void;
+}) {
+  return (
+    <PageTabs<ScheduleScope>
+      label="Show"
+      onChange={props.onScopeChange}
+      tabs={SCOPE_OPTIONS}
+      value={props.scope}
+    />
+  );
 }
 
 /**
- * One row of 32px controls (K1/K2): Upcoming | Past, the type, search, and
- * on the right `Calendar` (only while the rail is hidden) and `+ Add`
- * (outline: the screen has no filled primary, C4).
+ * One row of 32px controls (K1/K2): search, the type, and on the right
+ * `Calendar` (only while the rail is hidden) and `+ Add` (the screen has no
+ * filled primary, C4).
  */
 export function ScheduleToolbar(props: {
-  scope: ScheduleScope;
-  onScopeChange: (scope: ScheduleScope) => void;
   kind: ScheduleTypeFilter;
   onKindChange: (kind: ScheduleTypeFilter) => void;
   text: string;
@@ -59,46 +60,24 @@ export function ScheduleToolbar(props: {
       className="flex min-w-0 flex-wrap items-center gap-2"
       data-schedule-toolbar
     >
-      <SegmentedControl<ScheduleScope>
-        data-schedule-scope={props.scope}
-        label="Show"
-        onValueChange={props.onScopeChange}
-        options={SCOPE_OPTIONS}
-        size="toolbar"
-        value={props.scope}
-      />
-      <Select
-        onValueChange={(value) => {
-          if (isTypeFilter(value)) props.onKindChange(value);
-        }}
-        value={props.kind}
-      >
-        <SelectTrigger
-          aria-label="Type"
-          className="w-36"
-          data-schedule-type-filter={props.kind}
-          size="toolbar"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent position="popper" sideOffset={4}>
-          {TYPE_OPTIONS.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Input
-        aria-label="Search the schedule"
-        className="w-56 max-w-xs min-w-40 flex-1"
-        data-schedule-search
-        onChange={(event) => props.onTextChange(event.target.value)}
-        placeholder="Search company, role, or event…"
-        size="toolbar"
-        type="search"
-        value={props.text}
-      />
+      <ListTools>
+        <div className="flex min-w-0 max-w-sm flex-1">
+          <ListSearch
+            data={{ "data-schedule-search": "" }}
+            label="Search the schedule"
+            onChange={props.onTextChange}
+            placeholder="Search company, role, or event"
+            value={props.text}
+          />
+        </div>
+        <ListSort
+          data={{ "data-schedule-type-filter": props.kind }}
+          label="Type"
+          onChange={props.onKindChange}
+          options={TYPE_OPTIONS}
+          value={props.kind}
+        />
+      </ListTools>
       <div className="ml-auto flex items-center gap-2">
         <CalendarPopoverButton
           {...props.miniMonth}

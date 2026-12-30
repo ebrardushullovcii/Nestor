@@ -2,7 +2,7 @@ import type { JobSiteCounts, ProfileSetupReadiness } from "@nestor/contracts";
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "./profile-editor";
+} from "./editing/profile-editor";
 import {
   combineSectionProgress,
   countFilledFields,

@@ -31,6 +31,7 @@ export interface SegmentedControlOption<TValue extends string> {
   readonly ariaLabel?: string;
   readonly disabled?: boolean;
   readonly title?: string;
+  readonly dividerBefore?: boolean;
 }
 
 export type SegmentedControlSize = "xs" | "toolbar" | "field";
@@ -58,6 +59,7 @@ function SegmentedControl<TValue extends string>({
   label,
   onValueChange,
   options,
+  onSelectedClick,
   segmentClassName,
   size = "toolbar",
   value,
@@ -67,6 +69,7 @@ function SegmentedControl<TValue extends string>({
   /** Accessible name for the group. Required: the group is never unlabelled. */
   label: string;
   onValueChange: (value: TValue) => void;
+  onSelectedClick?: (value: TValue) => void;
   options: readonly SegmentedControlOption<TValue>[];
   segmentClassName?: string;
   size?: SegmentedControlSize;
@@ -183,11 +186,9 @@ function SegmentedControl<TValue extends string>({
             data-value={option.value}
             disabled={option.disabled}
             onClick={() => {
-              if (option.disabled || selected) {
-                return;
-              }
-
-              onValueChange(option.value);
+              if (option.disabled) return;
+              if (selected) onSelectedClick?.(option.value);
+              else onValueChange(option.value);
             }}
             type="button"
           >
@@ -195,9 +196,16 @@ function SegmentedControl<TValue extends string>({
           </button>
         );
         return (
-          <HintTip content={option.title} key={option.value}>
-            {button}
-          </HintTip>
+          <React.Fragment key={option.value}>
+            {option.dividerBefore ? (
+              <span
+                aria-hidden="true"
+                className="h-4 w-px shrink-0 self-center bg-(--surface-panel-border)"
+                data-segment-divider
+              />
+            ) : null}
+            <HintTip content={option.title}>{button}</HintTip>
+          </React.Fragment>
         );
       })}
     </div>

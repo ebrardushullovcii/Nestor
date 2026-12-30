@@ -116,8 +116,8 @@ export function SettingsAiProviderSection() {
       tabIndex={-1}
     >
       <SettingsSectionHeading
-        description="Choose your provider, verify credits before running a batch, track where spend goes, and optionally route individual stages to another model or effort. Changes here stay pending until you save them."
-        title="AI provider, routing & spend"
+        description="The AI Nestor uses and what it costs."
+        title="AI provider and spending"
       >
         <AiProviderStatus state={state} />
       </SettingsSectionHeading>

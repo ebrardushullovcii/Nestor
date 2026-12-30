@@ -217,6 +217,12 @@ export function useSourceView(input: {
     if (scoped)
       void navigate(JOB_FINDER_ROUTE_PATHS.discovery, { replace: true });
   }, [navigate, scoped]);
+  const clearSourceFilter = useCallback(() => {
+    setStage("found");
+    setReview(review);
+    setReviewText(text);
+    leaveSources();
+  }, [leaveSources, review, setReview, setReviewText, setStage, text]);
   const changeReview = useCallback(
     (next: SavedJobReview | undefined) => {
       if (scoped && next) {
@@ -244,6 +250,7 @@ export function useSourceView(input: {
     text,
     setText,
     leaveSources,
+    clearSourceFilter,
     changeReview,
   };
 }

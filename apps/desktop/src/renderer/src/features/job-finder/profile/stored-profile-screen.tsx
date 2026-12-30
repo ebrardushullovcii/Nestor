@@ -8,11 +8,11 @@ import { ProfileScreen } from "./profile-screen";
 import { ScreenReadWarning } from "../lists/screen-read-warning";
 import { useStoredSettings } from "../shared/use-stored-settings";
 import { useStoredProfile } from "./use-stored-profile";
-import { RecoveredProfileDraft } from "./recovered-profile-draft";
+import { RecoveredProfileDraft } from "./editing/recovered-profile-draft";
 import { getDefaultProfileRoute } from "../shared/job-finder-utils";
 import { useProfileWorkflow } from "./use-profile-workflow";
 import { ProfileLeaveGuard } from "./profile-leave-guard";
-import { resumeGuidedSetup } from "./guided-setup";
+import { resumeGuidedSetup } from "./setup/guided-setup";
 import {
   IMPORT_GUARD,
   useStoredProfileLeaveState,
@@ -23,18 +23,18 @@ import { StoredProfileLoading } from "./stored-profile-loading";
 import {
   useProfileRecordPages,
   useProfileRecordEditor,
-} from "./use-profile-record-pages";
+} from "./background/use-profile-record-pages";
 import {
   getProfilePageControls,
   ProfileRecordPaging,
   ProfileRecordPageStatus,
-} from "./profile-record-paging";
+} from "./background/profile-record-paging";
 import {
   useProfileWriteState,
   useClearProfileWriteExpectations,
   useStoredProfileSaveActions,
 } from "./use-stored-profile-save";
-import { ProfileBulkSiteCheckBar } from "./profile-bulk-site-check-bar";
+import { ProfileBulkSiteCheckBar } from "./sites/profile-bulk-site-check-bar";
 
 /** Reads are local to Profile; autosave commits only edited rows and fields. */
 export function StoredProfileScreen() {

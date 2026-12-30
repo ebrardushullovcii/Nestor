@@ -101,12 +101,12 @@ export function useFindToolbar(input: {
   emptyState: ReturnType<typeof useFindEmptyState>;
   displayedSummary: ReturnType<typeof useDisplayedFindSummary>;
 }) {
-  const { searchParams } = input.route;
+  const { status } = input.route;
   const {
-    setStage,
-    setReview,
     setSortByStage,
-    setReviewText,
+    clearDates,
+    latestOnly,
+    setLatestOnly,
     postingDate,
     setPostingDate,
     companyFilter,
@@ -119,14 +119,16 @@ export function useFindToolbar(input: {
     showDates,
     text,
     setText,
-    leaveSources,
+    clearSourceFilter,
     changeReview,
   } = input.scope;
   const { floor, chooseFloor } = input.fit;
   const { setSelection, setLinkedRow } = input.selection;
   const { sort, list } = input.results;
   const { counts } = input.emptyState;
-  const { shownFloor } = input.displayedSummary;
+  const { shownFloor, displayed } = input.displayedSummary;
+  const hasLatestToggle =
+    showDates && Boolean(status.search) && counts.found > 0;
 
   const listToolbar = useMemo(
     () =>
@@ -134,14 +136,30 @@ export function useFindToolbar(input: {
       list.countsKnown &&
       counts[stage] === 0 &&
       !text.trim() &&
-      !companyFilter ? null : (
+      !companyFilter &&
+      !sourceIds &&
+      (!showDates ||
+        (postingDate.choice === "all" && !hasLatestToggle)) ? null : (
         <FindJobsToolbar
           review={review}
-          companyScope={
-            companyFilter
-              ? { company: companyFilter, clear: clearCompanyFilter }
+          scopeFilters={
+            Number(Boolean(companyFilter)) + Number(Boolean(sourceIds))
+          }
+          fitDetails={displayed.fitDetails}
+          latest={
+            hasLatestToggle
+              ? {
+                  on: latestOnly,
+                  toggle: () => setLatestOnly((value) => !value),
+                }
               : undefined
           }
+          onClearFilters={() => {
+            if (stage === "found" && !review) chooseFloor(null);
+            if (showDates) clearDates();
+            if (companyFilter) clearCompanyFilter();
+            if (sourceIds) clearSourceFilter();
+          }}
           postingDate={
             showDates
               ? {
@@ -152,19 +170,6 @@ export function useFindToolbar(input: {
               : undefined
           }
           onReview={changeReview}
-          sourceScope={
-            sourceIds
-              ? {
-                  labels: searchParams.getAll("sourceLabel"),
-                  clear: () => {
-                    setStage("found");
-                    setReview(review);
-                    setReviewText(text);
-                    leaveSources();
-                  },
-                }
-              : undefined
-          }
           fitFloor={
             stage === "found" && !review
               ? { floor: shownFloor, requested: floor }
@@ -193,11 +198,15 @@ export function useFindToolbar(input: {
       counts[stage],
       floor,
       shownFloor,
-      leaveSources,
+      clearSourceFilter,
       list.countsKnown,
       postingDate.choice,
       review,
-      searchParams,
+      clearDates,
+      displayed.fitDetails,
+      hasLatestToggle,
+      latestOnly,
+      setLatestOnly,
       setText,
       showDates,
       sort,

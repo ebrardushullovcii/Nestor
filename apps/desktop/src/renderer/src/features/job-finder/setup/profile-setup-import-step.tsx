@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-import { ProfileSetupImportErrorAlert } from "../profile/profile-setup-import-error-alert";
+import { ProfileSetupImportErrorAlert } from "../profile/setup/profile-setup-import-error-alert";
 
 import {
   type CandidateProfile,
@@ -8,8 +8,8 @@ import {
   type ResumeImportProgressEvent,
   type ResumeImportRun,
 } from "@nestor/contracts";
-import { getResumeImportStageFallbackNotes } from "../profile/profile-resume-panel";
-import { getResumeImportStageFallbackSummary } from "../profile/resume-import-quality-note";
+import { getResumeImportStageFallbackNotes } from "../profile/resume/profile-resume-panel";
+import { getResumeImportStageFallbackSummary } from "../profile/resume/resume-import-quality-note";
 
 import { Button } from "@renderer/components/ui/button";
 
@@ -23,7 +23,7 @@ import {
 
 import { formatStatusLabel } from "../shared/job-finder-utils";
 
-import { ResumeImportProgress } from "../profile/resume-import-progress";
+import { ResumeImportProgress } from "../profile/resume/resume-import-progress";
 
 import { ImportSuggestions } from "./profile-setup-import-suggestions";
 /** The fresh-start seed's resume name (`createFreshStartCandidateProfile`), lowercased. */

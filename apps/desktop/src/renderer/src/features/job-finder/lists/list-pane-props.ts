@@ -61,6 +61,7 @@ export interface ListPaneProps<Row extends { id: number }> {
   toolbar?: ReactNode;
   /** Optional list notices rendered cleanly below the toolbar (never inside `[data-list-toolbar]`). */
   notice?: ReactNode;
+  noticeAfterSummary?: ReactNode;
   /** Optional column header strip rendered cleanly above the scrolling rows. */
   columnHeaders?: ReactNode;
   /** The status row outside select mode; "N jobs" by default. */

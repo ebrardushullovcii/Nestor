@@ -1,6 +1,10 @@
-import { getRunningResumeImportProgress } from "./profile-resume-panel-utils";
+import { isInterruptedResumeImportRun } from "@nestor/contracts";
+import { ChevronDown } from "lucide-react";
+import { Button } from "@renderer/components/ui/button";
+import { cn } from "@renderer/lib/cn";
+import { getRunningResumeImportProgress } from "./resume/profile-resume-panel-utils";
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { ProfileResumePanel } from "./profile-resume-panel";
+import { ProfileResumePanel } from "./resume/profile-resume-panel";
 import type { ProfileSection } from "./profile-screen-progress";
 import type {
   ProfileScreenProps,
@@ -35,6 +39,62 @@ type ProfileResumeImportState = ReturnType<
   typeof buildProfileResumeImportState
 >;
 
+/**
+ * Where the resume shows on a Profile tab: the whole strip where the file is
+ * the subject (Basics, Files) or a tab waits for one, a small link in the tab
+ * row on the other tabs, and nothing on Job sites. An import that is running
+ * or stopped shows the strip on every tab but Job sites.
+ */
+export function getProfileResumePlacement(
+  props: Pick<
+    ProfileScreenProps,
+    "sourceInfo" | "profile" | "importError" | "latestResumeImportRun"
+  >,
+  section: ProfileSection,
+  importPending: boolean,
+): "strip" | "link" | "none" {
+  if (section === "sources") return "none";
+  if (section === "basics" || section === "files") return "strip";
+  const hasResumeText =
+    props.sourceInfo?.hasResumeText ??
+    Boolean(props.profile.baseResume.textContent?.trim());
+  const filledByResume = section === "experience" || section === "background";
+  return importPending ||
+    props.importError ||
+    isInterruptedResumeImportRun(props.latestResumeImportRun) ||
+    (filledByResume && !hasResumeText)
+    ? "strip"
+    : "link";
+}
+
+/** Opens the resume's details from a tab that does not show the strip. */
+export function ProfileResumeLink({
+  reviewCount,
+  open,
+  onToggle,
+}: {
+  reviewCount: number;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      aria-expanded={open}
+      data-profile-resume-link
+      onClick={onToggle}
+      size="compact"
+      type="button"
+      variant="ghost"
+    >
+      {reviewCount > 0 ? `Resume · ${reviewCount} to review` : "Resume"}
+      <ChevronDown
+        aria-hidden
+        className={cn("size-4 transition-transform", open && "rotate-180")}
+      />
+    </Button>
+  );
+}
+
 export function buildProfileResumePanel(
   props: Pick<
     ProfileScreenProps,
@@ -52,21 +112,19 @@ export function buildProfileResumePanel(
     | "onRetryInterruptedImport"
   >,
   panel: {
-    activeSection: ProfileSection;
+    placement: ReturnType<typeof getProfileResumePlacement>;
     open: boolean;
     toggle: () => void;
     onReview: (candidate: ResumeImportFieldCandidateSummary) => void;
-    candidateCount: number;
   },
   importState: ProfileResumeImportState,
   forms: Pick<ProfileScreenForms, "profileForm" | "overviewProfile">,
 ) {
   const {
-    activeSection,
+    placement,
     open: resumeDetailsOpen,
     toggle,
     onReview: handleReviewImportSuggestion,
-    candidateCount: actionableReviewCandidateCount,
   } = panel;
   const { importPending, importProgress } = importState;
   const { profileForm, overviewProfile } = forms;
@@ -80,19 +138,9 @@ export function buildProfileResumePanel(
     onApplyResumeTimelineRepairAction,
     onImportResume,
   } = props;
-  // F80/F17: the resume strip belongs to the tabs its resume fills (Basics,
-  // Work history, Background, Files), not to Job sites, Preferences, or Saved
-  // answers unless an import, error, or pending suggestion needs attention.
-  const hasResumeImportActivity =
-    importPending ||
-    Boolean(props.importError) ||
-    actionableReviewCandidateCount > 0 ||
-    resumeDetailsOpen;
-  const hideResumePanelForTab =
-    activeSection === "sources" ||
-    ((activeSection === "preferences" || activeSection === "answers") &&
-      !hasResumeImportActivity);
-  return hideResumePanelForTab ? null : (
+  const hidden =
+    placement === "none" || (placement === "link" && !resumeDetailsOpen);
+  return hidden ? null : (
     <ProfileResumePanel
       {...(props.sourceInfo ? { sourceInfo: props.sourceInfo } : {})}
       // The resume is shown once: this strip, which swaps in

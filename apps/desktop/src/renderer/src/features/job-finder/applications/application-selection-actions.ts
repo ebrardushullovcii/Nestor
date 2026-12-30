@@ -1,11 +1,8 @@
-import { type TrackerStatusCounts } from "@nestor/contracts";
 import { isSelected, type ListSelection } from "../lists";
-import { shownGroups } from "../application-detail/tracker-format";
 import type { FilterState } from "./application-list-filter";
 import type { useApplicationsList } from "./use-applications-list";
 
 export function applicationSelectionActions({
-  stageCounts,
   filter,
   selecting,
   groupId,
@@ -13,7 +10,6 @@ export function applicationSelectionActions({
   selection,
   list,
 }: {
-  stageCounts: TrackerStatusCounts;
   filter: FilterState;
   selecting: boolean;
   groupId: string | null;
@@ -21,11 +17,6 @@ export function applicationSelectionActions({
   selection: ListSelection;
   list: ReturnType<typeof useApplicationsList>["list"];
 }) {
-  // Every stage in pipeline order, each one chip in one place: Applying
-  // through Awaiting reply, then Heard back, Assessment, Interview, Offer and
-  // Closed. The row wraps on a narrow window instead of folding the hiring
-  // stages into a menu.
-  const visibleGroups = shownGroups(stageCounts);
   const showQuickNoReply =
     filter.quietForDays !== null && !filter.archived && !selecting;
   const showBulkArchive =
@@ -51,7 +42,6 @@ export function applicationSelectionActions({
 
   return {
     showQuickNoReply,
-    visibleGroups,
     showBulkMarkNoReply,
     showBulkArchive,
     showBulkMove,

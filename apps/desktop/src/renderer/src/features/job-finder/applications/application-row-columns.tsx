@@ -33,18 +33,11 @@ export function ApplicationColumnHeaders(props: {
         )}
       >
         <span className="truncate">
-          {shows("tags") ? "Company · Role · Tags" : "Company · Role"}
+          {shows("tags") ? "Role · Company · Tags" : "Role · Company"}
         </span>
         {stage ? <span className="truncate">{stageHeading}</span> : null}
         {timing ? (
-          <span
-            className={cn(
-              "truncate",
-              stage ? "hidden @2xl/approw:block" : "block",
-            )}
-          >
-            {timingHeading}
-          </span>
+          <span className={cn("truncate", "text-right")}>{timingHeading}</span>
         ) : null}
       </div>
     </div>
@@ -63,11 +56,11 @@ export function applicationRowGridClassName(stage: boolean, timing: boolean) {
   return cn(
     "grid w-full items-center gap-3 rounded-none border-x-0 border-t-0 border-b border-b-(--surface-panel-border) pr-4 text-left text-sm focus-visible:z-10",
     stage && timing
-      ? "grid-cols-[minmax(8rem,1fr)_9.5rem] @2xl/approw:grid-cols-[minmax(14rem,1.65fr)_9.5rem_minmax(10rem,1fr)]"
+      ? "grid-cols-[minmax(0,1fr)_minmax(0,0.65fr)_auto] @2xl/approw:grid-cols-[minmax(14rem,1.8fr)_minmax(0,1fr)_minmax(4rem,0.75fr)]"
       : stage
-        ? "grid-cols-[minmax(8rem,1fr)_9.5rem]"
+        ? "grid-cols-[minmax(0,1fr)_minmax(0,0.65fr)]"
         : timing
-          ? "grid-cols-[minmax(10rem,1fr)_minmax(11rem,1fr)]"
+          ? "grid-cols-[minmax(0,1fr)_minmax(0,0.65fr)]"
           : "grid-cols-1",
   );
 }
@@ -124,7 +117,11 @@ export function ApplicationRowSkeleton(props: {
           <span
             className={cn(
               "gap-0.5",
-              stage ? "hidden @2xl/approw:grid" : "grid",
+              shows("applied")
+                ? "grid justify-items-end"
+                : stage
+                  ? "hidden @2xl/approw:grid"
+                  : "grid",
             )}
           >
             {shows("next") ? (

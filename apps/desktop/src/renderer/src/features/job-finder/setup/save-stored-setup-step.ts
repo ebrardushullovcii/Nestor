@@ -10,13 +10,13 @@ import { describeFailure } from "../shared/describe-failure";
 
 import { requestFirstSearch } from "../shared/first-search";
 
-import { profileEdits } from "../profile/profile-edits";
+import { profileEdits } from "../profile/editing/profile-edits";
 import {
   hasProfileEdits,
   nextSetupState,
   setupStepDestination,
   type SetupStepOptions,
-} from "../profile/guided-setup";
+} from "../profile/setup/guided-setup";
 
 import type { useStoredProfile } from "../profile/use-stored-profile";
 import type { useStoredSettings } from "../shared/use-stored-settings";

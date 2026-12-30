@@ -38,11 +38,24 @@ const views = (page: Page) =>
         )
       ).views,
   );
-const options = (page: Page) =>
-  page
-    .getByRole("combobox", { name: "Saved views", exact: true })
-    .locator("option")
-    .allTextContents();
+async function options(page: Page) {
+  const filters = page.locator("main [data-application-filters-menu]:visible");
+  if ((await filters.getAttribute("aria-expanded")) !== "true")
+    await filters.click();
+  try {
+    const group = page.getByRole("group", { name: "Saved views", exact: true });
+    await group.waitFor();
+    const select = group.getByRole("combobox", {
+      name: "Saved views",
+      exact: true,
+    });
+    return (await select.count())
+      ? select.locator("option").allTextContents()
+      : group.locator("[data-saved-view]").allTextContents();
+  } finally {
+    await page.keyboard.press("Escape");
+  }
+}
 const checkbox = (page: Page, n: number) =>
   page.getByRole("checkbox", {
     name: `Select Replica ${n}, Application demo ${n}`,
@@ -65,10 +78,10 @@ async function applications(page: Page) {
   if (await clear.isVisible()) await clear.click();
   await page
     .getByRole("group", { name: "Which applications", exact: true })
-    .getByRole("button", { name: /^All\s+\d/u })
+    .getByRole("button", { name: /^All\s*\d/u })
     .click();
   await page
-    .getByRole("textbox", { name: "Find an application", exact: true })
+    .getByRole("searchbox", { name: "Find an application", exact: true })
     .fill("");
   await page
     .getByRole("combobox", { name: "Sort", exact: true })
@@ -104,7 +117,7 @@ export function trackerViewOutcomeCases(): BuiltAppBatch[] {
             equalOutcome(
               "visible_state",
               "Saved view offered on screen",
-              "Applications Saved views select options",
+              "Applications Filters saved view options",
               (await options(page)).filter((text) => text === name),
               [name],
             ),
@@ -163,7 +176,7 @@ export function trackerViewOutcomeCases(): BuiltAppBatch[] {
               "Saved text filter applied",
               "Find an application input",
               await page
-                .getByRole("textbox", {
+                .getByRole("searchbox", {
                   name: "Find an application",
                   exact: true,
                 })

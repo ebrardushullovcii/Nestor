@@ -12,7 +12,7 @@ export function FindJobsScreen() {
   const route = useFindRoute();
   const workspace = useFindWorkspace(route);
   const commands = useFindCommands(route, workspace);
-  const { header, tabs, detail, list, layout, noJobsYet } = useFindContent(
+  const { header, detail, list, layout, noJobsYet } = useFindContent(
     route,
     workspace,
     commands,
@@ -28,10 +28,6 @@ export function FindJobsScreen() {
     >
       {header.pageHeader}
       {header.searchPanel}
-      {/* Wide, the search's status line sits beside the tabs, in the room
-          they leave, so the search card is one row and the list gets the
-          height of a row more. */}
-      {tabs.tabsRow}
       <ListDetailLayout
         detailId="find-jobs-list-detail"
         {...(noJobsYet

@@ -1,7 +1,7 @@
 import type { useNavigate } from "react-router-dom";
 import { type ProfileSetupStep } from "@nestor/contracts";
 
-import { ProfileSetupSummaryCards } from "../profile/profile-setup-screen-sections";
+import { ProfileSetupSummaryCards } from "../profile/setup/profile-setup-screen-sections";
 
 import { ProfileSetupImportNotice } from "./profile-setup-import-notice";
 

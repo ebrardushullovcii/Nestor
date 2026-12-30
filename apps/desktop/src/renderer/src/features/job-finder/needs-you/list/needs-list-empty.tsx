@@ -1,0 +1,146 @@
+import type { ApplicationRow } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
+import type { Dispatch, SetStateAction } from "react";
+import type { NavigateFunction } from "react-router-dom";
+import type { ListSelection } from "../../lists";
+import { NO_SELECTION } from "../../lists";
+import { ListEmpty } from "../../lists/list-empty";
+import type { useAiAccountNeeds } from "../../shared/use-ai-account-needs";
+import type { useEmployerAnswers } from "../profile-answers/employer-answers";
+import { describeWaitingAbove } from "./needs-list-copy";
+
+export function NeedsListEmpty({
+  text,
+  setText,
+  employer,
+  tab,
+  setEmployerFilter,
+  hasProgress,
+  readyCount,
+  readyLabel,
+  selectReady,
+  visibleReadyRows,
+  openReady,
+  navigateTo,
+  accountNeeds,
+  siteSteps,
+  uncertainCount,
+  standalone,
+  setCreating,
+  setEditing,
+  setSelection,
+  employerAnswers,
+}: {
+  text: string;
+  setText: Dispatch<SetStateAction<string>>;
+  employer: string;
+  tab: "tasks" | "saved";
+  setEmployerFilter: (nextEmployer: string) => void;
+  hasProgress: boolean;
+  readyCount: number;
+  readyLabel: string;
+  selectReady: (id: number) => void;
+  visibleReadyRows: ApplicationRow[];
+  openReady: (id: number) => Promise<void>;
+  navigateTo: NavigateFunction;
+  accountNeeds: ReturnType<typeof useAiAccountNeeds>;
+  siteSteps: {
+    kind: "sign_in" | "details";
+    label: string;
+    siteId: number;
+    instruction: string;
+    reportedAt: string;
+  }[];
+  uncertainCount: number;
+  standalone: number;
+  setCreating: Dispatch<SetStateAction<boolean>>;
+  setEditing: Dispatch<SetStateAction<boolean>>;
+  setSelection: Dispatch<SetStateAction<ListSelection>>;
+  employerAnswers: ReturnType<typeof useEmployerAnswers>;
+}) {
+  return text ? (
+    <ListEmpty
+      action={{ label: "Clear filter", onClick: () => setText("") }}
+      title={`Nothing matches “${text.trim()}”`}
+    />
+  ) : employer && tab === "tasks" ? (
+    <ListEmpty
+      action={{
+        label: "Show all employers",
+        onClick: () => setEmployerFilter(""),
+      }}
+      detail={`No unresolved Needs you items remain for ${employer}.`}
+      title={
+        hasProgress
+          ? `No more questions or site steps for ${employer}`
+          : `All caught up for ${employer}`
+      }
+    />
+  ) : tab === "tasks" && readyCount > 0 ? (
+    <div className="grid justify-items-start gap-3" data-needs-ready-summary>
+      <p>
+        {!hasProgress && "Nothing is blocked. "}
+        {readyCount === 1
+          ? "1 application is"
+          : `${readyLabel} applications are`}{" "}
+        filled in and waiting for your Send, listed below.
+      </p>
+      <Button
+        onClick={() => {
+          selectReady(visibleReadyRows[0]!.id);
+          void openReady(visibleReadyRows[0]!.id);
+        }}
+        size="sm"
+      >
+        Review and send
+      </Button>
+    </div>
+  ) : tab === "tasks" && hasProgress ? (
+    <ListEmpty
+      action={{
+        label: "See applications",
+        onClick: () => void navigateTo("/job-finder/applications"),
+      }}
+      title="No more questions or site steps"
+      detail="See the applications above for the next step on each form."
+    />
+  ) : tab === "tasks" ? (
+    <ListEmpty
+      action={{
+        label: "See applications",
+        onClick: () => void navigateTo("/job-finder/applications"),
+      }}
+      detail={describeWaitingAbove({
+        aiAccount: accountNeeds.length > 0,
+        siteSetup: siteSteps.length > 0,
+        uncertain: uncertainCount > 0,
+      })}
+      title={
+        standalone > 0 || uncertainCount > 0
+          ? "Nothing else needs you"
+          : "You're all caught up"
+      }
+    />
+  ) : (
+    <ListEmpty
+      action={{
+        label: "Add answer",
+        onClick: () => {
+          setCreating(true);
+          setEditing(false);
+          setSelection(NO_SELECTION);
+        },
+      }}
+      detail={
+        employerAnswers.rows?.length
+          ? "Answers kept for one employer are below. Answers you save for any employer fill the same question on later forms."
+          : "Answers you save fill the same question on later forms. Save one from a question, or add one now."
+      }
+      title={
+        employerAnswers.rows?.length
+          ? "No answers saved for any employer"
+          : "No saved answers yet"
+      }
+    />
+  );
+}

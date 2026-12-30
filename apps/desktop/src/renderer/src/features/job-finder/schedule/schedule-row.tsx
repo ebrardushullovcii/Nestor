@@ -41,7 +41,7 @@ export const ScheduleRow = memo(function ScheduleRow(
     now: Date;
     /** The one meeting starting within the hour (accented, filled Join). */
     imminent: boolean;
-    /** Interview already held, still open: Log outcome. */
+    /** Interview already held, still open: Add outcome. */
     awaiting: boolean;
     selected: boolean;
   },
@@ -209,7 +209,7 @@ function scheduleRowAction(
       type="button"
       variant="ghost"
     >
-      Log outcome
+      Add outcome
     </Button>
   ) : link && kind === "interview" ? (
     <Button

@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { useMemo, useRef } from "react";
 import { useDraftField } from "../job-sites/opening-draft";
-import { type AnswerRecipient } from "../needs-you/answer-progress";
+import { type AnswerRecipient } from "../needs-you/progress/answer-progress";
 import { type ReviewAddress } from "./card-review";
 import { useAnswerDraft } from "./suggested-answer-draft";
 import { groupSuggestions } from "./suggested-answer-review";

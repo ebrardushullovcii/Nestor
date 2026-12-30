@@ -59,7 +59,7 @@ function moveFocus(event: ReactKeyboardEvent<HTMLElement>) {
 }
 
 /** Closes on a press outside and on Escape, if nothing opened over the menu. */
-function useMenuDismiss(
+export function useMenuDismiss(
   open: boolean,
   close: (restoreFocus: boolean) => void,
   isInside: (target: Node) => boolean,
@@ -132,6 +132,9 @@ export function ActionMenu(props: {
   /** The button's own words; without them it is a `⋯` square. */
   children?: ReactNode;
   title?: string;
+  /** The button's look; quiet by default. */
+  variant?: "ghost" | "soft" | "primary";
+  className?: string;
   align?: "start" | "end";
   width?: number;
   disabled?: boolean;
@@ -199,6 +202,7 @@ export function ActionMenu(props: {
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={named ? undefined : label}
+        className={props.className}
         disabled={props.disabled}
         onClick={() => (open ? close(false) : setOpen(true))}
         pending={props.pending ?? false}
@@ -206,7 +210,7 @@ export function ActionMenu(props: {
         size={named ? "toolbar" : "icon-sm"}
         title={props.title ?? (named ? undefined : "More")}
         type="button"
-        variant="ghost"
+        variant={props.variant ?? "ghost"}
       >
         {props.children ?? <MoreHorizontal aria-hidden />}
       </Button>

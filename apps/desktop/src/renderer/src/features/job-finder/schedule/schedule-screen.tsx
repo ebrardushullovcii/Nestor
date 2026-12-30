@@ -2,7 +2,7 @@ import { LockedScreenLayout } from "../shared/locked-screen-layout";
 import { PageHeader } from "../shared/page-header";
 import { ScheduleEventDialog } from "./schedule-event-dialog";
 import { ScheduleScreenBody } from "./schedule-screen-body";
-import { ScheduleToolbar } from "./schedule-toolbar";
+import { ScheduleTabs, ScheduleToolbar } from "./schedule-toolbar";
 import { useSchedule } from "./use-schedule";
 import {
   useScheduleAgendaScroll,
@@ -20,7 +20,11 @@ export function ScheduleScreen() {
   const { data, now } = schedule;
 
   const view = useScheduleAgendaView(schedule);
-  const dialogs = useScheduleDialogs(now, view.miniMonth.selectedDay);
+  const dialogs = useScheduleDialogs(
+    now,
+    view.miniMonth.selectedDay,
+    data?.open ?? null,
+  );
   useScheduleAgendaScroll(view, now);
   const { agenda, dayOne, miniMonth, undated } = view;
   const { kind, setKind, scope, setScope, text, setText } = view.filters;
@@ -31,10 +35,8 @@ export function ScheduleScreen() {
       miniMonth={miniMonth}
       onAdd={() => addEvent()}
       onKindChange={setKind}
-      onScopeChange={setScope}
       onSetDate={setDate}
       onTextChange={setText}
-      scope={scope}
       text={text}
       // On narrow empty Schedule, Needs a date is already expanded right
       // beneath the empty card; keep it out of the Calendar popover to avoid
@@ -61,6 +63,13 @@ export function ScheduleScreen() {
             <PageHeader
               description="Interviews, assignments and follow-ups"
               title="Schedule"
+              {...(data && !dayOne
+                ? {
+                    tabs: (
+                      <ScheduleTabs onScopeChange={setScope} scope={scope} />
+                    ),
+                  }
+                : {})}
             />
             {data && !dayOne ? toolbar : null}
           </div>

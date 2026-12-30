@@ -28,7 +28,7 @@ function JobDetailSkeleton(props: { immediate?: boolean }) {
       id={detailId}
     >
       <LoadingPlaceholder immediate={props.immediate ?? false}>
-        <div className="grid shrink-0 gap-3 border-b border-(--surface-panel-border) px-6 py-5">
+        <div className="grid shrink-0 gap-4 px-6 pt-5 pb-3">
           <div className="grid gap-1">
             <div className="flex min-h-[1lh] items-center text-(length:--text-heading-2) leading-snug">
               <span className="skeleton block h-[0.8em] w-2/3" />
@@ -40,16 +40,16 @@ function JobDetailSkeleton(props: { immediate?: boolean }) {
               <span className="skeleton block h-[0.8em] w-1/2" />
             </div>
           </div>
-          <div className="flex min-h-[1lh] items-center text-(length:--text-heading-3)">
-            <span className="skeleton block h-[0.8em] w-36" />
-          </div>
           <div className="flex items-center gap-2">
             <span className="skeleton block h-8 w-28" />
             <span className="skeleton block h-8 w-20" />
             <span className="skeleton block h-8 w-28" />
           </div>
         </div>
-        <div className="grid content-start gap-3 px-6 py-5">
+        <div className="grid content-start gap-3 px-6 pt-1 pb-5">
+          <div className="rounded-(--radius-panel) bg-(--surface-well) p-4 text-(length:--text-heading-3)">
+            <span className="skeleton block h-[0.8em] w-36" />
+          </div>
           {["w-full", "w-11/12", "w-4/5", "w-full", "w-3/5"].map(
             (width, index) => (
               <span className={`skeleton block h-3.5 ${width}`} key={index} />

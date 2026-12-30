@@ -1,5 +1,5 @@
-import { Columns3, Save } from "lucide-react";
-import { useRef, useState } from "react";
+import { Columns3, Download, ListChecks, Save } from "lucide-react";
+import { useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
@@ -17,16 +17,15 @@ import {
 
 type ViewMenuProps = {
   view: ReturnType<typeof useApplicationsView>;
-  naming: string | null;
   setNaming: (name: string | null) => void;
-  saveView: (name: string) => Promise<void>;
+  exportCsv: () => Promise<void>;
+  selectApplications?: (() => void) | undefined;
 };
 
 export function ApplicationViewMenu(props: ViewMenuProps) {
-  const { view, naming, setNaming } = props;
+  const { view, setNaming } = props;
   const [menuOpen, setMenuOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
-  const menu = useRef<HTMLDivElement>(null);
   useEffectWhileKeptRouteShown(
     () => () => {
       setMenuOpen(false);
@@ -35,17 +34,23 @@ export function ApplicationViewMenu(props: ViewMenuProps) {
     [],
   );
 
-  const actions: MenuAction[] = [];
-  if (view.prefs.layout === "list") {
-    actions.push({
+  const actions: MenuAction[] = [
+    {
       label: "Columns",
       icon: Columns3,
       onSelect: () => setColumnsOpen(true),
       restoreFocus: true,
+    },
+  ];
+  if (props.selectApplications)
+    actions.push({
+      label: "Select",
+      icon: ListChecks,
+      title: "Select applications to move several at once (opens the list)",
+      onSelect: props.selectApplications,
     });
-  }
   actions.push({
-    label: "Save view",
+    label: "Save this view",
     icon: Save,
     title: "Save these filters as a view",
     onSelect: () => setNaming(""),
@@ -53,12 +58,21 @@ export function ApplicationViewMenu(props: ViewMenuProps) {
     restoreFocus: true,
   });
 
+  actions.push({
+    label: "Export CSV",
+    title: "Export CSV",
+    icon: Download,
+    onSelect: () => void props.exportCsv(),
+    restoreFocus: true,
+  });
+
   return (
     <>
-      <div className="shrink-0" ref={menu}>
+      <div className="shrink-0">
         <ActionMenu
           actions={actions}
-          label="View options"
+          data={{ "data-applications-view-actions": "" }}
+          label="Application actions"
           onOpenChange={setMenuOpen}
           open={menuOpen}
           title="View options"
@@ -71,17 +85,6 @@ export function ApplicationViewMenu(props: ViewMenuProps) {
           view={view}
         />
       </DialogGround.Provider>
-      {naming !== null ? (
-        <SaveViewForm
-          name={naming}
-          setName={setNaming}
-          saveView={props.saveView}
-          cancel={() => {
-            setNaming(null);
-            menu.current?.querySelector("button")?.focus();
-          }}
-        />
-      ) : null}
     </>
   );
 }
@@ -102,7 +105,7 @@ function ColumnsDialog({
       onClose={close}
       open={open}
       size="sm"
-      title="Columns and density"
+      title="Columns and row size"
     >
       <div className="grid gap-3">
         {ALL_COLUMNS.map((column) => (
@@ -128,7 +131,7 @@ function ColumnsDialog({
           </label>
         ))}
         <SegmentedControl<Density>
-          label="Density"
+          label="Row size"
           onValueChange={(density) =>
             setPrefs((current) => ({ ...current, density }))
           }
@@ -143,7 +146,7 @@ function ColumnsDialog({
   );
 }
 
-function SaveViewForm({
+export function SaveViewForm({
   name,
   setName,
   saveView,
@@ -151,7 +154,7 @@ function SaveViewForm({
 }: {
   name: string;
   setName: (name: string) => void;
-  saveView: ViewMenuProps["saveView"];
+  saveView: (name: string) => Promise<void>;
   cancel: () => void;
 }) {
   return (

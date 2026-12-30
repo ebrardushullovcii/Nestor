@@ -1,12 +1,12 @@
 import type { ShortlistedRow } from "@nestor/contracts";
 import type { ListSelection } from "../lists/list-selection";
-import type { RecheckScope } from "./shortlist-retry";
+import type { RecheckScope } from "./apply/shortlist-retry";
 import type {
   useShortlistTab,
   Tab,
   ShortlistedSort,
-} from "./use-shortlist-tab";
-import type { useResume } from "./use-resume";
+} from "./list/use-shortlist-tab";
+import type { useResume } from "./resume/use-resume";
 
 type ShortlistTab = ReturnType<typeof useShortlistTab>;
 

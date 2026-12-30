@@ -579,19 +579,19 @@ export default async function verifyResumeEditor(qa) {
 
   // 5. PDF export (NESTOR_ENABLE_TEST_API=1 writes directly into <userData>/exports/).
   const exportsDir = path.join(qa.userDataDir, "exports");
-  const beforeExports = new Set(
-    await readdir(exportsDir).catch(() => []),
-  );
+  const beforeExports = new Set(await readdir(exportsDir).catch(() => []));
   await qa.page
     .locator("main:visible")
-    .getByRole("button", { name: "PDF", exact: true })
+    .locator("[data-resume-export-menu]:visible")
     .click();
+  await qa.page.getByRole("menuitem", { name: "Export PDF", exact: true }).click();
 
   const exportedPdfPath = await pollUntil(
     async () => {
       const files = await readdir(exportsDir).catch(() => []);
       const addedPdf = files.find(
-        (name) => name.toLowerCase().endsWith(".pdf") && !beforeExports.has(name),
+        (name) =>
+          name.toLowerCase().endsWith(".pdf") && !beforeExports.has(name),
       );
       return addedPdf ? path.join(exportsDir, addedPdf) : null;
     },
@@ -599,16 +599,20 @@ export default async function verifyResumeEditor(qa) {
   );
   const pdfBytes = await readFile(exportedPdfPath);
   assert.ok(
-    pdfBytes.length > 500 && pdfBytes.subarray(0, 5).toString("latin1") === "%PDF-",
+    pdfBytes.length > 500 &&
+      pdfBytes.subarray(0, 5).toString("latin1") === "%PDF-",
     `Expected valid non-empty PDF at ${exportedPdfPath}, got ${pdfBytes.length} bytes`,
   );
   await qa.capture("05-pdf-exported");
 
   // 6. Approve the edited Light resume.
-  await qa.page
-    .locator("main:visible")
-    .getByRole("button", { name: /^Approve Light$/u })
-    .click();
+  const approvalMenu = qa.page.locator("[data-resume-approval-menu]:visible");
+  if (await approvalMenu.isVisible()) {
+    await approvalMenu.click();
+    await qa.page.getByRole("menuitem", { name: /^Approve only/u }).click();
+  } else {
+    await qa.page.getByRole("button", { name: /^Approve Light$/u }).click();
+  }
   const approvedBeforeRestart = await pollUntil(
     async () => {
       const view = await readResume(qa.page, jobId);

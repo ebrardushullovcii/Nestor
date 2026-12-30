@@ -17,13 +17,13 @@ import type { applicationListDetails } from "./application-list-details";
 import { ApplicationBulkActions } from "./application-bulk-actions";
 import { renderApplicationListNotices } from "./application-list-notices";
 import { ApplicationColumnHeaders } from "./application-row-columns";
-import {
-  ApplicationListEmpty,
-  renderApplicationListSummary,
-} from "./application-list-empty";
+import { ApplicationListEmpty } from "./application-list-empty";
 
 import type { ReactNode } from "react";
-import type { useApplicationsView } from "./application-view-preferences";
+import {
+  ALL_COLUMNS,
+  type useApplicationsView,
+} from "./application-view-preferences";
 import type {
   useApplicationsSelection,
   useApplicationsSelectionEffects,
@@ -38,6 +38,8 @@ export function ApplicationsListView({
   tracker,
   details,
   toolbar,
+  summary,
+  followUp,
 }: {
   view: ReturnType<typeof useApplicationsView>;
   selectionState: ReturnType<typeof useApplicationsSelection> &
@@ -51,11 +53,13 @@ export function ApplicationsListView({
   };
   details: ReturnType<typeof applicationListDetails>;
   toolbar: ReactNode;
+  summary: ReactNode;
+  followUp: ReactNode;
 }) {
   const { prefs, filter, setFilter } = view;
   const { activeId, selection, listSheet, setSelection, target } =
     selectionState;
-  const { query, list, groupId, total, sentTrackedCount } = model;
+  const { query, list, groupId, total } = model;
   const { rows, selectionActions } = interactions;
   const { setArchived, setStatus } = tracker;
   const { emptyApplications, listDetail } = details;
@@ -114,17 +118,22 @@ export function ApplicationsListView({
             groupId,
             selecting,
             list,
-            setFilter,
             moving,
             setMoving,
             setArchived,
             setStatus,
           })}
+          noticeAfterSummary={followUp}
           columnHeaders={
-            <ApplicationColumnHeaders
-              columns={showColumns}
-              quickActionSpace={showQuickNoReply}
-            />
+            showColumns.length !== ALL_COLUMNS.length &&
+            showColumns.some(
+              (column) => column === "since" || column === "tags",
+            ) ? (
+              <ApplicationColumnHeaders
+                columns={showColumns}
+                quickActionSpace={showQuickNoReply}
+              />
+            ) : undefined
           }
           endNote={applicationListEndNote(filter)}
           empty={
@@ -153,11 +162,7 @@ export function ApplicationsListView({
           rows={list.rows}
           selectedCount={selectedCount}
           selection={selection}
-          summary={renderApplicationListSummary({
-            filter,
-            list,
-            sentTrackedCount,
-          })}
+          summary={summary}
           toolbar={toolbar}
           total={list.total}
           totalCapped={list.totalCapped}

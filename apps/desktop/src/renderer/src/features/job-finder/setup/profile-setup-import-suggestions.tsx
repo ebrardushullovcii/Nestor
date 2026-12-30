@@ -1,4 +1,4 @@
-import { formatProfileSetupReviewValue } from "../profile/profile-setup-screen-helpers";
+import { formatProfileSetupReviewValue } from "../profile/setup/profile-setup-screen-helpers";
 import { type ResumeImportFieldCandidateSummary } from "@nestor/contracts";
 
 import { formatStatusLabel } from "../shared/job-finder-utils";

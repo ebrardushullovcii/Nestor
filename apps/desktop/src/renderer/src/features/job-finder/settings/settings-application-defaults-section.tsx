@@ -209,10 +209,9 @@ export function SettingsApplicationDefaultsSection(
       <SettingsSectionHeading
         description={
           <>
-            How far each new job’s resume may go from yours, and how it looks.
-            The template is the default for new tailored resumes. The font
-            applies to every generated resume, and changing it means approving
-            existing drafts again. Your files are in{" "}
+            How far each new resume may go from yours, and how it looks.
+            Changing the font means approving existing drafts again. Your files
+            are in{" "}
             <Link
               className="text-(--link) underline underline-offset-2 hover:text-(--link-hover)"
               to={JOB_FINDER_ROUTE_PATHS.profile}

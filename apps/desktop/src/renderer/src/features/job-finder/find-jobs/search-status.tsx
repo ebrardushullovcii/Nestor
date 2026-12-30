@@ -1,5 +1,6 @@
-import { cn } from "@renderer/lib/cn";
+import { Check } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { ManageSitesLink } from "./manage-sites-link";
 import {
   describeFitProgress,
   describeFitStatusNote,
@@ -7,6 +8,7 @@ import {
 } from "./search-outcome";
 import {
   renderFitRecovery,
+  renderFitRecoveryMenu,
   renderReadMore,
   searchRecovery,
 } from "./search-recovery";
@@ -16,7 +18,6 @@ import {
   useSearchStatusFocus,
 } from "./search-status-message";
 import type { SearchStatusProps } from "./search-status-props";
-import { ManageSitesLink } from "./site-picker";
 import { SiteResults, useKeepReading } from "./site-results";
 import {
   searchStatusPhase,
@@ -47,17 +48,23 @@ export function SearchStatus(props: SearchStatusProps) {
   const { crowded, failed } = recovery;
   return (
     <div
-      className={cn(
-        // With nothing to say and no action (no sites yet: the card's Add a
-        // job site and the list say it), the row folds away instead of
-        // leaving a blank band under the card's choices.
-        "@container/search-status flex min-h-8 min-w-0 flex-wrap items-center gap-2 [&:has(>[data-status-spacer]:only-child)]:hidden",
-        props.className,
-      )}
+      className="@container/search-status flex h-8 min-w-0 items-center gap-2"
       data-search-status
       ref={statusRef}
       tabIndex={-1}
     >
+      {props.status.search?.state === "done" &&
+      !failed &&
+      !error.errorSummary &&
+      !phase.fitting &&
+      !recovery.hasFitAction &&
+      !props.status.progress?.needsYou &&
+      !props.status.progress?.partial ? (
+        <Check
+          aria-hidden="true"
+          className="size-4 shrink-0 text-foreground-muted"
+        />
+      ) : null}
       {renderSearchStatusMessage({
         focus,
         phase,
@@ -68,6 +75,7 @@ export function SearchStatus(props: SearchStatusProps) {
       })}
       {renderFitRecovery({ navigate, props, fit, phase, recovery })}
       {renderReadMore({ more, props, daily, phase, recovery })}
+      {renderFitRecoveryMenu({ props, fit, phase, recovery })}
       {props.status.search !== null ? (
         <SiteResults
           compact={crowded}
@@ -76,9 +84,7 @@ export function SearchStatus(props: SearchStatusProps) {
           showFailures={failed}
         />
       ) : null}
-      {/* Always keep Manage sites visible so failed-site recovery stays one
-          click away at 1280×720 as well as 1050×760 and 1440px (D3, C4). */}
-      {!props.noSites ? <ManageSitesLink /> : null}
+      {phase.running && !props.noSites ? <ManageSitesLink /> : null}
     </div>
   );
 }

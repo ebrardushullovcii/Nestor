@@ -5,8 +5,8 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import type { Ref } from "react";
-import { InlineAnswer } from "../needs-you/inline-answer";
-import { reviewRole } from "../needs-you/reviewed-answer-error";
+import { InlineAnswer } from "../needs-you/answers/inline-answer";
+import { reviewRole } from "../needs-you/answers/reviewed-answer-error";
 
 type Card = Extract<AssistantMessagePart, { type: "suggested_answers" }>;
 type Suggestion = Card["suggestions"][number];

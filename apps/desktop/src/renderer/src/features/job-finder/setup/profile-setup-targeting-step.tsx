@@ -15,9 +15,9 @@ import {
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "../profile/profile-editor";
+} from "../profile/editing/profile-editor";
 
-import { ProfilePayFields } from "../profile/profile-pay-fields";
+import { ProfilePayFields } from "../profile/preferences/profile-pay-fields";
 
 import { WorkflowPresetPicker } from "../settings/workflow-preset-picker";
 import { SetupAgentPermissions } from "./setup-agent-permissions";

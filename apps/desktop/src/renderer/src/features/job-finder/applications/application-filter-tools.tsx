@@ -1,224 +1,370 @@
-import { type TrackerStatusCounts, type TrackerView } from "@nestor/contracts";
-import { Button } from "@renderer/components/ui/button";
-import { type FilterState, QUIET_DAYS } from "./application-list-filter";
+import { type TrackerFilterStatus } from "@nestor/contracts";
+import {
+  ActiveFilter,
+  EmployerFilter,
+  FilterGroup,
+  FilterOption,
+  ListFilters,
+  ListSummary,
+} from "../lists";
+import { countGroup, STAGE_GROUPS } from "../application-detail/tracker-format";
+import {
+  APPLICATION_STAGE_SECTIONS,
+  stageSelectionSort,
+  toggleApplicationStages,
+} from "./application-stage-filters";
+import {
+  type FilterState,
+  NO_FILTER,
+  QUIET_DAYS,
+} from "./application-list-filter";
 import type { useApplicationsView } from "./application-view-preferences";
-import { ApplicationFiltersMenu } from "./application-filters-menu";
-import { FilterChip } from "./application-filter-chip";
-import { ApplicationViewMenu } from "./application-view-menu";
-
-function applicationFilterCount({
-  filter,
-  rejectedOnly,
-  unconfirmedInMenu,
-}: {
-  filter: FilterState;
-  rejectedOnly: boolean;
-  unconfirmedInMenu: boolean;
-}) {
-  const secondaryActiveCount = [
-    filter.due,
-    rejectedOnly,
-    filter.activity === "recent_replies",
-    unconfirmedInMenu && filter.activity === "unconfirmed",
-    filter.quietForDays !== null,
-    filter.archived,
-    Boolean(filter.tag),
-    Boolean(filter.company),
-  ].filter(Boolean).length;
-
-  return { secondaryActiveCount };
-}
-
-import type { useApplicationStageFilters } from "./application-stage-filters";
 import type { useApplicationsSideReads } from "./use-application-side-reads";
+import type { useSavedApplicationViews } from "./use-applications-filters";
+import type {
+  useApplicationsList,
+  applicationCounts,
+} from "./use-applications-list";
 
-interface SavedApplicationViews {
-  views: TrackerView[];
-  singleView: TrackerView | null;
-  applyView: (view: TrackerView) => void;
-  naming: string | null;
-  setNaming: (name: string | null) => void;
-  saveView: (name: string) => Promise<void>;
+type Chrome = ReturnType<typeof useApplicationsSideReads> &
+  ReturnType<typeof useSavedApplicationViews>;
+type Model = ReturnType<typeof useApplicationsList> &
+  ReturnType<typeof applicationCounts> & { archivedCount: number };
+
+const selectClass =
+  "h-8 w-full rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small) focus-ring";
+const rejected = {
+  id: "rejected",
+  label: "Rejected",
+  statuses: ["rejected"] as readonly TrackerFilterStatus[],
+  hint: "Applications marked rejected.",
+};
+
+function stageOption(groups: readonly string[]) {
+  return STAGE_GROUPS.filter((group) => groups.includes(group.id));
 }
-export function applicationFilterTools(
-  view: ReturnType<typeof useApplicationsView>,
-  stages: ReturnType<typeof useApplicationStageFilters>,
-  model: {
-    counts: TrackerStatusCounts;
-    countsKnown: boolean;
-    archivedCount: number;
-    total: number;
-  },
-  chrome: ReturnType<typeof useApplicationsSideReads> & SavedApplicationViews,
-) {
-  const { prefs, setPrefs, filter, setFilter } = view;
-  const { unconfirmedInMenu, unconfirmedChip, rejectedOnly, quickView } =
-    stages;
-  const { counts, countsKnown, archivedCount, total } = model;
-  const {
-    tags,
-    dueCount,
-    activityCounts,
-    views,
-    singleView,
-    applyView,
-    naming,
-    setNaming,
-    saveView,
-  } = chrome;
-  const { secondaryActiveCount } = applicationFilterCount({
-    filter,
-    rejectedOnly,
-    unconfirmedInMenu,
-  });
-  // Filters and View options sit beside search and sort in List, and at the
-  // end of the stage filters in Board.
-  const filterTools = (
+
+export function ApplicationFilterMenu({
+  view,
+  model,
+  chrome,
+}: {
+  view: ReturnType<typeof useApplicationsView>;
+  model: Model;
+  chrome: Chrome;
+}) {
+  const { filter, setFilter, setPrefs } = view;
+  const { list, stageCounts, archivedCount, total } = model;
+  const { activityCounts, dueCount } = chrome;
+  const quickView = (next: Partial<FilterState>) =>
+    setFilter({ ...NO_FILTER, ...next });
+  const renderStage = (group: (typeof STAGE_GROUPS)[number]) => {
+    const count = countGroup(stageCounts, group.statuses);
+    return (
+      <FilterOption
+        key={group.id}
+        label={
+          group.id === "needs_you"
+            ? "Waiting for you"
+            : group.id === "ready"
+              ? "Ready"
+              : group.label
+        }
+        title={group.hint}
+        count={count}
+        countKnown={list.countsKnown}
+        data={{
+          "data-stage-count": group.id,
+          "data-count": list.countsKnown ? count : undefined,
+        }}
+        on={group.statuses.every((status) => filter.statuses.includes(status))}
+        onToggle={() => toggleApplicationStages(view, group.statuses)}
+      />
+    );
+  };
+  const active =
+    filter.statuses.length +
+    [
+      filter.activity,
+      filter.due,
+      filter.quietForDays !== null,
+      filter.archived,
+      filter.tag,
+      filter.company,
+    ].filter(Boolean).length;
+  return (
+    <ListFilters
+      active={active}
+      data={{ "data-application-filters-menu": "" }}
+      width={320}
+      height={660}
+      title="More filters: follow-ups, replies, Rejected, Quiet, Archived, tags and saved views"
+    >
+      {(close) => (
+        <div className="grid gap-3">
+          {APPLICATION_STAGE_SECTIONS.map((section) => (
+            <FilterGroup key={section.id} label={section.label}>
+              {stageOption(section.groups).map(renderStage)}
+              {section.id === "tab-closed" ? renderStage(rejected) : null}
+              {section.id === "tab-awaiting-reply" ? (
+                <FilterOption
+                  label="Unconfirmed"
+                  on={filter.activity === "unconfirmed"}
+                  count={activityCounts?.unconfirmed ?? 0}
+                  countKnown={activityCounts !== null}
+                  title="Subset of Waiting — sends Apply couldn't confirm went through. Checking never resends."
+                  onToggle={() => quickView({ activity: "unconfirmed" })}
+                />
+              ) : null}
+            </FilterGroup>
+          ))}
+          <FilterGroup label="More">
+            {stageOption(["applying"]).map(renderStage)}
+            <FilterOption
+              label="Needs follow-up"
+              on={filter.due}
+              count={dueCount}
+              countKnown={list.countsKnown}
+              onToggle={() => quickView({ due: true, sort: "next" })}
+            />
+            <FilterOption
+              label="Recent replies"
+              on={filter.activity === "recent_replies"}
+              count={activityCounts?.recentReplies ?? 0}
+              countKnown={activityCounts !== null}
+              title="Applications with replies in the last 7 days"
+              onToggle={() => quickView({ activity: "recent_replies" })}
+            />
+            <FilterOption
+              label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
+              on={filter.quietForDays !== null}
+              {...(filter.quietForDays === null ||
+              filter.quietForDays === QUIET_DAYS
+                ? {
+                    count: activityCounts?.quiet ?? 0,
+                    countKnown: activityCounts !== null,
+                  }
+                : {})}
+              onToggle={() =>
+                filter.quietForDays === null
+                  ? quickView({ quietForDays: QUIET_DAYS })
+                  : setFilter((current) => ({ ...current, quietForDays: null }))
+              }
+            />
+            {archivedCount > 0 || filter.archived ? (
+              <FilterOption
+                label="Archived"
+                on={filter.archived}
+                count={archivedCount}
+                countKnown={list.countsKnown}
+                title={`${archivedCount.toLocaleString()} archived applications (kept separate from the ${total.toLocaleString()} active ones — receipts, answers and timeline stay saved).`}
+                onToggle={() => {
+                  if (!filter.archived && view.prefs.layout === "board") {
+                    setPrefs((current) => ({ ...current, layout: "list" }));
+                  }
+                  setFilter((current) => ({
+                    ...current,
+                    archived: !current.archived,
+                    statuses: !current.archived ? [] : current.statuses,
+                    activity: null,
+                    due: false,
+                    quietForDays: !current.archived
+                      ? null
+                      : current.quietForDays,
+                  }));
+                  close();
+                }}
+              />
+            ) : null}
+          </FilterGroup>
+          <ApplicationFilterSelects view={view} chrome={chrome} close={close} />
+        </div>
+      )}
+    </ListFilters>
+  );
+}
+
+function ApplicationFilterSelects({
+  view,
+  chrome,
+  close,
+}: {
+  view: ReturnType<typeof useApplicationsView>;
+  chrome: Chrome;
+  close: () => void;
+}) {
+  const { filter, setFilter } = view;
+  const { tags, views, applyView, singleView } = chrome;
+  return (
     <>
-      <ApplicationFiltersMenu activeCount={secondaryActiveCount} toolbar>
-        <div
-          className="flex min-w-0 flex-wrap items-center gap-1"
-          role="group"
-          aria-label="More filters"
-        >
-          {unconfirmedInMenu ? unconfirmedChip : null}
-          <FilterChip
-            label="Needs follow-up"
-            active={filter.due}
-            count={dueCount}
-            countKnown={countsKnown}
-            onClick={() => quickView({ due: true, sort: "next" })}
-          />
-          <FilterChip
-            label="Recent replies"
-            active={filter.activity === "recent_replies"}
-            count={activityCounts?.recentReplies ?? 0}
-            countKnown={activityCounts !== null}
-            title="Applications with replies in the last 7 days"
-            onClick={() => quickView({ activity: "recent_replies" })}
-          />
-          <FilterChip
-            label="Rejected"
-            active={rejectedOnly}
-            count={counts.rejected}
-            countKnown={countsKnown}
-            stageCount="rejected"
-            onClick={() => quickView({ statuses: ["rejected"] })}
-          />
-          <FilterChip
-            active={filter.quietForDays !== null}
-            // The count is for the default window; a saved view's own window
-            // shows its count in the list summary instead.
-            {...(filter.quietForDays === null ||
-            filter.quietForDays === QUIET_DAYS
-              ? {
-                  count: activityCounts?.quiet ?? 0,
-                  countKnown: activityCounts !== null,
-                }
-              : {})}
-            label={`Quiet ${filter.quietForDays ?? QUIET_DAYS}+ days`}
-            // Like the other quick filters, turning it on opens the list its
-            // count is of: every application, whatever was being searched.
-            onClick={() =>
-              filter.quietForDays === null
-                ? quickView({ quietForDays: QUIET_DAYS })
-                : setFilter((f) => ({ ...f, quietForDays: null }))
-            }
-          />
-          {archivedCount > 0 || filter.archived ? (
-            <FilterChip
-              active={filter.archived}
-              count={archivedCount}
-              countKnown={countsKnown}
-              label="Archived"
-              title={`${archivedCount.toLocaleString()} archived applications (kept separate from the ${total.toLocaleString()} active ones — receipts, answers and timeline stay saved).`}
-              onClick={() => {
-                if (!filter.archived && prefs.layout === "board") {
-                  setPrefs((p) => ({ ...p, layout: "list" }));
-                }
-                setFilter((f) => ({
-                  ...f,
-                  archived: !f.archived,
-                  activity: null,
-                  due: false,
-                  statuses: !f.archived ? [] : f.statuses,
-                  quietForDays: !f.archived ? null : f.quietForDays,
-                }));
+      {tags.length ? (
+        <FilterGroup label="Tag">
+          <select
+            className={selectClass}
+            aria-label="Tag"
+            value={filter.tag ?? ""}
+            onChange={(event) => {
+              const tag = event.target.value || null;
+              setFilter((current) => ({ ...current, tag }));
+            }}
+          >
+            <option value="">Any tag</option>
+            {tags.map(({ tag, count }) => (
+              <option key={tag} value={tag}>
+                {tag} ({count})
+              </option>
+            ))}
+          </select>
+        </FilterGroup>
+      ) : null}
+      {views.length ? (
+        <FilterGroup label="Saved views">
+          {singleView ? (
+            <FilterOption
+              label={singleView.name}
+              on={chrome.activeView?.id === singleView.id}
+              one
+              title={singleView.name}
+              data={{ "data-saved-view": String(singleView.id) }}
+              onToggle={() => {
+                applyView(singleView);
+                close();
               }}
             />
-          ) : null}
-          {tags.length > 0 ? (
+          ) : (
             <select
-              aria-label="Tag"
-              className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
-              onChange={(event) =>
-                setFilter((f) => ({ ...f, tag: event.target.value || null }))
-              }
-              value={filter.tag ?? ""}
+              className={selectClass}
+              aria-label="Saved views"
+              value={chrome.activeView?.id ?? ""}
+              onChange={(event) => {
+                const saved = views.find(
+                  (item) => String(item.id) === event.target.value,
+                );
+                if (saved) {
+                  applyView(saved);
+                  close();
+                }
+              }}
             >
-              <option value="">Any tag</option>
-              {tags.map(({ tag, count }) => (
-                <option key={tag} value={tag}>
-                  {tag} ({count})
+              <option value="">Saved views…</option>
+              {views.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
                 </option>
               ))}
             </select>
-          ) : null}
-          <SavedApplicationViews
-            singleView={singleView}
-            applyView={applyView}
-            views={views}
-          />
-        </div>
-      </ApplicationFiltersMenu>
-      <ApplicationViewMenu
-        view={view}
-        naming={naming}
-        setNaming={setNaming}
-        saveView={saveView}
-      />
+          )}
+        </FilterGroup>
+      ) : null}
     </>
   );
-
-  return { filterTools };
 }
 
-function SavedApplicationViews({
-  singleView,
-  applyView,
-  views,
+export function ApplicationFilterSummary({
+  view,
+  model,
+  chrome,
 }: {
-  singleView: TrackerView | null;
-  applyView: (view: TrackerView) => void;
-  views: readonly TrackerView[];
+  view: ReturnType<typeof useApplicationsView>;
+  model: Model;
+  chrome: Chrome;
 }) {
-  return singleView ? (
-    <Button
-      aria-label={`Open view ${singleView.name}`}
-      className="max-w-56 min-w-0 shrink"
-      onClick={() => applyView(singleView)}
-      size="toolbar"
-      title={singleView.name}
-      variant="soft"
+  const { filter, setFilter } = view;
+  const { list, sentTrackedCount } = model;
+  const clear = (patch: Partial<FilterState>) => () =>
+    setFilter((current) => ({ ...current, ...patch }));
+  const remaining = new Set(filter.statuses);
+  const stages = [...STAGE_GROUPS, rejected].flatMap((group) => {
+    const selected = group.statuses.filter((status) => remaining.has(status));
+    if (
+      !selected.length ||
+      (group.id === "closed" &&
+        selected.length === 1 &&
+        selected[0] === "rejected")
+    )
+      return [];
+    selected.forEach((status) => remaining.delete(status));
+    return [{ ...group, selected }];
+  });
+  return (
+    <ListSummary
+      filters={
+        <>
+          {stages.map((group) => (
+            <ActiveFilter
+              key={group.id}
+              label={group.label}
+              onClear={() =>
+                setFilter((current) => {
+                  const statuses = current.statuses.filter(
+                    (status) => !group.selected.includes(status),
+                  );
+                  return {
+                    ...current,
+                    statuses,
+                    sort: stageSelectionSort(statuses, current.sort),
+                  };
+                })
+              }
+            />
+          ))}
+          {filter.activity ? (
+            <ActiveFilter
+              label={
+                filter.activity === "unconfirmed"
+                  ? "Unconfirmed"
+                  : "Recent replies"
+              }
+              onClear={clear({ activity: null })}
+            />
+          ) : null}
+          {filter.due ? (
+            <ActiveFilter
+              label="Needs follow-up"
+              onClear={clear({ due: false })}
+            />
+          ) : null}
+          {filter.tag ? (
+            <ActiveFilter
+              label={`Tag: ${filter.tag}`}
+              onClear={clear({ tag: null })}
+            />
+          ) : null}
+          {filter.company ? (
+            <EmployerFilter
+              company={filter.company}
+              onClear={clear({ company: null })}
+            />
+          ) : null}
+          {filter.quietForDays !== null ? (
+            <ActiveFilter
+              label={`Quiet ${filter.quietForDays}+ days`}
+              onClear={clear({ quietForDays: null })}
+            />
+          ) : null}
+          {filter.archived ? (
+            <ActiveFilter
+              label="Archived"
+              onClear={clear({ archived: false })}
+            />
+          ) : null}
+          {chrome.activeView ? (
+            <ActiveFilter
+              label={chrome.activeView.name}
+              onClear={() => setFilter(NO_FILTER)}
+            />
+          ) : null}
+        </>
+      }
     >
-      <span className="truncate">{singleView.name}</span>
-    </Button>
-  ) : views.length > 1 ? (
-    <select
-      aria-label="Saved views"
-      className="h-8 max-w-52 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2.5 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
-      onChange={(event) => {
-        const view = views.find((v) => String(v.id) === event.target.value);
-        if (view) applyView(view);
-      }}
-      value=""
-    >
-      <option value="">Saved views…</option>
-      {views.map((view) => (
-        <option key={view.id} value={view.id}>
-          {view.name}
-        </option>
-      ))}
-    </select>
-  ) : null;
+      <span className="tabular-nums">
+        {list.countsKnown
+          ? `${list.total.toLocaleString()}${list.totalCapped ? "+" : ""} ${list.total === 1 ? "application" : "applications"}`
+          : "Loading applications…"}
+        {list.countsKnown && chrome.showSentCount && sentTrackedCount > 0
+          ? ` · ${sentTrackedCount.toLocaleString()} sent`
+          : null}
+      </span>
+    </ListSummary>
+  );
 }

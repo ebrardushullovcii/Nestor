@@ -6,6 +6,7 @@ import {
 import { Minus, Moon, Plus } from "lucide-react";
 import { type ReactNode } from "react";
 import type { useDesk } from "./resume-zoom";
+import { cn } from "@renderer/lib/cn";
 import { MAX_ZOOM, MIN_ZOOM, stepZoom } from "./resume-zoom";
 
 const ZOOM_PRESETS: readonly SegmentedControlOption<"fit" | "actual">[] = [
@@ -23,43 +24,66 @@ export function ResumePaperToolbar({
   desk,
   lighting,
   note,
+  floating = false,
 }: {
   pagination: { pageText: string; percent: string };
   desk: Pick<ReturnType<typeof useDesk>, "zoom" | "setZoom" | "scale">;
   lighting: { dimPaper: boolean; toggleDimPaper: () => void };
   note: ReactNode;
+  /** Over the paper's corner instead of a row above it. */
+  floating?: boolean;
 }) {
   const { pageText, percent } = pagination;
   const { zoom, setZoom, scale } = desk;
   const { dimPaper, toggleDimPaper } = lighting;
+  const presets = (
+    <SegmentedControl
+      label="Zoom preset"
+      onValueChange={(value) => setZoom(value === "fit" ? "fit" : 1)}
+      options={ZOOM_PRESETS}
+      size="xs"
+      value={zoom === "fit" ? "fit" : zoom === 1 ? "actual" : "custom"}
+    />
+  );
   const zoomBy = (direction: 1 | -1) => setZoom(stepZoom(scale, direction));
   return (
     <div
       aria-label="Resume zoom"
-      className="flex min-h-6 flex-wrap items-center gap-2 border-b border-(--surface-panel-border) bg-(--surface-panel) px-2 py-1"
+      className={cn(
+        "flex min-h-6 flex-wrap items-center gap-2 border-(--surface-panel-border) bg-(--surface-panel) px-2 py-1",
+        floating
+          ? "absolute right-3 bottom-3 left-auto z-10 max-w-[calc(100%-1.5rem)] rounded-(--radius-field) border shadow-md"
+          : "border-b",
+      )}
+      title={floating ? pageText : undefined}
       role="toolbar"
     >
       <span
-        className="text-xs tabular-nums text-foreground-soft"
+        className={cn(
+          "text-xs tabular-nums text-foreground-soft",
+          floating && "sr-only",
+        )}
         data-resume-page-count
       >
         {pageText}
       </span>
       {note ? (
-        <span className="min-w-0 flex-1 truncate text-xs text-foreground-soft">
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate text-xs text-foreground-soft",
+            floating && "sr-only",
+          )}
+        >
           {note}
         </span>
       ) : null}
-      <div className="ml-auto flex items-center gap-1">
-        {/* One current figure: the two presets are the shared segmented
-              choice, and the percentage beside − and + is the only number. */}
-        <SegmentedControl
-          label="Zoom preset"
-          onValueChange={(value) => setZoom(value === "fit" ? "fit" : 1)}
-          options={ZOOM_PRESETS}
-          size="xs"
-          value={zoom === "fit" ? "fit" : zoom === 1 ? "actual" : "custom"}
-        />
+      <div
+        className={cn(
+          "ml-auto flex items-center gap-1",
+          floating && "flex-wrap",
+        )}
+      >
+        {floating ? null : presets}
         <Button
           aria-label="Zoom out"
           disabled={scale <= MIN_ZOOM + 0.001}
@@ -89,6 +113,7 @@ export function ResumePaperToolbar({
         >
           <Plus aria-hidden />
         </Button>
+        {floating ? presets : null}
         <Button
           aria-label={dimPaper ? "Brighten resume paper" : "Dim resume paper"}
           aria-pressed={dimPaper}

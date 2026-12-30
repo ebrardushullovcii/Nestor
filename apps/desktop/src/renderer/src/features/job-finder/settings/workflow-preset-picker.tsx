@@ -50,8 +50,8 @@ export function WorkflowPresetPicker(props: WorkflowPresetPickerProps) {
           ) : null}
         </div>
         <p className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft">
-          Pick a 1-click starting setup to fill in your applying, Daily run, and
-          tailoring settings. You can change any setting individually anytime.
+          One click sets applying, the Daily run and tailoring. You can change
+          each of them after.
         </p>
       </div>
 
@@ -104,8 +104,10 @@ export function WorkflowPresetPicker(props: WorkflowPresetPickerProps) {
                 {preset.id === "apply_at_scale" &&
                 surface === "settings" &&
                 currentApproach === "aggressive"
-                  ? "Search daily, tailor resumes, and send strong and good matches. Aggressive drafts still need your approval before sending."
-                  : preset.description}
+                  ? "Finds, tailors and sends every day. Aggressive drafts still need your approval before sending."
+                  : surface === "settings"
+                    ? preset.summary
+                    : preset.description}
               </p>
               <div className="mt-auto flex flex-wrap gap-1 pt-0.5">
                 {preset.highlights(surface).map((item) => (

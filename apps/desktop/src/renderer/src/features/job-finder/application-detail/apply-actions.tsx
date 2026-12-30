@@ -3,9 +3,9 @@ import type {
   ApplyActionBusy,
 } from "./application-action-types";
 
-import { unclearReceiptCheck } from "./receipt-basis";
 import {
   applicationSendNeedsSettling,
+  type TrackerStatus,
   type ApplicationDetails,
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
@@ -34,42 +34,57 @@ import {
   ApplicationHandoffButtons,
 } from "./application-primary-actions";
 
-import {
-  ApplicationDraftDisclosures,
-  ApplicationMoreActions,
-} from "./application-action-disclosures";
+import { applicationMenuActions } from "./application-action-disclosures";
 
 /**
  * Open the page Apply prepared, stop Apply before it sends, start a run
  * that failed or was stopped before sending again, or settle a send the app
  * could not confirm with what the person saw on the site.
  */
-export function ApplyActions(props: ApplyActionsProps) {
+export function useApplyActions(input: {
+  details: ApplicationDetails | null;
+  applyUrl: string | null;
+  hideActionNeededLine: boolean;
+  trackerStatus?: TrackerStatus;
+}) {
   const { showToast, dismissToast } = useToast();
   const navigate = useNavigate();
-  const [busy, setBusy] = useState<ApplyActionBusy>(null);
-  const { application, receipt } = props.details;
+  const [action, setAction] = useState<{
+    id: number | undefined;
+    busy: ApplyActionBusy;
+  } | null>(null);
+  const { details } = input;
+  const applicationId = details?.application.id;
+  const busy = action && action.id === applicationId ? action.busy : null;
+  const setBusy = (next: ApplyActionBusy) =>
+    setAction((current) =>
+      next
+        ? { id: applicationId, busy: next }
+        : current?.id === applicationId
+          ? null
+          : current,
+    );
   const { setRetryFor } = useApplicationRetryToast({
-    application,
+    application: details?.application,
     showToast,
     dismissToast,
   });
-  const { id, attempt, state } = application;
-  const checkDescription = unclearReceiptCheck(
-    receipt?.evidence.find((entry) => entry.receiptCheck)?.receiptCheck,
-    application.receiptCheckInterruption,
+  const confirmedSent = details ? isConfirmedSent(details) : false;
+  const waitingOn = useWaitingTask(details?.application);
+  const canUndoOwnSend = useOwnSendUndo(
+    details,
+    confirmedSent,
+    input.trackerStatus,
   );
-  const confirmedSent = isConfirmedSent(props.details);
-  // Only a send the person alone can settle leads with checking it and
-  // marking what they found. A send Nestor is still checking, an emailed
-  // code it is entering, and an older press on an attempt that has since
-  // stopped or failed ask nothing here: that press stays below as a record,
-  // and still keeps a new attempt from starting until it is settled.
+  if (!details) return { content: null, actions: [], progress: null };
+
+  const props: ApplyActionsProps = { ...input, details };
+  const { application, receipt } = details;
+  const { id, attempt, state } = application;
   const unconfirmed = applicationSendNeedsSettling(application.status);
   const canCheck =
     unconfirmed &&
     typeof window.nestor.jobFinder?.checkUncertainSend === "function";
-  const waitingOn = useWaitingTask(application);
   const preparation = applicationPreparationActions({
     waitingOn,
     confirmedSent,
@@ -87,24 +102,7 @@ export function ApplyActions(props: ApplyActionsProps) {
     receipt,
     props,
   });
-  const canUndoOwnSend = useOwnSendUndo(
-    props.details,
-    confirmedSent,
-    props.trackerStatus,
-  );
   const { canReopen } = canReopenApplication({ props, confirmedSent, receipt });
-  if (
-    !preparation.canOpen &&
-    !preparation.canWatchBrowser &&
-    !preparation.canStop &&
-    !outcome.canRetry &&
-    !outcome.canSettle &&
-    !outcome.byHand &&
-    !outcome.canReportOwnSend &&
-    !canUndoOwnSend &&
-    !canReopen
-  )
-    return null;
 
   const confirmation = applicationConfirmationCommands({
     setBusy,
@@ -138,14 +136,19 @@ export function ApplyActions(props: ApplyActionsProps) {
     canCheck,
   };
 
-  return (
+  const actions = applicationMenuActions({
+    ...preparation,
+    ...outcome,
+    ...commands,
+    ...confirmation,
+    canReopen,
+    busy,
+    unconfirmed,
+    stopLabel: application.receiptCheckPending ? "Stop check" : "Stop",
+  });
+  const content = (
     <>
-      <ApplicationActionNotes
-        {...preparation}
-        {...buttonState}
-        checkDescription={checkDescription}
-        props={props}
-      />
+      <ApplicationActionNotes {...preparation} {...buttonState} props={props} />
       <div className="flex flex-wrap gap-2">
         <ApplicationStartButtons
           {...preparation}
@@ -153,6 +156,7 @@ export function ApplyActions(props: ApplyActionsProps) {
           {...buttonState}
           {...send}
           retry={commands.retry}
+          hasWaitingTask={preparation.waiting !== null}
         />
         <UnconfirmedSendButtons
           {...buttonState}
@@ -165,17 +169,12 @@ export function ApplyActions(props: ApplyActionsProps) {
           {...outcome}
           {...buttonState}
           act={commands.act}
+          hasEarlierPrimary={Boolean(
+            preparation.paused || preparation.needsAggressiveResumeReview,
+          )}
           settle={confirmation.settle}
         />
       </div>
-      <ApplicationDraftDisclosures
-        canRefill={preparation.canRefill}
-        state={state}
-        busy={busy}
-        refill={commands.refill}
-        canReopen={canReopen}
-        reopen={confirmation.reopen}
-      />
       {canUndoOwnSend ? (
         <OwnSendUndo
           disabled={busy !== null}
@@ -183,15 +182,9 @@ export function ApplyActions(props: ApplyActionsProps) {
           pending={busy === "undo_own_send"}
         />
       ) : null}
-      <ApplicationMoreActions
-        {...outcome}
-        unconfirmed={unconfirmed}
-        busy={busy}
-        settle={confirmation.settle}
-        retry={commands.retry}
-      />
     </>
   );
+  return { content, actions, progress: preparation.line?.done ?? null };
 }
 
 function useApplicationRetryToast({
@@ -199,7 +192,7 @@ function useApplicationRetryToast({
   showToast,
   dismissToast,
 }: {
-  application: ApplicationDetails["application"];
+  application: ApplicationDetails["application"] | undefined;
   showToast: ReturnType<typeof useToast>["showToast"];
   dismissToast: ReturnType<typeof useToast>["dismissToast"];
 }) {
@@ -207,10 +200,11 @@ function useApplicationRetryToast({
     id: number;
     attempt: number;
   } | null>(null);
-  const { id, attempt, state } = application;
+  const { id, attempt, state } = application ?? {};
   useEffect(() => {
     if (
-      retryFor?.id !== id ||
+      !retryFor ||
+      retryFor.id !== id ||
       retryFor.attempt !== attempt ||
       state !== "queued"
     )

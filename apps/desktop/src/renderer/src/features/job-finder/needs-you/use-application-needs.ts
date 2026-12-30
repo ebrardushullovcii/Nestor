@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openPreparedApplication } from "../application-detail/open-application";
 import { onApplicationChanges } from "../shared/application-changes";
 import { describeFailure } from "../shared/describe-failure";
-import type { AnswerRecipient } from "./answer-progress";
+import type { AnswerRecipient } from "./progress/answer-progress";
 import { failureToast } from "./needs-action-error";
 
 /** The list and workbench share these application queues. A late read
