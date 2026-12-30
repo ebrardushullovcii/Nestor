@@ -26,10 +26,8 @@ import {
   type JobPosting,
   type ListingSearchReader,
 } from "@nestor/contracts";
-import {
-  collectPublicProviderJobs,
-  inferSourceIntelligenceFromTarget,
-} from "../../job-sites/workspace-source-intelligence";
+import { collectPublicProviderJobs } from "../../job-sites/public-provider-collection";
+import { inferSourceIntelligenceFromTarget } from "../../job-sites/workspace-source-intelligence";
 
 interface SourceJob {
   title: string;

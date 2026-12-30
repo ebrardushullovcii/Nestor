@@ -12,10 +12,8 @@ import {
 } from "@nestor/contracts";
 
 import { uniqueStrings } from "../shared/shared";
-import {
-  collectPublicProviderJobs,
-  inferSourceIntelligenceFromTarget,
-} from "./workspace-source-intelligence";
+import { collectPublicProviderJobs } from "./public-provider-collection";
+import { inferSourceIntelligenceFromTarget } from "./workspace-source-intelligence";
 
 type VerifiedPublicProviderSourceCheck = {
   artifact: SourceInstructionArtifact;
