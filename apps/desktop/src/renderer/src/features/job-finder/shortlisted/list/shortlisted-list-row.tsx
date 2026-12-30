@@ -125,8 +125,11 @@ function describeShortlistedRowMeta(
   pinnedLink: boolean | undefined,
 ) {
   const blockedCount = row.employerNeedsYou?.openTaskCount ?? 0;
-  const employerBlockerLabel = blockedCount
-    ? `${blockedCount.toLocaleString()} Needs you items`
+  const waitsOnAnswers = blockedCount
+    ? `Waits on ${blockedCount.toLocaleString()} answer${blockedCount === 1 ? "" : "s"}`
+    : null;
+  const employerBlockerLabel = waitsOnAnswers
+    ? `${waitsOnAnswers} in Needs you`
     : null;
   const level = row.resume ? LEVEL_LABEL[row.resume.level] : null;
   const pacing = !row.application ? describeEmployerPacing(row) : null;
@@ -147,10 +150,10 @@ function describeShortlistedRowMeta(
   ]
     .filter(Boolean)
     .join(" ");
-  const shortStatus = blockedCount
-    ? `${blockedCount.toLocaleString()} need${blockedCount === 1 ? "s" : ""} you`
-    : pacing && row.employerPacing
+  const shortStatus =
+    waitsOnAnswers ??
+    (pacing && row.employerPacing
       ? `Weekly limit ${row.employerPacing.used} of ${row.employerPacing.limit}`
-      : null;
+      : null);
   return { statusLine, statusHint, employerBlockerLabel, shortStatus };
 }
