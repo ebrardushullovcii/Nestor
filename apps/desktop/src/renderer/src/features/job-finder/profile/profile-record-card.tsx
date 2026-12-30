@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { Badge } from "@renderer/components/ui/badge";
+import { ProfileStatusText } from "./profile-status-text";
 import { cn } from "@renderer/lib/cn";
 
 interface ProfileRecordCardProps {
@@ -48,7 +48,7 @@ export function ProfileRecordCard({
       id={id}
       aria-labelledby={titleId}
       className={cn(
-        "surface-card-tint group rounded-(--radius-panel) border border-(--surface-panel-border) p-4 [&_summary::-webkit-details-marker]:hidden",
+        "group min-w-0 border-b border-(--border-subtle) pb-3 last:border-b-0 last:pb-0 [&_summary::-webkit-details-marker]:hidden",
         className,
       )}
       onToggle={(event) => {
@@ -62,7 +62,7 @@ export function ProfileRecordCard({
           first line that turns a quarter on open, the same focus ring and
           hover, the whole row the target. */}
       <summary
-        className="-m-1 flex cursor-pointer list-none items-start gap-1.5 rounded-(--radius-button) p-1 outline-none select-none focus-ring"
+        className="-mx-2 flex cursor-pointer list-none items-start gap-2 rounded-(--radius-button) px-2 py-2 outline-none select-none hover:bg-accent/50 focus-ring"
         data-slot="disclosure-summary"
         // Mount the fields on the press itself, before the toggle event, so
         // the opened card paints with its fields in the same frame.
@@ -79,14 +79,16 @@ export function ProfileRecordCard({
           >
             {title}
           </span>
-          {statusLabel ? <Badge variant="status">{statusLabel}</Badge> : null}
+          {statusLabel ? (
+            <ProfileStatusText tone="warning">{statusLabel}</ProfileStatusText>
+          ) : null}
           <span className="text-(length:--text-description) leading-5 text-foreground-muted">
             {detailSummary}
           </span>
         </span>
       </summary>
 
-      <div className="mt-4 grid gap-4 border-t border-(--surface-panel-border) pt-4 [&_button[role]:focus]:outline-2 [&_button[role]:focus]:outline-offset-2 [&_button[role]:focus]:outline-ring">
+      <div className="mt-3 grid gap-4 [&_button[role]:focus]:outline-2 [&_button[role]:focus]:outline-offset-2 [&_button[role]:focus]:outline-ring">
         {isOpen || hasOpened ? children : null}
       </div>
     </details>

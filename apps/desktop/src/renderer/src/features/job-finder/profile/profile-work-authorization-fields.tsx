@@ -1,3 +1,4 @@
+import { ProfileRemoveMenu } from "./profile-remove-menu";
 import type { UseFormRegister, UseFormGetValues } from "react-hook-form";
 import type { Control, UseFormReturn } from "react-hook-form";
 import { Controller } from "react-hook-form";
@@ -37,7 +38,7 @@ export function ProfileWorkAuthorizationFields({
   };
 }) {
   return (
-    <article className="surface-card-tint grid gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-4">
+    <article className="grid gap-4">
       <h3 className="font-semibold text-(--text-headline)">Authorization</h3>
       <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
         <div className="grid min-w-0 content-start gap-(--gap-field) h-full">
@@ -197,13 +198,13 @@ function ProfileLimitedWorkPermissionEditor({
               </label>
             )}
           />
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => props.limitedPermissionArray.remove(index)}
-          >
-            Remove permit
-          </Button>
+          <ProfileRemoveMenu
+            label="Limited work permission actions"
+            removeLabel="Remove permit"
+            disabled={false}
+            pending={false}
+            onRemove={() => props.limitedPermissionArray.remove(index)}
+          />
         </div>
       ))}
       <Button
@@ -211,7 +212,7 @@ function ProfileLimitedWorkPermissionEditor({
         disabled={props.busy}
         size="compact"
         type="button"
-        variant="outline"
+        variant="soft"
         onClick={() =>
           props.limitedPermissionArray.append({
             country: "",

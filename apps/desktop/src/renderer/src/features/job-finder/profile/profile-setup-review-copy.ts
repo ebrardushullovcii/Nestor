@@ -80,16 +80,6 @@ export function formatReviewSeverity(
       : "Optional";
 }
 
-export function badgeVariantForSeverity(
-  severity: ProfileSetupReviewItem["severity"],
-): "destructive" | "status" | "outline" {
-  if (severity === "critical") {
-    return "destructive";
-  }
-
-  return severity === "recommended" ? "status" : "outline";
-}
-
 export function getReviewItemEditHint(
   item: ProfileSetupReviewItem,
   profile?: CandidateProfile | null,

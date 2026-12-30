@@ -22,7 +22,7 @@ export function ProfileBulkSiteCheckBar({
   return (
     <section
       aria-label="Bulk site check"
-      className="mb-2.5 grid gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-(length:--text-small)"
+      className="mb-4 grid gap-2 border-b border-(--border-subtle) pb-3 text-(length:--text-small)"
       data-bulk-site-check
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -221,7 +221,7 @@ function ProfileSiteCheckCommand({
             disabled={bulkCheck.stopping}
             onClick={workflow.stopBulkSiteCheck}
             size="toolbar"
-            variant="outline"
+            variant="ghost"
           >
             Stop
           </Button>
@@ -232,7 +232,7 @@ function ProfileSiteCheckCommand({
             disabled={enabledSites.loading || bulkCheckTargets.length === 0}
             onClick={() => void workflow.checkEnabledSites(bulkCheckTargets)}
             size="toolbar"
-            variant="outline"
+            variant="ghost"
           >
             {bulkCheckActionLabel}
           </Button>

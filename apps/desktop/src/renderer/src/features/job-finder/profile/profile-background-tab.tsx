@@ -10,6 +10,7 @@ import {
   ProfileBackgroundSupportingDetailSection,
 } from "./profile-background-sections";
 import { formatRecordMonth } from "./profile-experience-tab";
+import { ProfileRemoveMenu } from "./profile-remove-menu";
 import { ProfileRecordCard } from "./profile-record-card";
 import { ProfileSectionHeader } from "../shared/profile-section-header";
 import { useProfileAppendedRecordOpenSignal } from "./use-profile-appended-record-open-signal";
@@ -69,7 +70,7 @@ export function ProfileBackgroundTab({
                 onClick={handleAddEducation}
                 size="compact"
                 type="button"
-                variant="outline"
+                variant="soft"
               >
                 Add education
               </Button>
@@ -79,7 +80,7 @@ export function ProfileBackgroundTab({
                 onClick={handleAddCertification}
                 size="compact"
                 type="button"
-                variant="outline"
+                variant="soft"
               >
                 Add certification
               </Button>
@@ -269,23 +270,19 @@ function BackgroundTimelineRecords({
                 confirm it; any change you make here adds it when you save.
               </p>
             )}
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
                 Education details
               </p>
               {/* An untouched suggestion has nothing to remove: Dismiss
                       in its review item is how it goes away. */}
               {origin !== "suggestion" ? (
-                <Button
+                <ProfileRemoveMenu
+                  label="Education record actions"
                   disabled={isProfileSetupPending}
                   pending={isProfileSetupPending}
-                  onClick={() => handleRemoveEducation(index)}
-                  size="compact"
-                  type="button"
-                  variant="ghost"
-                >
-                  Remove
-                </Button>
+                  onRemove={() => handleRemoveEducation(index)}
+                />
               ) : null}
             </div>
             <ProfileEducationFields
@@ -317,20 +314,16 @@ function BackgroundTimelineRecords({
             `Certification ${index + 1}`
           }
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
               Certification details
             </p>
-            <Button
+            <ProfileRemoveMenu
+              label="Certification actions"
               disabled={isProfileSetupPending}
               pending={isProfileSetupPending}
-              onClick={() => handleRemoveCertification(index)}
-              size="compact"
-              type="button"
-              variant="ghost"
-            >
-              Remove
-            </Button>
+              onRemove={() => handleRemoveCertification(index)}
+            />
           </div>
           <ProfileCertificationFields
             buildCertificationFieldId={buildCertificationFieldId}

@@ -43,7 +43,7 @@ export function ProfilePreferencesEligibilitySection(props: {
       <ProfileSectionHeader
         eyebrow="Preferences"
         title="Work eligibility"
-        description="Record only legal work-authorization facts you know. Leave unknown answers Not set; Job Finder will not guess from your resume or your preferred work mode."
+        description="Enter the work authorization details you know. Leave anything uncertain as Not set."
       />
 
       <ProfileWorkAuthorizationFields

@@ -150,7 +150,7 @@ export function ProfileListEditor({
           size="field"
           onClick={addValue}
           type="button"
-          variant="secondary"
+          variant="soft"
         >
           Add
         </Button>
@@ -221,7 +221,7 @@ function ProfileListEntries({
         ) : (
           <div
             key={`${label}_${value}`}
-            className="grid gap-2 rounded-(--radius-field) border border-border/60 bg-(--surface-fill-soft) px-3 py-2.5 text-(length:--text-item) leading-6 text-foreground-soft"
+            className="grid gap-2 border-b border-(--border-subtle) px-2 py-2 last:border-b-0 text-(length:--text-item) leading-6 text-foreground-soft"
           >
             <div className="flex items-start justify-between gap-3">
               <span className="min-w-0 whitespace-pre-wrap break-words">

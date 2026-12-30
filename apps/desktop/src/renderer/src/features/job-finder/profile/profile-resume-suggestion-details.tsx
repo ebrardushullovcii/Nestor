@@ -23,16 +23,21 @@ export function ProfileResumeSuggestionDetails({
   onReviewImportSuggestion: ProfileResumePanelProps["onReviewImportSuggestion"];
 }) {
   return (
-    <article className="grid gap-3 rounded-(--radius-panel) border border-(--surface-panel-border-warm) bg-(--surface-overlay-strong) p-4">
+    <article className="grid gap-3 border-t border-(--border-subtle) pt-4">
       <p className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
         {isProfileReady ? "Optional review" : "Review before saving"}
       </p>
       {visibleAnalysisWarnings.length > 0 ? (
-        <PreferenceList label="Import notes" values={visibleAnalysisWarnings} />
+        <PreferenceList
+          label="Import notes"
+          presentation="sentences"
+          values={visibleAnalysisWarnings}
+        />
       ) : null}
       {importedIdentityStatus ? (
         <PreferenceList
           label="What to confirm next"
+          presentation="sentences"
           values={[importedIdentityStatus.description]}
         />
       ) : null}
@@ -46,7 +51,7 @@ export function ProfileResumeSuggestionDetails({
         <div className="grid gap-3">
           <p className="text-sm font-medium text-foreground">
             {isProfileReady
-              ? "Optional imported suggestions"
+              ? "Imported suggestions"
               : "Imported suggestions waiting for confirmation"}
           </p>
           <ProfileImportSuggestionList

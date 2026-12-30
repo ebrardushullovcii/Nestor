@@ -19,7 +19,7 @@ export function ProfileRelocationFields({
   register: UseFormRegister<ProfileEditorValues>;
 }) {
   return (
-    <article className="surface-card-tint grid gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-4">
+    <article className="grid gap-4 border-t border-(--border-subtle) pt-4">
       <h3 className="font-semibold text-(--text-headline)">
         Relocation and travel
       </h3>
@@ -80,7 +80,7 @@ export function ProfileStartDateFields({
   availableStartDateId: "profile-setup-field-eligibility-available-start-date";
 }) {
   return (
-    <article className="surface-card-tint grid gap-4 rounded-(--radius-panel) border border-(--surface-panel-border) p-4">
+    <article className="grid gap-4 border-t border-(--border-subtle) pt-4">
       <h3 className="font-semibold text-(--text-headline)">Availability</h3>
       <div className="grid gap-(--gap-content) md:grid-cols-2 md:items-start">
         <div className="grid min-w-0 content-start gap-(--gap-field) h-full">

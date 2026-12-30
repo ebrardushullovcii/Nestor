@@ -72,12 +72,7 @@ export function ProfileBackgroundConflictNotice({
         />
         <span>{message}</span>
       </span>
-      <Button
-        onClick={onDiscard}
-        size="compact"
-        type="button"
-        variant="outline"
-      >
+      <Button onClick={onDiscard} size="compact" type="button" variant="soft">
         Discard my edits and reload
       </Button>
     </div>
@@ -137,7 +132,7 @@ export function ProfileScreenLayout({
           />
         </div>
 
-        <div className="surface-panel-shell relative flex min-h-0 flex-col overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border-active-soft)">
+        <div className="surface-panel-shell relative flex min-h-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">
           {/* The compact strip heads the card, outside the scroller, so it
                 runs to the card's edge instead of stopping at the scroll
                 lane. The collapsed Assistant is portalled into the pinned

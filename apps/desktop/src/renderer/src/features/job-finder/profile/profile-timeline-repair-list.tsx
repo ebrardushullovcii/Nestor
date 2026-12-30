@@ -7,6 +7,7 @@ import type {
 import { RotateCcw } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { ProfileStatusText } from "./profile-status-text";
 
 function formatIssueKind(value: ResumeTimelineRepairProposal["issueKind"]) {
   return value.replaceAll("_", " ");
@@ -31,8 +32,8 @@ function ExperienceList(props: {
   label: string;
 }) {
   return (
-    <div className="grid gap-1.5">
-      <p className="text-(length:--text-eyebrow) font-medium tracking-(--tracking-mono) text-foreground-muted">
+    <div className="min-w-0 rounded-(--radius-field) bg-(--surface-well) p-3">
+      <p className="mb-1 text-(length:--text-field-label) font-medium text-foreground-muted">
         {props.label}
       </p>
       <ul className="grid gap-1 text-sm leading-6 text-foreground-soft">
@@ -76,7 +77,7 @@ function TimelineRepairCard(props: {
   const isPending = pendingAction !== null;
 
   return (
-    <li className="grid gap-4 rounded-(--radius-field) border border-(--surface-well-border) bg-(--surface-well) p-4">
+    <li className="grid gap-4 border-t border-(--border-subtle) pt-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="grid min-w-0 gap-1">
           <strong className="text-sm text-(--text-headline)">
@@ -86,18 +87,24 @@ function TimelineRepairCard(props: {
             {proposal.explanation}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <span className="rounded-full border border-border-subtle px-2.5 py-1 text-(length:--text-tiny) font-medium text-foreground-muted">
-            {formatIssueKind(proposal.issueKind)}
-          </span>
-          <span className="rounded-full border border-border-subtle px-2.5 py-1 text-(length:--text-tiny) font-medium text-foreground-muted">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-foreground-muted">
+          <span>{formatIssueKind(proposal.issueKind)}</span>
+          <span>
             {proposal.certainty === "deterministic_normalization"
               ? "Evidence-preserving change"
               : "Review only"}
           </span>
-          <span className="rounded-full border border-border-subtle px-2.5 py-1 text-(length:--text-tiny) font-medium text-foreground-muted">
-            {proposal.status}
-          </span>
+          <ProfileStatusText
+            tone={
+              proposal.status === "accepted"
+                ? "positive"
+                : proposal.status === "pending"
+                  ? "warning"
+                  : "neutral"
+            }
+          >
+            <span className="capitalize">{proposal.status}</span>
+          </ProfileStatusText>
         </div>
       </div>
 
@@ -129,7 +136,7 @@ function TimelineRepairCard(props: {
 
       {error ? (
         <p
-          className="rounded-(--radius-field) border border-critical/35 bg-critical/10 px-3 py-2 text-sm text-critical"
+          className="rounded-(--radius-field) border-l-2 border-l-destructive bg-(--surface-well) px-3 py-2 text-sm text-foreground"
           role="alert"
         >
           {error}
@@ -144,7 +151,7 @@ function TimelineRepairCard(props: {
               onClick={() => void handleAction("accept")}
               pending={pendingAction === "accept"}
               type="button"
-              variant="primary"
+              variant="soft"
             >
               {proposal.certainty === "review_only"
                 ? "Accept as reviewed"
@@ -155,7 +162,7 @@ function TimelineRepairCard(props: {
               onClick={() => void handleAction("reject")}
               pending={pendingAction === "reject"}
               type="button"
-              variant="secondary"
+              variant="ghost"
             >
               Reject
             </Button>
@@ -166,7 +173,7 @@ function TimelineRepairCard(props: {
             onClick={() => void handleAction("undo")}
             pending={pendingAction === "undo"}
             type="button"
-            variant="secondary"
+            variant="ghost"
           >
             <RotateCcw className="size-4" />
             Undo {proposal.status}

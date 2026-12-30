@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn";
-import { Button } from "@renderer/components/ui/button";
+import { ProfileRemoveMenu } from "./profile-remove-menu";
 
 export function SupportingDetailGroup(props: {
   children: ReactNode;
@@ -14,7 +14,7 @@ export function SupportingDetailGroup(props: {
       aria-labelledby={props.id}
       className={cn(
         "grid gap-3",
-        !props.first && "border-t border-(--surface-panel-border) pt-4",
+        !props.first && "border-t border-(--border-subtle) pt-4",
       )}
     >
       <h3
@@ -41,21 +41,16 @@ export function ProfileSupportingRecordHeader({
   onRemove: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-(length:--text-field-label) font-medium text-foreground-muted">
         {label}
       </p>
-      <Button
-        className="text-foreground-soft hover:text-destructive"
-        disabled={pending}
+      <ProfileRemoveMenu
+        label={`Actions for ${label.toLowerCase()}`}
         pending={pending}
-        onClick={onRemove}
-        size="compact"
-        type="button"
-        variant="ghost"
-      >
-        Remove
-      </Button>
+        disabled={pending}
+        onRemove={onRemove}
+      />
     </div>
   );
 }

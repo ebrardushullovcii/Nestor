@@ -44,7 +44,7 @@ export function ProfileBackgroundSupportingDetailSection(
               onClick={handleAddProject}
               size="compact"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               Add project
             </Button>
@@ -54,7 +54,7 @@ export function ProfileBackgroundSupportingDetailSection(
               onClick={handleAddLink}
               size="compact"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               Add link
             </Button>
@@ -64,7 +64,7 @@ export function ProfileBackgroundSupportingDetailSection(
               onClick={handleAddLanguage}
               size="compact"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               Add language
             </Button>

@@ -42,7 +42,7 @@ export function useProfileStatusItems(
           {
             id: "resume-update",
             tone: "info" as const,
-            text: "Your resume update is running. Edits still save; newer changes are protected if they overlap the import.",
+            text: "Updating your resume. You can keep editing. Your newer changes are kept.",
           },
         ]
       : []),
@@ -121,7 +121,7 @@ export function ProfileScreenHeader({
                   <Button
                     onClick={autosave.retry}
                     size="toolbar"
-                    variant="outline"
+                    variant="ghost"
                   >
                     Try again
                   </Button>
