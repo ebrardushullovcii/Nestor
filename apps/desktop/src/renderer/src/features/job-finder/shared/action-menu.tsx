@@ -132,8 +132,8 @@ export function ActionMenu(props: {
   data?: Record<`data-${string}`, string>;
   /** A quiet line under the actions. */
   footer?: ReactNode;
-  /** For the menu itself, for example to sit above an overlay. */
-  popoverClassName?: string;
+  /** The active dialog when the menu belongs inside it. */
+  container?: HTMLElement | undefined;
   /** Only for a caller that must follow the menu; it opens itself otherwise. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -203,7 +203,8 @@ export function ActionMenu(props: {
       </Button>
       {placement ? (
         <Popover
-          className={cn("grid gap-0.5 p-1", props.popoverClassName)}
+          className="grid gap-0.5 p-1"
+          container={props.container}
           id={menuId}
           label={label}
           onKeyDown={(event) => {
