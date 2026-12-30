@@ -89,7 +89,7 @@ function zoomModifier(): string {
 
 function zoomKeysSentence(): string {
   const mod = zoomModifier();
-  return `Click − or + here, or press ${mod} +, ${mod} −, and ${mod} 0.`;
+  return `Click − or + here, or press ${mod} =, ${mod} −, and ${mod} 0.`;
 }
 
 interface SettingsAppDeviceSectionProps {

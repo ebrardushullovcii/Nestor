@@ -78,9 +78,9 @@ function attachmentLabel(details: ApplicationDetails) {
     return isSharedProfileResume(details.reviewCard?.attachmentReceipt)
       ? "Shared site profile résumé"
       : "Saved résumé on the site";
-  if (mode === "no_file_input") return "No upload field observed";
+  if (mode === "no_file_input") return "No resume upload on the form";
   if (mode === "file_uploaded") return "Upload recorded · file unverified";
-  return "Upload not observed";
+  return "Resume upload not confirmed";
 }
 
 /** Keep the archived page in sight while reading the listing and answers.

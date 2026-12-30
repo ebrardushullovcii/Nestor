@@ -12,7 +12,7 @@ export const PROFILE_WORK_CONSTRAINT_COPY = {
     // R10: read as "where I would work from", so a remote preference became
     // a claim of US and UK work authorization on applications.
     description:
-      "Only countries where you can work on local payroll without visa sponsorship (citizenship, permanent residence, or a work permit). Do not list countries where you would only work remotely from home as a contractor, B2B, or via EOR — describe remote work below.",
+      "Only countries where you can work on local payroll without visa sponsorship (citizenship, permanent residence, or a work permit). Do not list countries where you would only work remotely from home as a contractor (B2B) or through a hiring service (EOR). Describe remote work below.",
     label: "Countries where you are legally allowed to work",
     placeholder: "Example: United States, Germany",
   },

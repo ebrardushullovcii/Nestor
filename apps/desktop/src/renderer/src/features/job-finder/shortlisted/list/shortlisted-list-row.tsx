@@ -148,7 +148,7 @@ function describeShortlistedRowMeta(
     .filter(Boolean)
     .join(" ");
   const shortStatus = blockedCount
-    ? `${blockedCount.toLocaleString()} Needs you`
+    ? `${blockedCount.toLocaleString()} need${blockedCount === 1 ? "s" : ""} you`
     : pacing && row.employerPacing
       ? `Weekly limit ${row.employerPacing.used} of ${row.employerPacing.limit}`
       : null;

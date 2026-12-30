@@ -35,7 +35,7 @@ const selectClass =
   "h-8 w-full rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small) focus-ring";
 const rejected = {
   id: "rejected",
-  label: "Rejected",
+  label: "Only rejected",
   statuses: ["rejected"] as readonly TrackerFilterStatus[],
   hint: "Applications marked rejected.",
 };

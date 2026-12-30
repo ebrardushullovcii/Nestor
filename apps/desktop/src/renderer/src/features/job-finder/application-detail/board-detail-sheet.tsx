@@ -90,7 +90,7 @@ export function BoardDetailSheet(props: {
           <X aria-hidden />
         </Button>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4 scroll-edge-shadow [--scroll-edge-inset:1rem]">
         {props.children}
       </div>
     </div>

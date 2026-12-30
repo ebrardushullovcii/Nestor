@@ -35,7 +35,7 @@ export function TaskPane(props: TaskPaneProps) {
       className="surface-panel-shell flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
     >
       <div
-        className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-4"
+        className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-4 scroll-edge-shadow [--scroll-edge-inset:1rem]"
         data-task-pane-scroll
       >
         <TaskPaneContent props={props} flow={flow} />

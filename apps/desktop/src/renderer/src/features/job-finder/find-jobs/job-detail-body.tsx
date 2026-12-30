@@ -27,7 +27,7 @@ export function renderJobDetailBody(input: {
   const { listedOn, description } = input.facts;
   return (
     <div
-      className="@container/detail grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-6 pt-1 pb-5"
+      className="@container/detail grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-6 pt-1 scroll-edge-shadow [--scroll-edge-inset:0px]"
       data-detail-body-job-id={job.id}
       data-detail-body-state={isFallbackPreview ? "fallback" : "loaded"}
       data-locked-pane-scroll-region

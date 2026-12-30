@@ -199,7 +199,8 @@ function ApplicationDetailBody({
         // Inherited: notes, quotes and long URLs anywhere in the body
         // wrap inside the pane rather than clip at its right edge.
         "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4 wrap-anywhere",
-        framed && "min-h-0 flex-1 overflow-y-auto px-6 py-5",
+        framed &&
+          "min-h-0 flex-1 overflow-y-auto px-6 py-5 scroll-edge-shadow [--scroll-edge-inset:1.25rem]",
       )}
       data-detail-body-job-id={job.id}
       data-detail-body-state="loaded"
