@@ -384,12 +384,7 @@ export function CalendarPopoverButton(
           id={surfaceId}
           label="Calendar"
           open={open}
-          placement={{
-            left: placement.left,
-            maxHeight: placement.maxHeight,
-            top: placement.top,
-            width: placement.width,
-          }}
+          placement={placement}
           ref={surfaceRef}
         >
           <MiniMonth

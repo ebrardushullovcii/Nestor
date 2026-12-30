@@ -38,6 +38,13 @@ export interface MenuAction {
 const ITEM_CLASS =
   "flex h-8 w-full items-center gap-2 rounded-(--radius-small) px-2 text-left text-(length:--text-small) text-foreground outline-none hover:bg-accent focus-visible:bg-accent disabled:cursor-not-allowed disabled:text-(--disabled-foreground) disabled:hover:bg-transparent [&_svg]:size-4 [&_svg]:shrink-0";
 
+/** 32px a row with 2px between, and the menu's 4px edges and border. */
+const menuHeight = (actions: readonly MenuAction[], hasFooter: boolean) =>
+  actions.length * 34 +
+  8 +
+  actions.filter((action) => action.destructive).length * 11 +
+  (hasFooter ? 40 : 0);
+
 const enabledItems = (menu: HTMLElement) => [
   ...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
 ];
@@ -131,16 +138,34 @@ export function ActionMenu(props: {
   pending?: boolean;
   /** Extra attributes for the button, for example a `data-*` hook. */
   data?: Record<`data-${string}`, string>;
+  /** A quiet line under the actions. */
+  footer?: ReactNode;
+  /** For the menu itself, for example to sit above an overlay. */
+  popoverClassName?: string;
+  /** Only for a caller that must follow the menu; it opens itself otherwise. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const { actions, label } = props;
+  const { actions, label, onOpenChange } = props;
   const menuId = useId();
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = props.open ?? ownOpen;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setOwnOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const close = useCallback((restoreFocus: boolean) => {
-    setOpen(false);
-    if (restoreFocus) triggerRef.current?.focus();
-  }, []);
+  const close = useCallback(
+    (restoreFocus: boolean) => {
+      setOpen(false);
+      if (restoreFocus) triggerRef.current?.focus();
+    },
+    [setOpen],
+  );
   useMenuDismiss(
     open,
     close,
@@ -150,6 +175,7 @@ export function ActionMenu(props: {
   );
   const placement = useBoundedFloatingSurface({
     alignment: props.align ?? "end",
+    desiredHeight: menuHeight(actions, Boolean(props.footer)),
     open,
     preferredWidth: props.width ?? 208,
     triggerRef,
@@ -186,7 +212,7 @@ export function ActionMenu(props: {
       </Button>
       {placement ? (
         <Popover
-          className="grid gap-0.5 p-1"
+          className={cn("grid gap-0.5 p-1", props.popoverClassName)}
           id={menuId}
           label={props.menuLabel ?? label}
           onKeyDown={(event) => {
@@ -210,6 +236,14 @@ export function ActionMenu(props: {
               <ActionRow action={action} onChoose={choose} />
             </Fragment>
           ))}
+          {props.footer ? (
+            <div
+              className="px-2 pt-1 pb-1.5 text-xs text-muted-foreground"
+              role="note"
+            >
+              {props.footer}
+            </div>
+          ) : null}
         </Popover>
       ) : null}
     </>

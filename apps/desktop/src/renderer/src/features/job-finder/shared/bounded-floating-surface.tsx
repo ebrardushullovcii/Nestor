@@ -108,6 +108,7 @@ export function useBoundedFloatingSurface(
       });
       setPlacement((current) =>
         current &&
+        current.bottom === next.bottom &&
         current.left === next.left &&
         current.maxHeight === next.maxHeight &&
         current.side === next.side &&
