@@ -65,7 +65,7 @@ export function ResumeAssumptions({
 }: ResumeAssumptionsProps) {
   return showAssumptionsSummary ? (
     <section
-      className="grid rounded-(--radius-field) border border-(--surface-panel-border) text-foreground-soft"
+      className="grid text-foreground-soft"
       data-aggressive-assumptions-summary
     >
       {!hasTrackedReview && level === "aggressive" ? (

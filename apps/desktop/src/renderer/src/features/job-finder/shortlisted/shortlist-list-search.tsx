@@ -44,7 +44,7 @@ export function ShortlistListSearch({
             onClick={() => setCompanyFilter(null)}
             size="xs"
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             <X aria-hidden="true" />
             All employers

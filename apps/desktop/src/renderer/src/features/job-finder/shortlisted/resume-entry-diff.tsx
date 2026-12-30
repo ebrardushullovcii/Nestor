@@ -36,7 +36,7 @@ export function ResumeEntryDiff({
       </span>
       {diff.entries.map((group) => (
         <div
-          className="grid gap-2 rounded-(--radius-field) border border-(--surface-panel-border)/80 bg-background/50 p-2"
+          className="grid gap-2 border-t border-(--surface-panel-border) py-2"
           key={`${group.sectionId}:${group.entryId}`}
         >
           <div className="flex items-start justify-between gap-2">

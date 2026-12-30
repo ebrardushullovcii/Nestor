@@ -145,7 +145,7 @@ export function SkillRemovalDialog(props: SkillRemovalDialogProps) {
         <Button
           className="justify-self-start"
           disabled={disabled || matches.every((match) => match.locked)}
-          variant="outline"
+          variant="soft"
           type="button"
           onClick={() =>
             setValues((current) =>

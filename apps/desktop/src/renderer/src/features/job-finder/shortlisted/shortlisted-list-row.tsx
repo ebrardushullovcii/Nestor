@@ -3,7 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { memo } from "react";
 import { FitText } from "@renderer/components/ui/fit-text";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { StatusBadge } from "../shared/status-badge";
+import { ShortlistStatusMark } from "./shortlist-status-mark";
 import {
   describeEmployerPacing,
   describeFit,
@@ -18,7 +18,7 @@ import {
   LEVEL_HINT,
   LEVEL_LABEL,
 } from "../shared/resume-format";
-import { ApprovedSettledStatus, RowStatusMark } from "../shared/calm-status";
+import { ApprovedSettledStatus } from "../shared/calm-status";
 import { describeEmployerPacingHint } from "../lists/job-format";
 
 const TAB_NAMES: ReadonlySet<string> = new Set(["To review", "Approved"]);
@@ -121,15 +121,9 @@ export const ShortlistedListRow = memo(function ShortlistedListRow(
           {props.approvedSettled ? (
             <ApprovedSettledStatus />
           ) : showStatus ? (
-            status.label === "Posting unverified" ? (
-              <span className="truncate text-xs text-foreground-muted">
-                {status.label}
-              </span>
-            ) : (
-              <RowStatusMark label={status.label} tone={status.tone} />
-            )
+            <ShortlistStatusMark label={status.label} tone={status.tone} />
           ) : employerBlockerLabel ? (
-            <StatusBadge tone="warning">{employerBlockerLabel}</StatusBadge>
+            <ShortlistStatusMark label={employerBlockerLabel} tone="warning" />
           ) : null}
           {props.sheetMode ? (
             <ChevronRight

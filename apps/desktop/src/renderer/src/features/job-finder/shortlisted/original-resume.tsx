@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { formatDate } from "@renderer/lib/format-date";
+import { dayNameInSentence } from "@renderer/lib/day-names";
 import { useCallback, useEffect, useState } from "react";
 
 import { useToast } from "@renderer/components/ui/toast";
@@ -97,13 +97,10 @@ export function OriginalResumeFile(props: { state: OriginalResumeFileState }) {
   const { file, status } = props.state;
   return (
     <div
-      className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--resume-preview-frame) p-6"
+      className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto rounded-(--radius-panel) bg-(--surface-well) p-6"
       data-resume-original
     >
-      <div
-        className="grid w-full max-w-md justify-items-center gap-3 rounded-(--radius-small) border border-(--surface-panel-border) bg-card px-8 py-10 text-center text-foreground"
-        style={{ boxShadow: "var(--resume-preview-shell-shadow)" }}
-      >
+      <div className="grid w-full max-w-md justify-items-center gap-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-card px-8 py-10 text-center text-foreground">
         <FileText aria-hidden className="size-8 text-foreground-muted" />
         {file ? (
           <>
@@ -112,7 +109,7 @@ export function OriginalResumeFile(props: { state: OriginalResumeFileState }) {
             </p>
             <p className="text-sm text-foreground-soft">
               {file.fileType} · {formatSize(file.byteSize)} · imported{" "}
-              {formatDate(file.importedAt)}
+              {dayNameInSentence(new Date(file.importedAt), new Date())}
             </p>
           </>
         ) : (

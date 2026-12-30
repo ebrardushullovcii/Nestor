@@ -62,7 +62,7 @@ export function ResumeApprovalButtons({
             variant={
               (canApprove || props.approvingAndApplying) && !props.bulkActive
                 ? "primary"
-                : "outline"
+                : "soft"
             }
           >
             {approveAndApplyLabel}
@@ -89,7 +89,7 @@ export function ResumeApprovalButtons({
               ? "Apply to this job with the current resume"
               : "Fill the form with the current resume for your review"
           }
-          variant={props.bulkActive ? "outline" : "primary"}
+          variant={props.bulkActive ? "soft" : "primary"}
         >
           {applyLabel}
         </Button>
@@ -141,7 +141,7 @@ function ApproveResumeButton({
           (canApprove || props.approving) &&
           !props.bulkActive
             ? "primary"
-            : "outline"
+            : "soft"
         }
       >
         {/* The level being approved is named on the button, so the

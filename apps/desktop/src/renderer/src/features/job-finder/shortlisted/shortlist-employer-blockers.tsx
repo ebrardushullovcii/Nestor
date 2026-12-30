@@ -42,13 +42,13 @@ export function ShortlistEmployerBlockers({
   return employerBlockerKey !== null &&
     dismissedBlockerKey !== employerBlockerKey ? (
     <div
-      className="grid min-w-0 gap-1 rounded-(--radius-field) border border-(--surface-panel-border) bg-secondary/40 p-2 text-xs leading-4 text-foreground-soft"
+      className="grid min-w-0 gap-1 text-xs leading-4 text-foreground-soft"
       data-shortlisted-employer-blockers
       data-shortlisted-list-maintenance={hasListMaintenance ? "" : undefined}
       role="status"
     >
       <div className="flex min-w-0 items-center justify-between gap-1">
-        <p className="flex min-w-0 flex-1 items-start gap-1 text-(length:--text-small) font-medium leading-5 text-foreground tabular-nums">
+        <p className="flex min-w-0 flex-1 items-baseline gap-1.5 text-(length:--text-small) font-medium leading-5 text-foreground tabular-nums">
           <span
             aria-hidden="true"
             className="inline-flex h-lh shrink-0 items-center"
@@ -57,7 +57,6 @@ export function ShortlistEmployerBlockers({
           </span>
           <span className="min-w-0 wrap-break-word">
             {`${blockedBulkCount.toLocaleString()} blocked by Needs you`}
-            {listMaintenanceSummary}
           </span>
         </p>
         <Button
@@ -76,18 +75,18 @@ export function ShortlistEmployerBlockers({
         </Button>
       </div>
       {employerBlockers.length > 0 || listMaintenanceButtons ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
           {employerBlockers.length > 0 ? (
             <Button
               aria-expanded={blockersExpanded}
-              className="shrink-0 whitespace-nowrap"
+              className="shrink-0 whitespace-nowrap px-0 underline decoration-current/40 underline-offset-2 hover:decoration-current"
               onClick={() => setBlockersExpanded((open) => !open)}
               size="xs"
               title={employerBlockers
                 .map((blocker) => blocker.company)
                 .join(", ")}
               type="button"
-              variant="outline"
+              variant="ghost"
             >
               {blockersExpanded
                 ? "Hide employers"
@@ -101,6 +100,7 @@ export function ShortlistEmployerBlockers({
       ) : null}
       {/* Show individual employers only on request. */}
       <div className={blockersExpanded ? "grid min-w-0" : "hidden"}>
+        {blockersExpanded ? listMaintenanceSummary : null}
         {(blockersExpanded ? employerBlockers : []).map((blocker) => {
           const detail = `${blocker.company} (${blocker.openTaskCount} open · ${blocker.waitingApplicationCount} ${blocker.waitingApplicationCount === 1 ? "app" : "apps"})`;
           return (
@@ -140,7 +140,7 @@ export function ShortlistEmployerBlockers({
       {employerBlockerKey !== null ? (
         <Button
           aria-label={`Show blocked ${employerBlockers.length === 1 ? "employer" : "employers"} (${blockedBulkCount.toLocaleString()})`}
-          className="w-auto min-w-0 max-w-full whitespace-nowrap"
+          className="w-auto min-w-0 max-w-full whitespace-nowrap px-0 underline decoration-current/40 underline-offset-2 hover:decoration-current"
           onClick={() => {
             pendingBlockerFocusRef.current = "dismiss";
             setDismissedBlockerKey(null);

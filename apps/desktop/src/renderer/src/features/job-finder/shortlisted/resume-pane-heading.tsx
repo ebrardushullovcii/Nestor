@@ -6,10 +6,10 @@ import type {
 } from "@nestor/contracts";
 import type { useResume } from "./use-resume";
 import { type StoredResume } from "@nestor/contracts";
-import { ExternalLink, Undo2, Redo2, ArrowLeftToLine } from "lucide-react";
+import { Undo2, Redo2 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { ResumeJobMenu } from "./resume-job-menu";
 import { DetailSheetBack, modShortcut } from "../lists";
 import { ShortlistJobDetailsButton } from "./shortlist-job-details";
 
@@ -59,7 +59,7 @@ export function ResumePaneHeading({
       </div>
       <div className="flex min-w-0 items-center gap-3">
         <ResumeEmployerSummary job={job} props={props} whereText={whereText} />
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* Autosave says so quietly at the start of the utilities. Its
                 room is held, so a burst of typing moves nothing. */}
           <span className="inline-grid shrink-0 text-xs text-foreground-muted">
@@ -104,10 +104,6 @@ export function ResumePaneHeading({
               >
                 <Redo2 aria-hidden />
               </Button>
-              <span
-                aria-hidden="true"
-                className="mx-1 h-4 w-px shrink-0 bg-(--surface-panel-border)"
-              />
             </>
           ) : null}
           {(Boolean(draft) || !onDemand || effectiveApplication) && (
@@ -117,28 +113,13 @@ export function ResumePaneHeading({
               postingResult={postingResult}
             />
           )}
-          {/* Icon only below 56rem (the 1280 split), so the second line
-                never crowds the employer or wraps. */}
-          <Button
-            aria-label="Open the listing"
-            onClick={() => openUrlInJobFinderBrowser(job.url)}
-            size="xs"
-            title="Open the listing"
-            variant="ghost"
-          >
-            <ExternalLink aria-hidden />
-            <span className="hidden @min-[56rem]/resume:inline">Listing</span>
-          </Button>
-          <Button
-            aria-label="Move back to Find jobs"
-            onClick={props.onMoveBack}
-            size="xs"
-            title="Move back to Find jobs"
-            variant="ghost"
-          >
-            <ArrowLeftToLine aria-hidden />
-            <span className="hidden @min-[56rem]/resume:inline">Move back</span>
-          </Button>
+          {reviewing ? (
+            <ResumeJobMenu
+              key={job.id}
+              url={job.url}
+              onMoveBack={props.onMoveBack}
+            />
+          ) : null}
         </div>
       </div>
       {props.bulkActive ? (

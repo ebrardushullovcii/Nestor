@@ -136,7 +136,7 @@ export function ShortlistedBulkConfirmActions({
             onClick={() => setConfirmRewrite(true)}
             pending={busy === "rewrite"}
             size="toolbar"
-            variant="outline"
+            variant="soft"
           >
             {`Write again ${counting ? "" : rewritableSelected.toLocaleString()}`.trim()}
           </Button>
@@ -178,7 +178,7 @@ export function ShortlistedBulkConfirmActions({
             disabled={busy !== null || counting}
             onClick={() => setConfirmBulkAggressive(true)}
             size="toolbar"
-            variant="outline"
+            variant="soft"
           >
             {`Approve all ${counting ? "" : totalApprove.toLocaleString()}`.trim()}
           </Button>

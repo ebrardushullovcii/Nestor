@@ -2,7 +2,7 @@ import type { shortlistedBadge } from "../shared/resume-format";
 import type { ResumePaneProps } from "./resume-pane-model";
 import type { ShortlistedApplication } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { RowStatusMark } from "../shared/calm-status";
+import { ShortlistStatusMark } from "./shortlist-status-mark";
 import { LEVEL_LABEL } from "../shared/resume-format";
 
 interface ResumeReviewApprovalProps {
@@ -39,7 +39,7 @@ export function ResumeReviewApproval({
   const approvalDisabled = !canApprove || applicationBusy;
   return reviewing && ready ? (
     <>
-      <RowStatusMark
+      <ShortlistStatusMark
         key={`${status.tone}:${status.label}`}
         label={status.label}
         tone={status.tone}
@@ -68,9 +68,7 @@ export function ResumeReviewApproval({
                 : "Approve this resume and move it to Approved"
             }
             variant={
-              !props.onApproveAndApply && !props.bulkActive
-                ? "primary"
-                : "outline"
+              !props.onApproveAndApply && !props.bulkActive ? "primary" : "soft"
             }
           >
             {`Approve ${shownLevel ? LEVEL_LABEL[shownLevel] : "resume"}`}
@@ -84,7 +82,7 @@ export function ResumeReviewApproval({
               variant={
                 canEmphasizeApproval(needsAggressiveApproval, canApprove, props)
                   ? "primary"
-                  : "outline"
+                  : "soft"
               }
             >
               {approveAndApplyLabel}

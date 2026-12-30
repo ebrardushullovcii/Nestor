@@ -135,7 +135,7 @@ export function ProposalCardActions(props: {
           onClick={props.onToggleKept}
           size="xs"
           type="button"
-          variant={props.kept ? "ghost" : "outline"}
+          variant={props.kept ? "ghost" : "soft"}
         >
           {props.kept ? <RotateCcw aria-hidden /> : <Check aria-hidden />}
           {props.kept ? "Undo" : "Keep"}

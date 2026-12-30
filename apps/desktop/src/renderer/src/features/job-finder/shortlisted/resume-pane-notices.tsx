@@ -123,7 +123,7 @@ function appendApplicationNotices(
         ...(showChanges ? { "data-aggressive-approval-compact": "true" } : {}),
       },
       action: !showChanges ? (
-        <Button onClick={input.onChooseChanges} size="xs" variant="outline">
+        <Button onClick={input.onChooseChanges} size="xs" variant="soft">
           Show assumptions
         </Button>
       ) : undefined,
@@ -195,7 +195,7 @@ function appendEmployerAndAccessNotices(
         <Button
           onClick={() => input.onOpenNeedsYouEmployer(employerNeedsYou.company)}
           size="xs"
-          variant="outline"
+          variant="soft"
         >
           Open in Needs you
         </Button>
@@ -256,7 +256,7 @@ function appendDraftNotices(
           disabled={busy || applying}
           onClick={input.onRequestResume}
           size="xs"
-          variant="outline"
+          variant="soft"
         >
           Write fresh resume
         </Button>
@@ -337,7 +337,7 @@ function appendDraftFailureNotices(
       role: "status",
       dataAttributes: { "data-resume-load-error": "" },
       action: (
-        <Button onClick={input.onRefresh} size="xs" variant="outline">
+        <Button onClick={input.onRefresh} size="xs" variant="soft">
           Retry
         </Button>
       ),

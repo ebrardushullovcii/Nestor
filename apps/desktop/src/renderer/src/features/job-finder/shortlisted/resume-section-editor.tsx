@@ -168,7 +168,7 @@ export function ResumeSectionEditor(props: ResumeSectionEditorProps) {
               onClick={addEntry}
               size="xs"
               type="button"
-              variant="outline"
+              variant="ghost"
             >
               <Plus aria-hidden />
               Add entry

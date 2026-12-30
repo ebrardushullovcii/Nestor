@@ -50,7 +50,7 @@ export function ResumeOnDemandPaper({
               disabled={busy || props.applying}
               onClick={() => void requestResume()}
               size="toolbar"
-              variant="outline"
+              variant="soft"
             >
               {shownLevel ? "Write resume now" : "Prepare resume now"}
             </Button>

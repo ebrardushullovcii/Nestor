@@ -63,7 +63,7 @@ export function ResumeFailureNotice({
         disabled={busy}
         onClick={onRestorePrevious}
         size="toolbar"
-        variant="outline"
+        variant="soft"
       >
         {`Restore ${previousLabel} resume`}
       </Button>
@@ -210,15 +210,11 @@ function renderResumeAccessFailure({
           ) : null}
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {routeFailure && onOpenAiSettings ? (
-              <Button
-                onClick={onOpenAiSettings}
-                size="toolbar"
-                variant="outline"
-              >
+              <Button onClick={onOpenAiSettings} size="toolbar" variant="soft">
                 Open Settings &gt; AI
               </Button>
             ) : needsYouFailure && onOpenNeedsYou ? (
-              <Button onClick={onOpenNeedsYou} size="toolbar" variant="outline">
+              <Button onClick={onOpenNeedsYou} size="toolbar" variant="soft">
                 Open Needs you
               </Button>
             ) : null}

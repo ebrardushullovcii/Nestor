@@ -104,11 +104,13 @@ export function useShortlistHeaderAction({
               pending={busy === "apply"}
               size="toolbar"
               // In To review, the open job's own Approve & apply is the pane's
-              // one filled action (C4); applying to every ready job stays an
-              // outline choice there, never the loudest button on the screen.
+              // one filled action. The list’s Fill button stays quiet in both tabs.
               variant={
-                bulkReadyTotal === 0 || allApplying || tab === "shortlisted"
-                  ? "outline"
+                !sendsAutomatically ||
+                bulkReadyTotal === 0 ||
+                allApplying ||
+                tab === "shortlisted"
+                  ? "soft"
                   : "primary"
               }
             >
