@@ -1,3 +1,4 @@
+import { valueAtPath } from "../shared/value-at-path";
 import {
   CandidateProfileSchema,
   ProfileFieldsSchema,
@@ -15,14 +16,6 @@ import {
   type JobSearchPreferences,
 } from "@nestor/contracts";
 
-function leaf(value: unknown, path: string): unknown {
-  for (const part of path.split("."))
-    value =
-      value && typeof value === "object" && !Array.isArray(value)
-        ? (value as Record<string, unknown>)[part]
-        : undefined;
-  return value;
-}
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
 /** Compare only the fields/record pages actually read by this editor, not a workspace snapshot. */
@@ -61,7 +54,7 @@ export function profileEdits(input: ProfileEditsInput): ProfileEditBatch {
         Object.keys(lists).map((key) => [
           key,
           input.beforeProfile
-            ? (leaf(input.beforeProfile, key) ?? [])
+            ? (valueAtPath(input.beforeProfile, key) ?? [])
             : (input.overview.lists[key as keyof typeof input.overview.lists] ??
               []),
         ]),
@@ -71,7 +64,7 @@ export function profileEdits(input: ProfileEditsInput): ProfileEditBatch {
           Object.keys(fields).map((key) => [
             key,
             input.beforeProfile
-              ? leaf(input.beforeProfile, key)
+              ? valueAtPath(input.beforeProfile, key)
               : input.overview.fields[
                   key as keyof typeof input.overview.fields
                 ],
@@ -85,13 +78,13 @@ export function profileEdits(input: ProfileEditsInput): ProfileEditBatch {
       expected: Object.fromEntries(
         Object.keys(goalFields).map((key) => [
           key,
-          leaf(input.beforeGoals ?? input.goals, key),
+          valueAtPath(input.beforeGoals ?? input.goals, key),
         ]),
       ),
       expectedLists: Object.fromEntries(
         Object.keys(goalLists).map((key) => [
           key,
-          leaf(input.beforeGoals ?? input.goals, key) ?? [],
+          valueAtPath(input.beforeGoals ?? input.goals, key) ?? [],
         ]),
       ),
     },
@@ -161,7 +154,7 @@ function buildProfileFieldChanges(input: ProfileEditsInput) {
       Object.keys(shape).flatMap((key) => {
         const normalize = (value: unknown) =>
           value === undefined && shape[key]!.isNullable() ? null : value;
-        const next = normalize(leaf(after, key));
+        const next = normalize(valueAtPath(after, key));
         return same(normalize(before(key)), next) ? [] : [[key, next]];
       }),
     );
@@ -170,7 +163,7 @@ function buildProfileFieldChanges(input: ProfileEditsInput) {
       ProfileFieldsSchema.shape,
       (key) =>
         input.beforeProfile
-          ? leaf(input.beforeProfile, key)
+          ? valueAtPath(input.beforeProfile, key)
           : input.overview.fields[key as keyof typeof input.overview.fields],
       input.nextProfile,
     ),
@@ -180,7 +173,7 @@ function buildProfileFieldChanges(input: ProfileEditsInput) {
       ProfileListsSchema.shape,
       (key) =>
         input.beforeProfile
-          ? leaf(input.beforeProfile, key)
+          ? valueAtPath(input.beforeProfile, key)
           : input.overview.lists[key as keyof typeof input.overview.lists],
       input.nextProfile,
     ),
@@ -188,14 +181,14 @@ function buildProfileFieldChanges(input: ProfileEditsInput) {
   const goalFields = GoalPatchFieldsSchema.parse(
     changes(
       GoalPatchFieldsSchema.shape,
-      (key) => leaf(input.beforeGoals ?? input.goals, key),
+      (key) => valueAtPath(input.beforeGoals ?? input.goals, key),
       input.nextGoals,
     ),
   );
   const goalLists = GoalListsSchema.parse(
     changes(
       GoalListsSchema.shape,
-      (key) => leaf(input.beforeGoals ?? input.goals, key),
+      (key) => valueAtPath(input.beforeGoals ?? input.goals, key),
       input.nextGoals,
     ),
   );

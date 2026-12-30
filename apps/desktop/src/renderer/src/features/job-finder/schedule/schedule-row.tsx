@@ -59,7 +59,8 @@ export const ScheduleRow = memo(function ScheduleRow(
   const line1 = scheduleRowTitle(item);
   const line2 = cue ? `${item.title} · ${cue.text}` : item.title;
   const link = isWebUrl(event.place) ? event.place : null;
-  const prepare = schedulePrepareAction(item, line1);
+  // Nothing left to prepare once the interview has happened.
+  const prepare = awaitingOutcome ? null : schedulePrepareAction(item, line1);
 
   const action = scheduleRowAction(props, {
     done,

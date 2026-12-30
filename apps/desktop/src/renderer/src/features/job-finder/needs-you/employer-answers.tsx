@@ -56,10 +56,7 @@ export function splitEmployerAnswers(rows: readonly EmployerAnswer[] | null) {
   return { inUse, withdrawn };
 }
 
-export function shown(
-  row: Pick<EmployerAnswer, "input" | "options">,
-  answer: string,
-) {
+function shown(row: Pick<EmployerAnswer, "input" | "options">, answer: string) {
   if (row.input !== "multi_choice") return answer;
   return parseMultiChoiceAnswer(answer, row.options)?.join(", ") ?? answer;
 }
@@ -68,7 +65,7 @@ function rolesLine(row: EmployerAnswer) {
   return [...new Set(row.roles.map((role) => role.title))].join("; ");
 }
 
-export function scopeLabel(row: EmployerAnswer, use: EmployerAnswerUse) {
+function scopeLabel(row: EmployerAnswer, use: EmployerAnswerUse) {
   return use === "employer"
     ? `Every role at ${row.employer}`
     : use === "role"
@@ -77,7 +74,7 @@ export function scopeLabel(row: EmployerAnswer, use: EmployerAnswerUse) {
 }
 
 /** The scope as it reads mid-sentence: "every role at Rosa". */
-export function scopePhrase(row: EmployerAnswer, use: EmployerAnswerUse) {
+function scopePhrase(row: EmployerAnswer, use: EmployerAnswerUse) {
   const label = scopeLabel(row, use);
   return label.charAt(0).toLowerCase() + label.slice(1);
 }
@@ -264,7 +261,7 @@ export function EmployerAnswersSection(props: {
   );
 }
 
-export function EmployerAnswerEditor(props: {
+function EmployerAnswerEditor(props: {
   row: EmployerAnswer;
   onSave: (change: {
     answer?: string;

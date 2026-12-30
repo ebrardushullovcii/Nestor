@@ -16,7 +16,10 @@ const API_MODE_OPTIONS: readonly { value: AiApiMode; label: string }[] = [
   { value: "messages", label: "Anthropic Messages" },
 ];
 
-const EFFORT_OPTIONS: readonly { value: AiReasoningEffort; label: string }[] = [
+export const EFFORT_OPTIONS: readonly {
+  value: AiReasoningEffort;
+  label: string;
+}[] = [
   { value: "none", label: "None" },
   { value: "low", label: "Low" },
   { value: "medium", label: "Medium" },

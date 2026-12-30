@@ -1,3 +1,4 @@
+import type { ApplyingWritingSlice } from "./settings-employer-pacing";
 import { useId } from "react";
 import {
   AiBehaviorPreferenceSchema,
@@ -27,11 +28,6 @@ import {
  * Applying section, under the send choice it belongs with; it used to be
  * a second group also titled "Applying" inside AI behavior.
  */
-
-type ApplyingWritingSlice = {
-  applying: AiApplyingBehavior;
-  coverLetter: CoverLetterPreference;
-};
 
 function seedSlice(settings: JobFinderSettings): ApplyingWritingSlice {
   return {

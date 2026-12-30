@@ -1,16 +1,9 @@
+import { isTyping } from "../shared/is-typing";
 import { useContext, useEffect, useRef } from "react";
 
 import { KeptRouteVisibilityContext } from "../shared/kept-route-visibility";
 
 import { prepareListRowTransition } from "./list-row-transition";
-
-function isTyping(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
-}
 
 export interface ListKeys {
   rows: readonly { id: number }[];

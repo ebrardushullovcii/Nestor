@@ -1,3 +1,4 @@
+import { EFFORT_OPTIONS } from "./settings-ai-provider-fields";
 import {
   AI_PROVIDER_PRESETS,
   getAiProviderPreset,
@@ -42,15 +43,6 @@ const ROUTING_STAGES: readonly {
     label: "Assistant",
     hint: "Side-chat assistant turns and profile suggestions.",
   },
-];
-
-const EFFORT_OPTIONS: readonly { value: AiReasoningEffort; label: string }[] = [
-  { value: "none", label: "None" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "XHigh" },
-  { value: "max", label: "Max" },
 ];
 
 function countActiveStageOverrides(overrides: AiStageOverrides): number {

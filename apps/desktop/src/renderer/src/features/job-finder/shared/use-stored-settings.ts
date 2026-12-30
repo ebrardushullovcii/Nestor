@@ -1,3 +1,4 @@
+import { valueAtPath } from "./value-at-path";
 import type {
   JobFinderSettings,
   PatchSettingsInput,
@@ -15,14 +16,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useEffectWhileKeptRouteShown } from "./kept-route-visibility";
 
-function leaf(value: unknown, path: string): unknown {
-  for (const part of path.split("."))
-    value =
-      value && typeof value === "object" && !Array.isArray(value)
-        ? (value as Record<string, unknown>)[part]
-        : undefined;
-  return value;
-}
 /** Only supplied setting leaves cross IPC; untouched siblings never become a save payload. */
 function settingPatch(
   input: unknown,
@@ -31,18 +24,18 @@ function settingPatch(
   const changed = ([key, value]: readonly [string, unknown]) =>
     value !== undefined &&
     (!previous ||
-      JSON.stringify(value) !== JSON.stringify(leaf(previous, key)));
+      JSON.stringify(value) !== JSON.stringify(valueAtPath(previous, key)));
   const fields = SettingsFieldsSchema.parse(
     Object.fromEntries(
       Object.keys(SettingsFieldsSchema.shape)
-        .map((key) => [key, leaf(input, key)] as const)
+        .map((key) => [key, valueAtPath(input, key)] as const)
         .filter(changed),
     ),
   );
   const lists = SettingsListsSchema.parse(
     Object.fromEntries(
       Object.keys(SettingsListsSchema.shape)
-        .map((key) => [key, leaf(input, key)] as const)
+        .map((key) => [key, valueAtPath(input, key)] as const)
         .filter(changed),
     ),
   );
@@ -130,7 +123,7 @@ export function useStoredSettings() {
         Object.fromEntries(
           Object.keys(input.fields ?? {}).map((key) => [
             key,
-            leaf(current.current, key),
+            valueAtPath(current.current, key),
           ]),
         ),
       );

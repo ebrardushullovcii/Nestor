@@ -25,7 +25,7 @@ import type { Field, Role } from "./waiting-roles";
 
 import type { Flush } from "./waiting-roles";
 
-export function AnswerField({
+function AnswerField({
   field,
   disabled,
   onChange,

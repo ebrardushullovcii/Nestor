@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 
 export type PageStatusTone = "critical" | "warning" | "info";
 
-export type PageStatusAction =
+type PageStatusAction =
   | {
       readonly kind: "link";
       readonly label: string;

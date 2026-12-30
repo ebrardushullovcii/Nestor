@@ -1,24 +1,10 @@
+import { FIELD_ARRAY_ROOT_NAMES } from "../profile/use-profile-draft-signal";
 import { useCallback, useEffect, useRef } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
 } from "../profile/profile-editor";
-
-// Exact root names of every useFieldArray subscription this hook creates.
-// RHF re-publishes each root with a bare values payload whenever array state
-// resyncs (mount, canonical reseeds), which must never read as a user edit;
-// see the draft-edit subscription in useProfileSetupForms.
-const FIELD_ARRAY_ROOT_NAMES = new Set([
-  "eligibility.limitedWorkPermissions",
-  "records.experiences",
-  "records.education",
-  "records.certifications",
-  "projects",
-  "links",
-  "languages",
-  "proofBank",
-]);
 
 export function useSetupDraftEdits(
   profileForm: UseFormReturn<ProfileEditorValues>,

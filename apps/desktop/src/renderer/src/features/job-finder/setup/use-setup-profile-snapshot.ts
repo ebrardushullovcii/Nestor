@@ -1,3 +1,5 @@
+import type { SyncTools } from "./use-setup-preferences-snapshot";
+import { buildOrderedContentFingerprint } from "../profile/use-profile-form-baselines";
 import { useEffect, useRef, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type {
@@ -13,19 +15,7 @@ import {
   mergeDirtyEditorValues,
   conflictsWithDirtyEdit,
   profileEditorDirtyFields,
-} from "./merge-setup-editor-values";
-import type { useSetupBackgroundNotice } from "./use-setup-background-notice";
-import type { useSetupSaveEcho } from "./use-setup-save-echo";
-
-type SyncTools = {
-  save: ReturnType<typeof useSetupSaveEcho>;
-  background: ReturnType<typeof useSetupBackgroundNotice>;
-  runWithoutDraftEditSignal: <T>(run: () => T) => T;
-};
-
-function buildOrderedContentFingerprint(value: unknown): string {
-  return JSON.stringify(value) ?? "undefined";
-}
+} from "../profile/profile-dirty-editor-merge";
 
 export function useSetupProfileSnapshot(input: {
   profile: CandidateProfile;
@@ -241,15 +231,17 @@ function mergeProfileSnapshot({
 
   if (
     mergeOutcome.status === "conflict" ||
-    conflictsWithDirtyEdit({
-      before: createProfileEditorValues(baseline, candidates),
-      incoming: incomingEditorValues,
-      draft: draftValues,
-      dirty: dirtyProfileFields,
-      ownSave: ownSave
-        ? createProfileEditorValues(ownSave, candidates)
-        : undefined,
-    })
+    conflictsWithDirtyEdit(
+      {
+        before: createProfileEditorValues(baseline, candidates),
+        incoming: incomingEditorValues,
+        draft: draftValues,
+        ownSave: ownSave
+          ? createProfileEditorValues(ownSave, candidates)
+          : undefined,
+      },
+      dirtyProfileFields,
+    )
   ) {
     return null;
   }

@@ -15,7 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { coverLetterAvailable } from "./shortlisted-cover-letter";
+import { coverLetterAvailable } from "./cover-letter-bridge";
 import type { PaneSnapshot } from "./resume-pane-model";
 
 /**

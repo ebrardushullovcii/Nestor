@@ -1,16 +1,9 @@
+import { isTyping } from "../shared/is-typing";
 import { X } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
-
-function isTyping(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
-}
 
 /** Shown and not inside a kept route that is hidden. */
 function onScreen(node: Element): boolean {

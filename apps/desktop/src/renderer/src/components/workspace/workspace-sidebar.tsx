@@ -17,12 +17,11 @@ export const SHELL_SIDEBAR_CLASS =
 const SHELL_SIDEBAR_ROW_CLASS =
   "relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring";
 /**
- * A rail item: the icon at a fixed height and a line under it for a count,
- * so every icon on the rail sits at the same place whether or not its
- * destination has a count.
+ * A rail item: the icon, with its count on a line under it. Every item is
+ * the same height; an icon without a count sits in the middle of it.
  */
 const SHELL_SIDEBAR_ROW_COLLAPSED_CLASS =
-  "h-11 flex-col justify-start gap-0.5 px-0 pt-2 text-center";
+  "h-11 flex-col justify-center gap-0.5 px-0 text-center";
 // The keyboard-shortcuts reference is one small square beside Settings at the
 // foot of the sidebar: it opens a dialog, so it is not a destination row.
 const SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS =
@@ -108,7 +107,10 @@ export function SidebarDestination({
       {active ? selectedIndicator : null}
       <Icon aria-hidden="true" className="size-4 shrink-0" />
       {rail ? (
-        <span className="flex h-4 w-full justify-center" data-rail-count>
+        <span
+          className="flex h-4 w-full justify-center empty:hidden"
+          data-rail-count
+        >
           {children}
         </span>
       ) : null}

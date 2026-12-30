@@ -5,7 +5,7 @@ import type { ProfileForm, PreferencesForm } from "./profile-form-types";
 // RHF re-publishes each root with a bare values payload whenever array state
 // resyncs (mount, canonical reseeds), which must never read as a user edit;
 // see the draft-edit subscription in useProfileScreenForms.
-const FIELD_ARRAY_ROOT_NAMES = new Set([
+export const FIELD_ARRAY_ROOT_NAMES = new Set([
   "eligibility.limitedWorkPermissions",
   "records.experiences",
   "records.education",
@@ -23,7 +23,7 @@ const FIELD_ARRAY_ROOT_NAMES = new Set([
 // resyncs keep flowing through the raw, filtered channel.
 const FIELD_ARRAY_USER_MUTATORS = ["append", "remove"] as const;
 
-function wrapFieldArrayStructuralMutators<TFieldArray>(
+export function wrapFieldArrayStructuralMutators<TFieldArray>(
   fieldArray: TFieldArray,
   notifyDraftEdited: () => void,
 ): TFieldArray {

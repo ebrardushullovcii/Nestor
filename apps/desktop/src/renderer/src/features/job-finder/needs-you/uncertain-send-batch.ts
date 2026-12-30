@@ -1,7 +1,7 @@
 import type { ApplicationRow } from "@nestor/contracts";
 import type { ToastInput } from "@renderer/components/ui/toast";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { plural } from "./needs-list-copy";
+import { plural } from "../shared/triage-format";
 import {
   isUncertainRowAiChecked,
   summarizeBatchReceiptCheck,

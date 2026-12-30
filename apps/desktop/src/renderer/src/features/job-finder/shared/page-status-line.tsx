@@ -130,4 +130,4 @@ export function PageStatusLine(props: {
   );
 }
 
-export type { PageStatusAction, PageStatusItem } from "./page-status-item";
+export type { PageStatusItem } from "./page-status-item";

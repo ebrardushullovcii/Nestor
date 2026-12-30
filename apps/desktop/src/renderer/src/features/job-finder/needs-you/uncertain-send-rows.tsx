@@ -4,7 +4,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import { Sparkles } from "lucide-react";
 import { unclearReceiptCheck } from "../application-detail/receipt-basis";
-import { plural } from "./needs-list-copy";
+import { plural } from "../shared/triage-format";
 import { SubmissionLink } from "./submission-link";
 import { ReceiptNote, UncertainCheckedCue } from "./uncertain-receipt";
 import type { UncertainSendProps } from "./uncertain-send-props";

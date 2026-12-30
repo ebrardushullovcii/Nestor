@@ -132,7 +132,7 @@ export function EvidenceReview({
     <Button
       aria-label="Review side by side"
       title="Review resume, posting and answers side by side"
-      variant="ghost"
+      variant={jumps ? "ghost" : "soft"}
       size={jumps ? "xs" : "compact"}
       onClick={() => setOpen(true)}
     >

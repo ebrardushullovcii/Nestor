@@ -1,5 +1,5 @@
 import type { NeedsYouDetails, NeedsYouTask } from "@nestor/contracts";
-import { ActionMenu } from "../shared/action-menu";
+import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { TextLink } from "@renderer/components/ui/text-link";
 import type { RefObject } from "react";
@@ -73,24 +73,24 @@ export function TaskPaneRelatedActions({
                 ? `Parking sets this aside for all ${details.applications.length} applications.`
                 : "You can set this aside and keep your progress."}
           </span>
-          <ActionMenu
-            label="Task actions"
+          <Button
             disabled={busy}
-            actions={[
-              {
-                label: task.parkedAt ? "Unpark" : "Park for later",
-                onSelect: () =>
-                  void act(async () => {
-                    // Persist any pending text before changing the task in both views.
-                    await saves.current;
-                    if (unsaved.current) await saveDraft();
-                    if (!live.current) return;
-                    const changed = await props.onPark?.(id, !task.parkedAt);
-                    if (changed && live.current) onEditing(false);
-                  }),
-              },
-            ]}
-          />
+            size="compact"
+            type="button"
+            variant="ghost"
+            onClick={() =>
+              void act(async () => {
+                // Persist any pending text before changing the task in both views.
+                await saves.current;
+                if (unsaved.current) await saveDraft();
+                if (!live.current) return;
+                const changed = await props.onPark?.(id, !task.parkedAt);
+                if (changed && live.current) onEditing(false);
+              })
+            }
+          >
+            {task.parkedAt ? "Unpark" : "Park for later"}
+          </Button>
         </div>
       ) : null}
     </>

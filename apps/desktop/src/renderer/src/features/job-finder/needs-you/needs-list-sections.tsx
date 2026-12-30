@@ -19,7 +19,7 @@ import {
   jobFinderListRowStatusClassName,
   jobFinderListRowTitleClassName,
 } from "../lists/list-row";
-import { plural } from "./needs-list-copy";
+import { plural } from "../shared/triage-format";
 import type { SiteRow } from "./needs-list-items";
 import { toWorkItem } from "./needs-list-items";
 

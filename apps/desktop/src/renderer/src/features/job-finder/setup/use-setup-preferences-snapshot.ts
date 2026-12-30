@@ -1,3 +1,4 @@
+import { buildOrderedContentFingerprint } from "../profile/use-profile-form-baselines";
 import { useEffect, useRef, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type { JobSearchPreferences } from "@nestor/contracts";
@@ -10,19 +11,15 @@ import {
 import {
   mergeDirtyEditorValues,
   conflictsWithDirtyEdit,
-} from "./merge-setup-editor-values";
+} from "../profile/profile-dirty-editor-merge";
 import type { useSetupBackgroundNotice } from "./use-setup-background-notice";
 import type { useSetupSaveEcho } from "./use-setup-save-echo";
 
-type SyncTools = {
+export type SyncTools = {
   save: ReturnType<typeof useSetupSaveEcho>;
   background: ReturnType<typeof useSetupBackgroundNotice>;
   runWithoutDraftEditSignal: <T>(run: () => T) => T;
 };
-
-function buildOrderedContentFingerprint(value: unknown): string {
-  return JSON.stringify(value) ?? "undefined";
-}
 
 export function useSetupPreferencesSnapshot(
   searchPreferences: JobSearchPreferences,
@@ -56,6 +53,7 @@ export function useSyncSetupPreferences(
   const { ownSaveRef, inFlightOwnSaveRef } = save;
   const { applyBackgroundConflictSurface } = background;
   useEffect(() => {
+    const ownSave = inFlightOwnSaveRef.current.preferences;
     const incomingPreferencesFingerprint =
       buildOrderedContentFingerprint(searchPreferences);
     const preferencesChangedSinceSeen =
@@ -138,19 +136,17 @@ export function useSyncSetupPreferences(
 
     if (
       preferencesMergeOutcome.status === "conflict" ||
-      conflictsWithDirtyEdit({
-        before: createSearchPreferencesEditorValues(
-          latestSearchPreferencesRef.current,
-        ),
-        incoming: incomingPreferencesValues,
-        draft: draftPreferencesValues,
-        dirty: preferencesForm.formState.dirtyFields,
-        ownSave: inFlightOwnSaveRef.current.preferences
-          ? createSearchPreferencesEditorValues(
-              inFlightOwnSaveRef.current.preferences,
-            )
-          : undefined,
-      })
+      conflictsWithDirtyEdit(
+        {
+          before: createSearchPreferencesEditorValues(
+            latestSearchPreferencesRef.current,
+          ),
+          incoming: incomingPreferencesValues,
+          draft: draftPreferencesValues,
+          ownSave: ownSave && createSearchPreferencesEditorValues(ownSave),
+        },
+        preferencesForm.formState.dirtyFields,
+      )
     ) {
       background.blocked("preferences");
       return;

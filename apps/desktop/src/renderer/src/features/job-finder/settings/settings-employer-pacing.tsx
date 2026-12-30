@@ -39,7 +39,7 @@ function formatWeeklyEmployerLimit(value: number | null): string {
   return value === null ? "" : String(value);
 }
 
-type ApplyingWritingSlice = {
+export type ApplyingWritingSlice = {
   applying: AiApplyingBehavior;
   coverLetter: CoverLetterPreference;
 };

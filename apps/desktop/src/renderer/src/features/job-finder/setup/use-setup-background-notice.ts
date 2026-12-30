@@ -1,25 +1,12 @@
+import {
+  backgroundConflictNoticeMessage,
+  backgroundMergedNoticeMessage,
+  resolvedBackgroundMergeNotice,
+} from "../profile/use-profile-form-notices";
 import { useCallback, useRef, useState } from "react";
-
-const backgroundMergedNoticeMessage =
-  "Profile was updated in the background. Your unsaved edits were kept; review the merged fields before saving.";
-const backgroundConflictNoticeMessage =
-  "Changes were made in the background that could not be merged with your unsaved edits. Discard your edits to load the latest saved data, or save to overwrite the background changes.";
 
 type ProfileEditorSurface = "profile" | "preferences";
 type BackgroundConflictSurfaces = Record<ProfileEditorSurface, boolean>;
-
-// Notice shown when one surface resolves its own background update: while any
-// other surface still has an outstanding conflict, keep surfacing the conflict
-// instruction so the visible choice matches the actual background state
-// instead of a stale "merged successfully" message.
-function resolvedBackgroundMergeNotice(
-  otherSurfaceConflicted: boolean,
-  resolvedNotice: string | null,
-): string | null {
-  return otherSurfaceConflicted
-    ? backgroundConflictNoticeMessage
-    : resolvedNotice;
-}
 
 export function useSetupBackgroundNotice(
   setValidationMessage: (message: string | null) => void,

@@ -64,6 +64,8 @@ export function PrepareUndatedInterviewButton({
   };
   return (
     <Button
+      // Same edge and text size as Set date above it.
+      className="px-1.5 text-(length:--text-small)"
       size="xs"
       variant="ghost"
       pending={pending}

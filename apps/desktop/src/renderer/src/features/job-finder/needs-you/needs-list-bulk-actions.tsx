@@ -5,7 +5,7 @@ import type { ListSelection } from "../lists";
 import { isSelected } from "../lists";
 import { describeFailure } from "../shared/describe-failure";
 import { failureToast } from "./needs-action-error";
-import { plural } from "./needs-list-copy";
+import { plural } from "../shared/triage-format";
 import type { useNeedsSelection } from "./use-needs-selection";
 import type { useNeedsSiteRows } from "./use-needs-site-rows";
 import type { useNeedsTaskPage } from "./use-needs-task-page";

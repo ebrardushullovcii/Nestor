@@ -17,7 +17,7 @@ import {
 } from "./resume-attachment-evidence";
 import type { RecordedResumeProps } from "./recorded-resume-props";
 
-const SHOW_FILE_LABEL =
+export const SHOW_FILE_LABEL =
   typeof navigator !== "undefined" && /^Mac/u.test(navigator.platform)
     ? "Show in Finder"
     : "Show in folder";

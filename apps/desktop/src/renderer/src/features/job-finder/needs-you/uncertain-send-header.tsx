@@ -3,7 +3,7 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { Sparkles } from "lucide-react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { CountFigure } from "../lists";
-import { plural } from "./needs-list-copy";
+import { plural } from "../shared/triage-format";
 import type { UncertainSendProps } from "./uncertain-send-props";
 
 type UncertainSendHeaderProps = {

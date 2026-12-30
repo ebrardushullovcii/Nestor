@@ -223,7 +223,7 @@ export function UndatedDisclosure(props: {
       </button>
       {open ? (
         <div className="flex min-h-0 flex-1 flex-col gap-1" id={listId}>
-          <ul className="grid min-h-0 flex-1 min-w-0 gap-0.5 overflow-y-auto overscroll-contain">
+          <ul className="grid min-h-0 min-w-0 flex-1 auto-rows-max gap-0.5 overflow-y-auto overscroll-contain">
             {shown.map((item) => (
               // Company (wrapping up to 2 lines, never clipped) + Set date on top,
               // full-width Stage · Role below so neither company nor stage clips (D2, D3).
@@ -251,36 +251,36 @@ export function UndatedDisclosure(props: {
                   >
                     {item.company}
                   </span>
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
-                    {item.status === "interview" ? (
-                      <PrepareUndatedInterviewButton
-                        jobId={item.jobId}
-                        label={item.company}
-                      />
-                    ) : null}
-                    <button
-                      aria-label={`Set a date for ${item.company}, ${item.title} (${UNDATED_LABEL[item.status]})`}
-                      className="min-h-6 shrink-0 rounded-(--radius-small) px-1.5 text-(length:--text-small) leading-5 font-medium text-primary outline-none focus-ring hover:bg-accent"
-                      onClick={() => props.onSetDate(item)}
-                      type="button"
-                    >
-                      Set date
-                    </button>
-                  </div>
-                </div>
-                <span
-                  className="line-clamp-2 break-words pl-3.5 text-(length:--text-small) leading-5 text-foreground-soft"
-                  title={`${UNDATED_LABEL[item.status]} · ${item.title}`}
-                >
-                  <span
-                    className="font-medium text-foreground-soft"
-                    data-schedule-undated-stage
+                  <button
+                    aria-label={`Set a date for ${item.company}, ${item.title} (${UNDATED_LABEL[item.status]})`}
+                    className="ml-auto min-h-6 shrink-0 rounded-(--radius-small) px-1.5 text-(length:--text-small) leading-5 font-medium text-primary outline-none focus-ring hover:bg-accent"
+                    onClick={() => props.onSetDate(item)}
+                    type="button"
                   >
-                    {UNDATED_LABEL[item.status]}
+                    Set date
+                  </button>
+                </div>
+                <div className="flex min-w-0 items-start gap-2 pl-3.5">
+                  <span
+                    className="line-clamp-2 min-w-0 flex-1 text-(length:--text-small) leading-5 break-words text-foreground-soft"
+                    title={`${UNDATED_LABEL[item.status]} · ${item.title}`}
+                  >
+                    <span
+                      className="font-medium text-foreground-soft"
+                      data-schedule-undated-stage
+                    >
+                      {UNDATED_LABEL[item.status]}
+                    </span>
+                    {" · "}
+                    {item.title}
                   </span>
-                  {" · "}
-                  {item.title}
-                </span>
+                  {item.status === "interview" ? (
+                    <PrepareUndatedInterviewButton
+                      jobId={item.jobId}
+                      label={item.company}
+                    />
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>

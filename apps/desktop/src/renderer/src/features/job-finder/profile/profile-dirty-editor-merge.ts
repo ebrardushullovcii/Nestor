@@ -28,7 +28,7 @@ function stableRecordId(value: unknown): string | null {
   return typeof id === "string" && id.trim().length > 0 ? id : null;
 }
 
-export type DirtyEditorMergeOutcome =
+type DirtyEditorMergeOutcome =
   | { status: "merged"; value: unknown }
   | { status: "conflict"; reason: string };
 

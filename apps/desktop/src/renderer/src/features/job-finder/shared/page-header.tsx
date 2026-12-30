@@ -44,4 +44,4 @@ export function PageHeaderStack(
   );
 }
 
-export type { PageStatusAction, PageStatusItem } from "./page-status-line";
+export type { PageStatusItem } from "./page-status-line";

@@ -1,6 +1,3 @@
-export const plural = (count: number, one: string, many: string) =>
-  `${count.toLocaleString()} ${count === 1 ? one : many}`;
-
 /**
  * Needs you opens on the workbench. A link to one kind or employer, an
  * Assistant view, or `?view=list` opens the full list of items.

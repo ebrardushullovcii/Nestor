@@ -1,3 +1,4 @@
+import { SHOW_FILE_LABEL } from "../application-detail/prepared-resume-file";
 import type {
   ApplicationDetails,
   ApplicationReviewAnswer,
@@ -45,7 +46,7 @@ function handAnswer(answer: ApplicationReviewAnswer): {
 }
 
 /** What Copy puts on the clipboard for one answer. */
-export function answerText(answer: ApplicationReviewAnswer): string {
+function answerText(answer: ApplicationReviewAnswer): string {
   return handAnswer(answer).values.join(", ");
 }
 
@@ -136,11 +137,6 @@ export function filesLeadCopy(files: FinishFile[]): string {
   }
   return "Check what’s already on the form in your browser. Attach any missing files.";
 }
-
-export const SHOW_FILE_LABEL =
-  typeof navigator !== "undefined" && /^Mac/u.test(navigator.platform)
-    ? "Show in Finder"
-    : "Show in folder";
 
 export function Step(props: {
   n: number;

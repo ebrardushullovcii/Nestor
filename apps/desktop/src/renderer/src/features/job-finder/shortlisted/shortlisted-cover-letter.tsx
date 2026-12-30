@@ -1,3 +1,4 @@
+import { letterBridge, type LetterBridge } from "./cover-letter-bridge";
 import { renderLetterBody } from "./shortlisted-cover-letter-body";
 
 import type { JobCoverLetter, JobRow } from "@nestor/contracts";
@@ -12,30 +13,10 @@ import { aiAccessFailureCause } from "../shared/ai-access-wait";
 import { buildCoverLetterPdfBytes } from "../application-detail/sent-review";
 
 type LetterJob = Pick<JobRow, "id" | "title" | "company">;
-type LetterBridge = Pick<
-  Window["nestor"]["jobFinder"],
-  "getJobCoverLetter" | "saveJobCoverLetter" | "draftJobCoverLetter"
->;
 
 const WRITE_FAILED =
   "Job Finder couldn’t write the letter right now. Try again.";
 const SAVE_FAILED = "The letter wasn’t saved. Try again.";
-
-/** The calls this section needs, when the bridge has them. */
-function letterBridge(): LetterBridge | null {
-  // Partial: screens and tests may expose only some of the bridge.
-  const bridge: Partial<LetterBridge> | undefined = window.nestor?.jobFinder;
-  return typeof bridge?.getJobCoverLetter === "function" &&
-    typeof bridge.saveJobCoverLetter === "function" &&
-    typeof bridge.draftJobCoverLetter === "function"
-    ? (bridge as LetterBridge)
-    : null;
-}
-
-/** Whether this build's bridge can read, write and save a job's letter. */
-export function coverLetterAvailable(): boolean {
-  return letterBridge() !== null;
-}
 
 /** "acorn-cover-letter.pdf": what the file is and who it is for. */
 function jobCoverLetterFileName(job: LetterJob): string {

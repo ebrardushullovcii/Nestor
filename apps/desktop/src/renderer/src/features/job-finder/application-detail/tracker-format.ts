@@ -176,7 +176,7 @@ export function isQuietAppliedRow(
 
 /**
  * The date line under a row's status: the status's own lead-in from the one
- * words table ("Queued Nov 2", "Filled in Nov 2", "Waiting since Nov 2",
+ * words table ("Queued today", "Filled in Nov 2", "Waiting since Nov 2",
  * "Stopped Nov 2"), else "Since Nov 2". A send being checked or corrected
  * keeps the date it was tried.
  */
@@ -190,7 +190,10 @@ export function describeSince(
   // Keep month + day together ("Dec 20") so the Status · Since column never
   // orphans a bare day number on a second line.
   const nbDate = (iso: string | null | undefined) =>
-    formatDate(iso).replace(/ /gu, "\u00A0");
+    (iso
+      ? dayNameInSentence(new Date(iso), new Date())
+      : formatDate(iso)
+    ).replace(/ /gu, "\u00A0");
   const day = nbDate(row.statusAt);
   if (row.lane === "sent")
     return row.statusAtPrecision === "unknown"

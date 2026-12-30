@@ -1,6 +1,6 @@
 import { cn } from "@renderer/lib/cn";
 import { useState } from "react";
-import { plural } from "./needs-list-copy";
+import { plural } from "../shared/triage-format";
 import { uncertainSendBatch } from "./uncertain-send-batch";
 import { uncertainSendCheck } from "./uncertain-send-check";
 import { UncertainSendHeader } from "./uncertain-send-header";
