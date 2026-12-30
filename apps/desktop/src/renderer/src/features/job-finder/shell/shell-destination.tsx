@@ -1,8 +1,6 @@
 import { Count } from "@renderer/components/ui/count";
-import { HintTip } from "@renderer/components/ui/tooltip";
-import { cn } from "@renderer/lib/cn";
 
-import { SIDEBAR_DESTINATION_LABEL_CLASS } from "@renderer/components/workspace/workspace-sidebar";
+import { SidebarDestination } from "@renderer/components/workspace/workspace-sidebar";
 import type {
   ScreenCountKind,
   ShellScreenDefinition,
@@ -36,70 +34,6 @@ const DESTINATION_COUNT_ATTENTION_CLASS =
  * glyph or being cut by the rail's edge.
  */
 const DESTINATION_COUNT_RAIL_MARKER_LAYOUT_CLASS = "shrink-0 px-1.5";
-/**
- * One-line 36px destination: icon, label, right-aligned count. The row has no
- * colour transition of its own: selection changes in the same frame as the
- * page, so the row being left never keeps a fading tint beside the new page.
- */
-export const SHELL_SIDEBAR_ROW_CLASS =
-  "job-finder-sidebar-row relative inline-flex h-9 w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-(--radius-button) px-2.5 text-left text-sm font-normal text-foreground-soft outline-none focus-ring focus-visible:-outline-offset-2";
-/**
- * An icon-only rail item (Home, Profile, Settings, the shortcuts and fold
- * controls): the expanded row's 36px height with the icon centred, so its
- * tint is a compact pill with no empty line under the glyph.
- */
-export const SHELL_SIDEBAR_ROW_COLLAPSED_CLASS = "h-9 justify-center px-0";
-/**
- * A rail item for a destination that carries a count: a 44px slot holding the
- * icon and its count stacked and centred. The slot keeps its height when the
- * count is zero or not yet loaded (the icon alone centres in it), so a count
- * arriving or clearing never moves the rows beneath.
- */
-const SHELL_SIDEBAR_ROW_COLLAPSED_COUNTED_CLASS =
-  "h-11 flex-col justify-center gap-0.5 px-0 text-center";
-/**
- * With a figure under the icon the stack sits 1px low: the figure's 16px line
- * leaves room under its digits that the glyph above does not, so centring the
- * boxes left the digits closer to the tint's foot than the icon to its top.
- * Inked, this is about 7px clear at both ends.
- */
-const SHELL_SIDEBAR_ROW_COLLAPSED_WITH_FIGURE_CLASS = "pt-0.5";
-// The keyboard-shortcuts reference is one small square beside Settings at the
-// foot of the sidebar: it opens a dialog, so it is not a destination row.
-export const SHELL_SIDEBAR_SHORTCUTS_BUTTON_CLASS =
-  "inline-flex size-9 shrink-0 items-center justify-center rounded-(--radius-button) text-foreground-soft outline-none transition-colors duration-(--duration-fast) focus-ring focus-visible:-outline-offset-2";
-/**
- * Only the hover wash eases in (the transition is declared on `:hover`, so a
- * row the pointer is not on changes at once). Pointer-down is the press
- * wash, immediate and local: no bar, no weight, nothing selected until the
- * click lands.
- */
-export const SHELL_SIDEBAR_ROW_INACTIVE_CLASS =
-  "hover:bg-accent hover:text-foreground hover:transition-colors hover:duration-(--duration-fast) active:bg-pressed active:transition-none";
-// The selected destination: accent tint, a 2px accent bar on the leading
-// edge (drawn inside the box, so nothing moves), medium weight, accent icon.
-// Identical in both themes.
-const SHELL_SIDEBAR_ROW_ACTIVE_CLASS =
-  "bg-(--nav-active-surface) font-medium text-(--nav-active-foreground) [&>svg]:text-primary [&>span>svg]:text-primary";
-/** The selected row's 2px leading bar, its own element so it can settle. */
-const SHELL_SIDEBAR_SELECTED_BAR_CLASS =
-  "pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-(--row-selected-bar)";
-function SidebarDestinationLabel({
-  label,
-  collapsed,
-}: {
-  label: string;
-  collapsed: boolean;
-}) {
-  return (
-    <span
-      className={cn(SIDEBAR_DESTINATION_LABEL_CLASS, collapsed && "sr-only")}
-      data-sidebar-destination-label
-    >
-      {label}
-    </span>
-  );
-}
 interface ScreenCountBadgeProps {
   count: number;
   kind: ScreenCountKind;
@@ -203,89 +137,48 @@ export function ShellDestination({
   isRail: boolean;
   handleScreenChange: (screen: string) => void;
 }) {
-  const isActive = selected;
   const countDescription = describeScreenCount(screen);
-  const hasTooltip = isRail || Boolean(countDescription);
-  const row = (
-    <button
-      aria-current={isActive ? "page" : undefined}
-      aria-label={getScreenAccessibleName(
+  return (
+    <SidebarDestination
+      active={selected}
+      rail={isRail}
+      label={screen.label}
+      icon={screen.icon}
+      accessibleName={getScreenAccessibleName(
         screen.label,
         screen.count,
         screen.countKind,
         screen.countNoun,
       )}
-      className={cn(
-        SHELL_SIDEBAR_ROW_CLASS,
-        isRail &&
-          (screen.carriesCount
-            ? SHELL_SIDEBAR_ROW_COLLAPSED_COUNTED_CLASS
-            : SHELL_SIDEBAR_ROW_COLLAPSED_CLASS),
-        isRail &&
-          screen.count !== null &&
-          SHELL_SIDEBAR_ROW_COLLAPSED_WITH_FIGURE_CLASS,
-        isActive
-          ? SHELL_SIDEBAR_ROW_ACTIVE_CLASS
-          : SHELL_SIDEBAR_ROW_INACTIVE_CLASS,
-      )}
-      key={hasTooltip ? undefined : screen.id}
-      onClick={() => handleScreenChange(screen.id)}
-      // Inventory counts say what they count; attention counts already
-      // do in their name.
-      aria-description={
+      description={
         screen.countKind === "inventory" ? countDescription : undefined
       }
-      type="button"
-    >
-      {isActive ? (
+      hint={
+        countDescription ? `${screen.label} · ${countDescription}` : undefined
+      }
+      instant
+      selectedIndicator={
         <span
           aria-hidden="true"
-          className={SHELL_SIDEBAR_SELECTED_BAR_CLASS}
+          className="pointer-events-none absolute inset-y-0 left-0 w-0.5 bg-(--row-selected-bar)"
           data-sidebar-selected-bar
         />
-      ) : null}
-      <screen.icon aria-hidden="true" className="size-4 shrink-0" />
-      {isRail && screen.count !== null ? (
-        // The count's line under the icon. Without a count there is no
-        // line, and the icon centres in its item.
-        <span className="flex h-4 w-full justify-center" data-rail-count>
+      }
+      onSelect={() => handleScreenChange(screen.id)}
+    >
+      {isRail ? (
+        screen.count !== null ? (
           <ScreenCountBadge
             count={screen.count}
             kind={screen.countKind}
             markerOnly
             noun={screen.countNoun}
           />
-        </span>
-      ) : null}
-      <SidebarDestinationLabel collapsed={isRail} label={screen.label} />
-      {isRail ? null : <ExpandedDestinationCount screen={screen} />}
-    </button>
-  );
-  if (!hasTooltip) return row;
-  if (isRail) {
-    return (
-      <HintTip
-        content={
-          countDescription
-            ? `${screen.label} · ${countDescription}`
-            : screen.label
-        }
-        delayDuration={0}
-        key={screen.id}
-        side="right"
-      >
-        {row}
-      </HintTip>
-    );
-  }
-  return (
-    <HintTip
-      content={`${screen.label} · ${countDescription}`}
-      key={screen.id}
-      side="right"
-    >
-      {row}
-    </HintTip>
+        ) : null
+      ) : (
+        <ExpandedDestinationCount screen={screen} />
+      )}
+    </SidebarDestination>
   );
 }
 

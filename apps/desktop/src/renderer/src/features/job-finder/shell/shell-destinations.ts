@@ -36,11 +36,6 @@ export interface ShellScreenDefinition {
    * ("2 to review"), so it never reads as the screen's whole total.
    */
   countScoped?: boolean;
-  /**
-   * The destination carries a count, even while it is zero or loading:
-   * its rail item keeps the taller slot with room for the figure.
-   */
-  carriesCount?: boolean;
   icon: LucideIcon;
 }
 
@@ -72,7 +67,6 @@ export function useShellDestinations(
         count: toDestinationBadgeCount(stageCounts?.found ?? 0),
         countKind: "inventory",
         countNoun: "found",
-        carriesCount: true,
         icon: Compass,
       },
       {
@@ -85,7 +79,6 @@ export function useShellDestinations(
         ),
         countKind: "inventory",
         countNoun: "to review",
-        carriesCount: true,
         countScoped: true,
         icon: ClipboardCheck,
       },
@@ -102,7 +95,6 @@ export function useShellDestinations(
         // counts unsent, queued and failed ones, so "total" read as a
         // contradiction of it.
         countNoun: "sent",
-        carriesCount: true,
         countScoped: true,
         icon: FileText,
       },
@@ -114,7 +106,6 @@ export function useShellDestinations(
         count: toDestinationBadgeCount(stageCounts?.scheduleThisWeek ?? 0),
         countKind: "inventory",
         countNoun: "upcoming",
-        carriesCount: true,
         countScoped: true,
         icon: CalendarDays,
       },
@@ -124,7 +115,6 @@ export function useShellDestinations(
         count: toDestinationBadgeCount(needsYouCount),
         countKind: "attention",
         countNoun: "unresolved",
-        carriesCount: true,
         icon: BellRing,
       },
       {
