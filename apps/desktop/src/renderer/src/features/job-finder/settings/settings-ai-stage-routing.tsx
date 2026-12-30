@@ -66,12 +66,14 @@ function countActiveStageOverrides(overrides: AiStageOverrides): number {
   }).length;
 }
 
-export function SettingsAiStageRouting(props: {
+type AiStageRoutingProps = {
   defaultProviderId: AiProviderPresetId;
   defaultModel: string;
   overrides: AiStageOverrides;
   onChange: (next: AiStageOverrides) => void;
-}) {
+};
+
+export function SettingsAiStageRouting(props: AiStageRoutingProps) {
   const { defaultProviderId, defaultModel, overrides, onChange } = props;
   const activeCount = countActiveStageOverrides(overrides);
   const [expanded, setExpanded] = useState(activeCount > 0);
@@ -135,136 +137,154 @@ export function SettingsAiStageRouting(props: {
         </p>
 
         <div className="grid min-w-0 gap-2.5">
-          {ROUTING_STAGES.map((stage) => {
-            const entry = overrides[stage.id];
-            const stageProvider = entry?.providerId ?? null;
-            const resolvedPreset = getAiProviderPreset(
-              stageProvider ?? defaultProviderId,
-            );
-            const hasOverride = Boolean(
-              entry?.providerId ||
-              entry?.model?.trim() ||
-              entry?.reasoningEffort,
-            );
-            const datalistId = `ai-stage-models-${stage.id}`;
-
-            return (
-              <div
-                key={stage.id}
-                className="grid min-w-0 gap-2 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2.5 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.7fr)_auto] sm:items-center"
-                data-testid={`settings-ai-stage-${stage.id}`}
-              >
-                <div className="grid min-w-0 gap-0.5">
-                  <span className="text-(length:--text-small) font-medium text-foreground">
-                    {stage.label}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {stage.hint}
-                  </span>
-                </div>
-
-                <select
-                  aria-label={`${stage.label} provider`}
-                  className="h-9 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
-                  value={stageProvider ?? ""}
-                  onChange={(event) => {
-                    const value = event.target.value as AiProviderPresetId | "";
-                    if (!value) {
-                      updateStage(stage.id, {
-                        providerId: null,
-                        apiMode: null,
-                        baseUrl: null,
-                      });
-                      return;
-                    }
-                    const preset = getAiProviderPreset(value);
-                    updateStage(stage.id, {
-                      providerId: value,
-                      apiMode: preset.defaultApiMode,
-                      baseUrl: preset.defaultBaseUrl || null,
-                      model: preset.defaultModel || null,
-                    });
-                  }}
-                >
-                  <option value="">Use primary</option>
-                  {AI_PROVIDER_PRESETS.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {preset.label}
-                    </option>
-                  ))}
-                </select>
-
-                <div className="min-w-0">
-                  <Input
-                    aria-label={`${stage.label} model`}
-                    className="h-9 w-full min-w-0"
-                    list={datalistId}
-                    placeholder={
-                      stageProvider
-                        ? resolvedPreset.defaultModel || "Model ID"
-                        : `Default (${defaultModel})`
-                    }
-                    value={entry?.model ?? ""}
-                    onChange={(event) => {
-                      const nextModel = event.target.value;
-                      const matched = resolvedPreset.suggestedModels.find(
-                        (item) => item.id === nextModel.trim(),
-                      );
-                      updateStage(stage.id, {
-                        model: nextModel.trim() ? nextModel : null,
-                        ...(matched ? { apiMode: matched.apiMode } : {}),
-                      });
-                    }}
-                  />
-                  <datalist id={datalistId}>
-                    {resolvedPreset.suggestedModels.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </datalist>
-                </div>
-
-                <select
-                  aria-label={`${stage.label} effort`}
-                  className="h-9 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
-                  value={entry?.reasoningEffort ?? ""}
-                  onChange={(event) => {
-                    const value = event.target.value as AiReasoningEffort | "";
-                    updateStage(stage.id, {
-                      reasoningEffort: value || null,
-                    });
-                  }}
-                >
-                  <option value="">Default</option>
-                  {EFFORT_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-
-                <Button
-                  size="default"
-                  variant="ghost"
-                  disabled={!hasOverride}
-                  onClick={() =>
-                    updateStage(stage.id, {
-                      providerId: null,
-                      baseUrl: null,
-                      apiMode: null,
-                      model: null,
-                      reasoningEffort: null,
-                    })
-                  }
-                >
-                  Reset
-                </Button>
-              </div>
-            );
-          })}
+          {ROUTING_STAGES.map((stage) => (
+            <AiStageRoutingRow
+              key={stage.id}
+              stage={stage}
+              entry={overrides[stage.id]}
+              primary={{ defaultProviderId, defaultModel }}
+              updateStage={updateStage}
+            />
+          ))}
         </div>
       </div>
     </details>
+  );
+}
+
+function AiStageRoutingRow({
+  stage,
+  entry,
+  primary,
+  updateStage,
+}: {
+  stage: (typeof ROUTING_STAGES)[number];
+  entry: AiStageOverrides[AiRoutingStage];
+  primary: Pick<AiStageRoutingProps, "defaultProviderId" | "defaultModel">;
+  updateStage: (
+    stage: AiRoutingStage,
+    patch: Partial<NonNullable<AiStageOverrides[AiRoutingStage]>>,
+  ) => void;
+}) {
+  const { defaultProviderId, defaultModel } = primary;
+  const stageProvider = entry?.providerId ?? null;
+  const resolvedPreset = getAiProviderPreset(
+    stageProvider ?? defaultProviderId,
+  );
+  const hasOverride = Boolean(
+    entry?.providerId || entry?.model?.trim() || entry?.reasoningEffort,
+  );
+  const datalistId = `ai-stage-models-${stage.id}`;
+
+  return (
+    <div
+      className="grid min-w-0 gap-2 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2.5 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.7fr)_auto] sm:items-center"
+      data-testid={`settings-ai-stage-${stage.id}`}
+    >
+      <div className="grid min-w-0 gap-0.5">
+        <span className="text-(length:--text-small) font-medium text-foreground">
+          {stage.label}
+        </span>
+        <span className="text-xs text-muted-foreground">{stage.hint}</span>
+      </div>
+
+      <select
+        aria-label={`${stage.label} provider`}
+        className="h-9 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
+        value={stageProvider ?? ""}
+        onChange={(event) => {
+          const value = event.target.value as AiProviderPresetId | "";
+          if (!value) {
+            updateStage(stage.id, {
+              providerId: null,
+              apiMode: null,
+              baseUrl: null,
+            });
+            return;
+          }
+          const preset = getAiProviderPreset(value);
+          updateStage(stage.id, {
+            providerId: value,
+            apiMode: preset.defaultApiMode,
+            baseUrl: preset.defaultBaseUrl || null,
+            model: preset.defaultModel || null,
+          });
+        }}
+      >
+        <option value="">Use primary</option>
+        {AI_PROVIDER_PRESETS.map((preset) => (
+          <option key={preset.id} value={preset.id}>
+            {preset.label}
+          </option>
+        ))}
+      </select>
+
+      <div className="min-w-0">
+        <Input
+          aria-label={`${stage.label} model`}
+          className="h-9 w-full min-w-0"
+          list={datalistId}
+          placeholder={
+            stageProvider
+              ? resolvedPreset.defaultModel || "Model ID"
+              : `Default (${defaultModel})`
+          }
+          value={entry?.model ?? ""}
+          onChange={(event) => {
+            const nextModel = event.target.value;
+            const matched = resolvedPreset.suggestedModels.find(
+              (item) => item.id === nextModel.trim(),
+            );
+            updateStage(stage.id, {
+              model: nextModel.trim() ? nextModel : null,
+              ...(matched ? { apiMode: matched.apiMode } : {}),
+            });
+          }}
+        />
+        <datalist id={datalistId}>
+          {resolvedPreset.suggestedModels.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.label}
+            </option>
+          ))}
+        </datalist>
+      </div>
+
+      <select
+        aria-label={`${stage.label} effort`}
+        className="h-9 w-full min-w-0 rounded-(--radius-button) border border-(--control-border) bg-transparent px-2 text-(length:--text-small)"
+        value={entry?.reasoningEffort ?? ""}
+        onChange={(event) => {
+          const value = event.target.value as AiReasoningEffort | "";
+          updateStage(stage.id, {
+            reasoningEffort: value || null,
+          });
+        }}
+      >
+        <option value="">Default</option>
+        {EFFORT_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+
+      <Button
+        size="default"
+        variant="ghost"
+        disabled={!hasOverride}
+        onClick={() =>
+          updateStage(stage.id, {
+            providerId: null,
+            baseUrl: null,
+            apiMode: null,
+            model: null,
+            reasoningEffort: null,
+          })
+        }
+      >
+        Reset
+      </Button>
+    </div>
   );
 }

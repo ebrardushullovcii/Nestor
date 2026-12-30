@@ -1,9 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
-import {
-  APPLY_MODE_OPTIONS,
-  ChoiceCards,
-} from "../shared/choice-cards";
+import { APPLY_MODE_OPTIONS, ChoiceCards } from "../shared/choice-cards";
 import { SettingsSectionHeading } from "./settings-section-heading";
 import { Switch } from "@renderer/components/ui/switch";
 import type {
@@ -61,7 +58,7 @@ type ModeSaveState = {
  * "Send for me" and went back to Home lost the choice without a word; the
  * next Apply to all then ran in the old mode.
  */
-export function SettingsApplyModeSection(props: {
+type ApplyModeProps = {
   headingId?: string;
   mode: ApplicationApplyMode;
   onSave: (input: { mode: ApplicationApplyMode }) => void | Promise<void>;
@@ -76,59 +73,11 @@ export function SettingsApplyModeSection(props: {
   topSlot?: ReactNode;
   /** What an application writes, rendered inside this one Applying panel. */
   children?: ReactNode;
-}) {
+};
+
+export function SettingsApplyModeSection(props: ApplyModeProps) {
   const { headingId, isSaving = false, mode, onSave } = props;
-  const payId = useId();
-  const payDescriptionId = useId();
-  const currencyId = useId();
-  const currencyDescriptionId = useId();
-  const [payChoice, setPayChoice] = useState(
-    props.salaryDisclosure ?? "pause_for_user",
-  );
-  const [paySaving, setPaySaving] = useState(false);
-  const [payError, setPayError] = useState<string | null>(null);
-  useEffect(() => {
-    setPayChoice(props.salaryDisclosure ?? "pause_for_user");
-  }, [props.salaryDisclosure]);
-  const [convertCurrency, setConvertCurrency] = useState(
-    props.convertSalaryCurrency !== false,
-  );
-  const [currencySaving, setCurrencySaving] = useState(false);
-  const [currencyError, setCurrencyError] = useState<string | null>(null);
-  useEffect(() => {
-    setConvertCurrency(props.convertSalaryCurrency !== false);
-  }, [props.convertSalaryCurrency]);
-  const choosePay = (checked: boolean) => {
-    if (paySaving || isSaving || !props.onSaveSalaryDisclosure) return;
-    const previous = payChoice;
-    const next = checked ? "answer_from_profile" : "pause_for_user";
-    setPayChoice(next);
-    setPaySaving(true);
-    setPayError(null);
-    void props
-      .onSaveSalaryDisclosure(next)
-      .catch(() => {
-        setPayChoice(previous);
-        setPayError("Your pay choice did not save. Try again.");
-      })
-      .finally(() => setPaySaving(false));
-  };
-  const chooseConvertCurrency = (checked: boolean) => {
-    if (currencySaving || isSaving || !props.onSaveConvertSalaryCurrency) return;
-    const previous = convertCurrency;
-    setConvertCurrency(checked);
-    setCurrencySaving(true);
-    setCurrencyError(null);
-    void props
-      .onSaveConvertSalaryCurrency(checked)
-      .catch(() => {
-        setConvertCurrency(previous);
-        setCurrencyError(
-          "Your currency conversion choice did not save. Try again.",
-        );
-      })
-      .finally(() => setCurrencySaving(false));
-  };
+  const pay = usePaySettings(props, isSaving);
   const [selectedMode, setSelectedMode] = useState(mode);
   const [modeSave, setModeSave] = useState<ModeSaveState>({
     status: "idle",
@@ -206,78 +155,162 @@ export function SettingsApplyModeSection(props: {
         you.
       </p>
 
-      <div
-        className="grid gap-2 border-t border-(--border) pt-4"
-      >
-        <div
-          className="flex items-start justify-between gap-6"
+      <PaySettings pay={pay} isSaving={isSaving} />
+      {props.children}
+    </section>
+  );
+}
+
+function usePaySettings(props: ApplyModeProps, isSaving: boolean) {
+  const payId = useId();
+  const payDescriptionId = useId();
+  const currencyId = useId();
+  const currencyDescriptionId = useId();
+  const [payChoice, setPayChoice] = useState(
+    props.salaryDisclosure ?? "pause_for_user",
+  );
+  const [paySaving, setPaySaving] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+  useEffect(() => {
+    setPayChoice(props.salaryDisclosure ?? "pause_for_user");
+  }, [props.salaryDisclosure]);
+  const [convertCurrency, setConvertCurrency] = useState(
+    props.convertSalaryCurrency !== false,
+  );
+  const [currencySaving, setCurrencySaving] = useState(false);
+  const [currencyError, setCurrencyError] = useState<string | null>(null);
+  useEffect(() => {
+    setConvertCurrency(props.convertSalaryCurrency !== false);
+  }, [props.convertSalaryCurrency]);
+  const choosePay = (checked: boolean) => {
+    if (paySaving || isSaving || !props.onSaveSalaryDisclosure) return;
+    const previous = payChoice;
+    const next = checked ? "answer_from_profile" : "pause_for_user";
+    setPayChoice(next);
+    setPaySaving(true);
+    setPayError(null);
+    void props
+      .onSaveSalaryDisclosure(next)
+      .catch(() => {
+        setPayChoice(previous);
+        setPayError("Your pay choice did not save. Try again.");
+      })
+      .finally(() => setPaySaving(false));
+  };
+  const chooseConvertCurrency = (checked: boolean) => {
+    if (currencySaving || isSaving || !props.onSaveConvertSalaryCurrency)
+      return;
+    const previous = convertCurrency;
+    setConvertCurrency(checked);
+    setCurrencySaving(true);
+    setCurrencyError(null);
+    void props
+      .onSaveConvertSalaryCurrency(checked)
+      .catch(() => {
+        setConvertCurrency(previous);
+        setCurrencyError(
+          "Your currency conversion choice did not save. Try again.",
+        );
+      })
+      .finally(() => setCurrencySaving(false));
+  };
+  return {
+    ids: { payId, payDescriptionId, currencyId, currencyDescriptionId },
+    disclosure: {
+      payChoice,
+      paySaving,
+      payError,
+      choosePay,
+      enabled: Boolean(props.onSaveSalaryDisclosure),
+    },
+    currency: {
+      convertCurrency,
+      currencySaving,
+      currencyError,
+      chooseConvertCurrency,
+      enabled: Boolean(props.onSaveConvertSalaryCurrency),
+    },
+  };
+}
+
+function PaySettings({
+  pay,
+  isSaving,
+}: {
+  pay: ReturnType<typeof usePaySettings>;
+  isSaving: boolean;
+}) {
+  const { payId, payDescriptionId, currencyId, currencyDescriptionId } =
+    pay.ids;
+  const { payChoice, paySaving, payError, choosePay } = pay.disclosure;
+  const {
+    convertCurrency,
+    currencySaving,
+    currencyError,
+    chooseConvertCurrency,
+  } = pay.currency;
+  return (
+    <div className="grid gap-2 border-t border-(--border) pt-4">
+      <div className="flex items-start justify-between gap-6">
+        <label
+          className="max-w-[70ch] text-(length:--text-body) font-medium text-foreground"
+          htmlFor={payId}
         >
+          Let Job Finder answer expected and current pay questions
+        </label>
+        <Switch
+          id={payId}
+          checked={payChoice === "answer_from_profile"}
+          disabled={isSaving || paySaving || !pay.disclosure.enabled}
+          aria-describedby={payDescriptionId}
+          onCheckedChange={choosePay}
+        />
+      </div>
+      <p
+        id={payDescriptionId}
+        className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft"
+      >
+        Includes pay history. Off: optional pay fields stay blank; required
+        questions wait for you. On: answers use your saved facts. Expected pay
+        never answers current pay. Your choice saves when you change it.
+      </p>
+      {payError ? (
+        <p role="alert" className="text-sm text-destructive">
+          {payError}
+        </p>
+      ) : null}
+
+      <div className="mt-2 grid gap-2">
+        <div className="flex items-start justify-between gap-6">
           <label
             className="max-w-[70ch] text-(length:--text-body) font-medium text-foreground"
-            htmlFor={payId}
+            htmlFor={currencyId}
           >
-            Let Job Finder answer expected and current pay questions
+            Convert saved pay to the employer’s currency
           </label>
           <Switch
-            id={payId}
-            checked={payChoice === "answer_from_profile"}
-            disabled={isSaving || paySaving || !props.onSaveSalaryDisclosure}
-            aria-describedby={payDescriptionId}
-            onCheckedChange={choosePay}
+            id={currencyId}
+            checked={convertCurrency}
+            disabled={isSaving || currencySaving || !pay.currency.enabled}
+            aria-describedby={currencyDescriptionId}
+            onCheckedChange={chooseConvertCurrency}
           />
         </div>
         <p
-          id={payDescriptionId}
+          id={currencyDescriptionId}
           className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft"
         >
-          Includes pay history. Off: optional pay fields stay blank; required
-          questions wait for you. On: answers use your saved facts. Expected pay
-          never answers current pay. Your choice saves when you change it.
+          On (default): when a form asks for pay in another currency, Apply
+          converts your saved pay to the employer’s requested currency and notes
+          the rate used. Off: Apply pauses and asks you once instead. Your
+          choice saves when you change it.
         </p>
-        {payError ? (
+        {currencyError ? (
           <p role="alert" className="text-sm text-destructive">
-            {payError}
+            {currencyError}
           </p>
         ) : null}
-
-        <div className="mt-2 grid gap-2">
-          <div
-            className="flex items-start justify-between gap-6"
-          >
-            <label
-              className="max-w-[70ch] text-(length:--text-body) font-medium text-foreground"
-              htmlFor={currencyId}
-            >
-              Convert saved pay to the employer’s currency
-            </label>
-            <Switch
-              id={currencyId}
-              checked={convertCurrency}
-              disabled={
-                isSaving || currencySaving || !props.onSaveConvertSalaryCurrency
-              }
-              aria-describedby={currencyDescriptionId}
-              onCheckedChange={chooseConvertCurrency}
-            />
-          </div>
-          <p
-            id={currencyDescriptionId}
-            className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft"
-          >
-            On (default): when a form asks for pay in another currency, Apply
-            converts your saved pay to the employer’s requested currency and
-            notes the rate used. Off: Apply pauses and asks you once instead.
-            Your choice saves when you change it.
-          </p>
-          {currencyError ? (
-            <p role="alert" className="text-sm text-destructive">
-              {currencyError}
-            </p>
-          ) : null}
-        </div>
       </div>
-
-      {props.children}
-    </section>
+    </div>
   );
 }

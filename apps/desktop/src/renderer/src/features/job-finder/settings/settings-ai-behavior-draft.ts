@@ -24,7 +24,7 @@ import {
 /** Typed text saves this long after the last keystroke, or on leaving the field. */
 const TEXT_SAVE_DELAY_MS = 800;
 
-export function useAiBehaviorSliceSave<Slice>(args: {
+type AiBehaviorSliceSaveOptions<Slice> = {
   settings: JobFinderSettings;
   /** Picks this section's slice out of the saved settings. */
   seed: (settings: JobFinderSettings) => Slice;
@@ -44,7 +44,11 @@ export function useAiBehaviorSliceSave<Slice>(args: {
   /** When set, marks this section dirty with Save disabled until fixed. */
   validationError?: string | null;
   validationDirtyReason?: string | undefined;
-}) {
+};
+
+export function useAiBehaviorSliceSave<Slice>(
+  args: AiBehaviorSliceSaveOptions<Slice>,
+) {
   const { onUpdateAiBehavior, seed, settings, toInput } = args;
   const saved = seed(settings);
   const savedKey = JSON.stringify(toInput(saved));
@@ -127,7 +131,10 @@ export function useAiBehaviorSliceSave<Slice>(args: {
         return false;
       }
       // A choice made while this save ran goes out now.
-      if (JSON.stringify(toInputRef.current(latestDraftRef.current)) !== sentRef.current.key) {
+      if (
+        JSON.stringify(toInputRef.current(latestDraftRef.current)) !==
+        sentRef.current.key
+      ) {
         return sendLatest({ offerUndo: true });
       }
       return ok;
@@ -182,6 +189,38 @@ export function useAiBehaviorSliceSave<Slice>(args: {
     [],
   );
 
+  useAiDraftDirtySection(args, {
+    hasUnsavedChanges,
+    saveState,
+    isSavePending,
+    sendTypedText,
+  });
+
+  return {
+    cancelPendingTextSave,
+    draft,
+    edit,
+    hasUnsavedChanges,
+    isSavePending,
+    saveState,
+    sendTypedText,
+  };
+}
+
+function useAiDraftDirtySection<Slice>(
+  args: AiBehaviorSliceSaveOptions<Slice>,
+  {
+    hasUnsavedChanges,
+    saveState,
+    isSavePending,
+    sendTypedText,
+  }: {
+    hasUnsavedChanges: boolean;
+    saveState: ReturnType<typeof useSettingsSectionSave>["saveState"];
+    isSavePending: boolean;
+    sendTypedText: () => Promise<boolean>;
+  },
+) {
   const hasValidationError = Boolean(args.validationError);
   useRegisterSettingsDirtySection({
     anchorId: args.anchorId,
@@ -196,14 +235,4 @@ export function useAiBehaviorSliceSave<Slice>(args: {
     order: args.order,
     saveLabel: args.saveLabel,
   });
-
-  return {
-    cancelPendingTextSave,
-    draft,
-    edit,
-    hasUnsavedChanges,
-    isSavePending,
-    saveState,
-    sendTypedText,
-  };
 }

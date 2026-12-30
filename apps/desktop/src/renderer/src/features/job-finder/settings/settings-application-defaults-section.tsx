@@ -73,16 +73,11 @@ interface SettingsApplicationDefaultsSectionProps {
   ) => Promise<boolean | void> | void;
 }
 
-export function SettingsApplicationDefaultsSection({
+function useResumeLook({
   availableResumeTemplates,
-  headingId,
   onUpdateApplicationDefaults,
-  onUpdateResumeApproach,
-  onUpdateWorkspaceBehavior,
   settings,
 }: SettingsApplicationDefaultsSectionProps) {
-  const fontPresetId = useId();
-  const resumeTemplateLabelId = useId();
   const [draftFontPreset, setDraftFontPreset] = useState(settings.fontPreset);
   const [draftResumeTemplateId, setDraftResumeTemplateId] = useState(
     settings.resumeTemplateId,
@@ -171,6 +166,44 @@ export function SettingsApplicationDefaultsSection({
     saveLabel: "Save resume look",
   });
 
+  return {
+    draftFontPreset,
+    draftResumeTemplateId,
+    saveState,
+    displayResumeTemplates,
+    isSavePending,
+    hasUnsavedChanges,
+    selectedFontPreset,
+    saveResumeLook,
+    pickFontPreset,
+    pickResumeTemplate,
+  };
+}
+
+export function SettingsApplicationDefaultsSection(
+  props: SettingsApplicationDefaultsSectionProps,
+) {
+  const {
+    headingId,
+    settings,
+    onUpdateWorkspaceBehavior,
+    onUpdateResumeApproach,
+  } = props;
+  const fontPresetId = useId();
+  const resumeTemplateLabelId = useId();
+  const look = useResumeLook(props);
+  const {
+    draftFontPreset,
+    draftResumeTemplateId,
+    saveState,
+    displayResumeTemplates,
+    isSavePending,
+    hasUnsavedChanges,
+    selectedFontPreset,
+    saveResumeLook,
+    pickFontPreset,
+    pickResumeTemplate,
+  } = look;
   return (
     <section className="grid min-w-0 content-start gap-4">
       <SettingsSectionHeading
@@ -212,8 +245,8 @@ export function SettingsApplicationDefaultsSection({
               Resume level
             </h4>
             <p className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft">
-              The level new shortlisted jobs use. You can still change one
-              job’s level on Shortlisted.
+              The level new shortlisted jobs use. You can still change one job’s
+              level on Shortlisted.
             </p>
           </div>
           <SettingsResumeLevel

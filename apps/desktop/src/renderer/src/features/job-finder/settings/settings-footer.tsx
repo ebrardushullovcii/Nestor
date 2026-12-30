@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import type { SettingsDirtySection } from "./settings-dirty-sections";
 
 // The same words as the route skeleton.
-export const SETTINGS_PAGE_DESCRIPTION =
+const SETTINGS_PAGE_DESCRIPTION =
   "Most settings save as you go. AI provider and key changes apply when you save them.";
 
 /**

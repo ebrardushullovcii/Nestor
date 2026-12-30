@@ -104,23 +104,7 @@ interface SettingsAppDeviceSectionProps {
   settings: JobFinderSettings;
 }
 
-export function SettingsAppDeviceSection({
-  headingId,
-  onUpdateAppearanceTheme,
-  onUpdateWorkspaceBehavior,
-  settings,
-}: SettingsAppDeviceSectionProps) {
-  const appearanceHeadingId = useId();
-  const [selectedTheme, setSelectedTheme] = useState<AppearanceTheme>(
-    settings.appearanceTheme,
-  );
-  const { resetSectionSave, runSectionSave, saveState } =
-    useSettingsSectionSave();
-
-  const savedCollapseSideMenu = collapsesSideMenuWithAssistant(settings);
-  const [draftCollapseSideMenu, setDraftCollapseSideMenu] = useState(
-    savedCollapseSideMenu,
-  );
+function useTextSize() {
   const [textScalePercent, setTextScalePercent] = useState<number>(() =>
     readInitialTextScalePercent(),
   );
@@ -147,6 +131,81 @@ export function SettingsAppDeviceSection({
     applyTextScalePercent(100);
   };
 
+  return { textScalePercent, stepTextScale, resetTextScale };
+}
+
+function TextSizeRow({ size }: { size: ReturnType<typeof useTextSize> }) {
+  const { textScalePercent, stepTextScale, resetTextScale } = size;
+  return (
+    <SettingsRow
+      control={
+        <div
+          aria-label="Text size"
+          className="flex items-center gap-1.5"
+          data-settings-text-size-controls
+          role="group"
+        >
+          <Button
+            aria-label="Decrease text size"
+            disabled={textScalePercent <= TEXT_SCALE_MIN}
+            onClick={() => stepTextScale(-TEXT_SCALE_STEP)}
+            size="sm"
+            title={`Smaller text (${zoomModifier()} −)`}
+            type="button"
+            variant="outline"
+          >
+            −
+          </Button>
+          <Button
+            aria-label={`Reset text size to 100% (currently ${textScalePercent}%)`}
+            className="min-w-15 tabular-nums"
+            onClick={resetTextScale}
+            size="sm"
+            title={`Reset text size (${zoomModifier()} 0)`}
+            type="button"
+            variant="outline"
+          >
+            {textScalePercent}%
+          </Button>
+          <Button
+            aria-label="Increase text size"
+            disabled={textScalePercent >= TEXT_SCALE_MAX}
+            onClick={() => stepTextScale(TEXT_SCALE_STEP)}
+            size="sm"
+            title={`Larger text (${zoomModifier()} +)`}
+            type="button"
+            variant="outline"
+          >
+            +
+          </Button>
+        </div>
+      }
+      description={
+        // The window has no menu bar on Windows, so the keys are named
+        // rather than a View menu nobody can open.
+        <>{zoomKeysSentence()} Nestor keeps the size you pick.</>
+      }
+      label="Text size"
+    />
+  );
+}
+
+function useAppearanceSettings({
+  settings,
+  onUpdateAppearanceTheme,
+  onUpdateWorkspaceBehavior,
+}: SettingsAppDeviceSectionProps) {
+  const [selectedTheme, setSelectedTheme] = useState<AppearanceTheme>(
+    settings.appearanceTheme,
+  );
+  const { resetSectionSave, runSectionSave, saveState } =
+    useSettingsSectionSave();
+
+  const savedCollapseSideMenu = collapsesSideMenuWithAssistant(settings);
+  const [draftCollapseSideMenu, setDraftCollapseSideMenu] = useState(
+    savedCollapseSideMenu,
+  );
+  const textSize = useTextSize();
   useEffect(() => {
     setSelectedTheme(settings.appearanceTheme);
   }, [settings.appearanceTheme]);
@@ -257,6 +316,44 @@ export function SettingsAppDeviceSection({
     saveLabel: "Save appearance",
   });
 
+  return {
+    hasUnsavedChanges,
+    isSavePending,
+    selectedTheme,
+    saveState,
+    saveAppearanceTheme,
+    updateSelectedTheme,
+    draftCollapseSideMenu,
+    sideMenuSaveFailed,
+    updateCollapseSideMenu,
+    textSize,
+  };
+}
+
+export function SettingsAppDeviceSection({
+  headingId,
+  onUpdateAppearanceTheme,
+  onUpdateWorkspaceBehavior,
+  settings,
+}: SettingsAppDeviceSectionProps) {
+  const appearanceHeadingId = useId();
+  const {
+    hasUnsavedChanges,
+    isSavePending,
+    selectedTheme,
+    saveState,
+    saveAppearanceTheme,
+    updateSelectedTheme,
+    draftCollapseSideMenu,
+    sideMenuSaveFailed,
+    updateCollapseSideMenu,
+    textSize,
+  } = useAppearanceSettings({
+    headingId,
+    settings,
+    onUpdateAppearanceTheme,
+    ...(onUpdateWorkspaceBehavior ? { onUpdateWorkspaceBehavior } : {}),
+  });
   return (
     <section className="grid min-w-0 content-start gap-4">
       <SettingsSectionHeading
@@ -296,56 +393,7 @@ export function SettingsAppDeviceSection({
           label="Appearance"
           labelId={appearanceHeadingId}
         />
-        <SettingsRow
-          control={
-            <div
-              aria-label="Text size"
-              className="flex items-center gap-1.5"
-              data-settings-text-size-controls
-              role="group"
-            >
-              <Button
-                aria-label="Decrease text size"
-                disabled={textScalePercent <= TEXT_SCALE_MIN}
-                onClick={() => stepTextScale(-TEXT_SCALE_STEP)}
-                size="sm"
-                title={`Smaller text (${zoomModifier()} −)`}
-                type="button"
-                variant="outline"
-              >
-                −
-              </Button>
-              <Button
-                aria-label={`Reset text size to 100% (currently ${textScalePercent}%)`}
-                className="min-w-15 tabular-nums"
-                onClick={resetTextScale}
-                size="sm"
-                title={`Reset text size (${zoomModifier()} 0)`}
-                type="button"
-                variant="outline"
-              >
-                {textScalePercent}%
-              </Button>
-              <Button
-                aria-label="Increase text size"
-                disabled={textScalePercent >= TEXT_SCALE_MAX}
-                onClick={() => stepTextScale(TEXT_SCALE_STEP)}
-                size="sm"
-                title={`Larger text (${zoomModifier()} +)`}
-                type="button"
-                variant="outline"
-              >
-                +
-              </Button>
-            </div>
-          }
-          description={
-            // The window has no menu bar on Windows, so the keys are named
-            // rather than a View menu nobody can open.
-            <>{zoomKeysSentence()} Nestor keeps the size you pick.</>
-          }
-          label="Text size"
-        />
+        <TextSizeRow size={textSize} />
         {onUpdateWorkspaceBehavior ? (
           <ToggleField
             checked={draftCollapseSideMenu}

@@ -1,13 +1,13 @@
 import { useCallback, useState } from "react";
 
-export type SettingsSectionSaveStatus = "idle" | "saving" | "saved" | "failed";
+type SettingsSectionSaveStatus = "idle" | "saving" | "saved" | "failed";
 
 export type SettingsSectionSaveState = {
   message: string | null;
   status: SettingsSectionSaveStatus;
 };
 
-export const idleSettingsSectionSaveState: SettingsSectionSaveState = {
+const idleSettingsSectionSaveState: SettingsSectionSaveState = {
   message: null,
   status: "idle",
 };
