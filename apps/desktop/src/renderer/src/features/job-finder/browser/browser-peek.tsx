@@ -23,6 +23,8 @@ import {
 } from "./browser-peek-types";
 import {
   browserStatus,
+  type BrowserCommand,
+  type BrowserTab,
   useBrowserState,
   useBrowserBridgeSubscription,
 } from "./browser-peek-state";
@@ -52,6 +54,29 @@ import {
   useWelcomeImportSources,
 } from "./use-browser-cookie-import";
 import { useBrowserPeekFocus } from "./use-browser-peek-focus";
+
+async function closeBrowserWithToast(
+  command: BrowserCommand,
+  tabs: readonly BrowserTab[],
+  showToast: ReturnType<typeof useToast>["showToast"],
+) {
+  const hadOpenPages = tabs.some((tab) => tab.url !== "about:blank");
+  const closed = await command({ type: "close" });
+  if (!closed) return;
+  showToast({
+    id: "browser-closed",
+    title: `${JOB_FINDER_BROWSER_LABEL} closed`,
+    description: hadOpenPages
+      ? "Tabs closed. Your sign-ins and saved passwords stay on this device. Use Hide next time to keep a form open."
+      : "Your sign-ins and saved passwords stay on this device. Select Browser to return.",
+    scope: "app",
+    duration: 9_000,
+    action: {
+      label: REOPEN_JOB_FINDER_BROWSER_ACTION,
+      onClick: () => void command({ type: "open" }),
+    },
+  });
+}
 
 function useBrowserPeek(props: BrowserPeekProps) {
   const bridge = window.nestor?.browser;
@@ -134,26 +159,6 @@ function useBrowserPeek(props: BrowserPeekProps) {
     setImportPanel: imports.setImportPanel,
     setImportSourcesError: imports.setImportSourcesError,
   });
-  async function closeBrowser() {
-    setMenuOpen(false);
-    const hadOpenPages = state.tabs.some((tab) => tab.url !== "about:blank");
-    const closed = await command({ type: "close" });
-    if (!closed) return;
-    showToast({
-      id: "browser-closed",
-      title: `${JOB_FINDER_BROWSER_LABEL} closed`,
-      description: hadOpenPages
-        ? "Tabs closed. Your sign-ins and saved passwords stay on this device. Use Hide next time to keep a form open."
-        : "Your sign-ins and saved passwords stay on this device. Select Browser to return.",
-      scope: "app",
-      duration: 9_000,
-      action: {
-        label: REOPEN_JOB_FINDER_BROWSER_ACTION,
-        onClick: () => void command({ type: "open" }),
-      },
-    });
-  }
-
   function togglePasswords() {
     setMenuOpen(false);
     imports.setImportPanel(null);
@@ -181,7 +186,7 @@ function useBrowserPeek(props: BrowserPeekProps) {
         setOpen: setMenuOpen,
         containerRef: refs.dialogRef,
       },
-      closeBrowser,
+      closeBrowser: () => closeBrowserWithToast(command, state.tabs, showToast),
       togglePasswords,
     },
     notices: {
