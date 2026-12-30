@@ -66,7 +66,7 @@ export function ProfileLearnedInstructionsPanel({
   return (
     <section
       data-learned-site-guidance
-      className="surface-card-tint grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-(--gap-field) rounded-(--radius-field) border border-(--surface-panel-border) p-3"
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-3 border-t border-(--surface-panel-border) pt-4"
     >
       <header className="grid gap-1">
         <p className="text-(length:--text-field-label) font-medium tracking-(--tracking-label) text-muted-foreground">
@@ -77,7 +77,7 @@ export function ProfileLearnedInstructionsPanel({
         </p>
       </header>
       <ProfileIntelligenceSummaries
-        className="grid gap-3 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-3"
+        className="grid gap-3 rounded-(--radius-small) bg-(--surface-well) p-3"
         intelligenceSummaries={intelligenceSummaries}
         listClassName="grid gap-2 text-(length:--text-small) leading-6 text-foreground-soft"
         sectionClassName="grid gap-2"
@@ -93,7 +93,7 @@ export function ProfileLearnedInstructionsPanel({
               <p className="text-xs tracking-(--tracking-label) text-foreground-muted">
                 {section.label}
               </p>
-              <ul className="grid gap-2 text-sm leading-6 text-foreground">
+              <ul className="grid divide-y divide-(--surface-panel-border) text-sm leading-6 text-foreground">
                 {section.lines.map((line) => {
                   const isEditing =
                     editingInstruction?.field === section.field &&
@@ -102,7 +102,7 @@ export function ProfileLearnedInstructionsPanel({
                   return (
                     <li
                       key={`${targetId}_${section.label}_${line.normalizedKey}`}
-                      className="surface-card-tint grid gap-3 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2"
+                      className="grid gap-3 py-2"
                     >
                       {isEditing ? (
                         <div className="grid gap-2">
@@ -134,7 +134,7 @@ export function ProfileLearnedInstructionsPanel({
                               pending={isEditingInstructionPending}
                               onClick={onPersistEditedInstruction}
                               type="button"
-                              variant="secondary"
+                              variant="soft"
                             >
                               Save
                             </Button>

@@ -78,7 +78,7 @@ export function ProfileSiteBulkButtons({
               ? "A site check is running. Stop it or wait for it to finish."
               : "Check how to search each selected site, one after another"
           }
-          variant="outline"
+          variant="ghost"
           onClick={() => {
             void checkSelected();
           }}
@@ -102,7 +102,7 @@ export function ProfileSiteBulkButtons({
         disabled={changing !== null}
         pending={changing === false}
         size="toolbar"
-        variant="outline"
+        variant="ghost"
         onClick={() => {
           void setEnabled(false);
         }}

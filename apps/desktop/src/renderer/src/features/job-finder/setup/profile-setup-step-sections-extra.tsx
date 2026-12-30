@@ -37,7 +37,7 @@ function ProfileSetupStorySection(props: {
   const motivationThemesId = "profile-setup-field-narrative-motivation-themes";
   return (
     <section aria-labelledby="profile-setup-extras-story-heading">
-      <div className="grid gap-1 border-b border-border/30 pb-4">
+      <div className="grid gap-1">
         <h3
           className="font-semibold text-foreground"
           id="profile-setup-extras-story-heading"
@@ -48,7 +48,7 @@ function ProfileSetupStorySection(props: {
           Anything you write here is reused in resumes and application answers.
         </p>
       </div>
-      <div className="grid gap-4 pt-4">
+      <div className="grid gap-4 pt-3">
         <Field className={PROFILE_SETUP_REVEAL_SCROLL_MARGIN_CLASS_NAME}>
           <FieldLabel htmlFor={professionalStoryId}>
             Professional story
@@ -168,8 +168,8 @@ export function ProfileSetupExtrasStep(props: {
   profileForm: UseFormReturn<ProfileEditorValues>;
 }) {
   return (
-    <Card className="rounded-(--radius-panel) border-border/40">
-      <CardHeader className="gap-2 border-b border-border/30 pb-5">
+    <Card>
+      <CardHeader className="gap-2">
         <CardTitle>Extras — all optional</CardTitle>
         <CardDescription>
           Skip this step and nothing breaks: you can finish setup without it and
@@ -177,7 +177,7 @@ export function ProfileSetupExtrasStep(props: {
           application answers your own words to work from.
         </CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-6 pt-6">
+      <CardContent className="grid gap-6 pt-0">
         <ProfileOptionalSection
           title="Your story and saved evidence"
           description="Add your own words and reusable achievements when you need them."

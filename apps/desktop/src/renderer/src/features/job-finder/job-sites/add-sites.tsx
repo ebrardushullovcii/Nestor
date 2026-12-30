@@ -61,6 +61,7 @@ export function AddSites(props: {
           onClick={() => setOpen(!open)}
           size="sm"
           type="button"
+          variant={open ? "soft" : "primary"}
         >
           {open ? "Done adding" : "Add sites"}
         </Button>

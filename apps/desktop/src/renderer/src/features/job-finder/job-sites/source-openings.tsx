@@ -1,3 +1,5 @@
+import { formatTime } from "@renderer/lib/format-date";
+import { siteDay } from "./site-date";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { JobCommandOutput } from "@nestor/contracts";
@@ -87,12 +89,11 @@ export function postedDate(value: string | null) {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.valueOf())) return value;
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+  // Posting dates describe the board's calendar date, independent of the
+  // desktop time zone. Keep that day when applying the shared day labels.
+  return siteDay(
+    new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+  );
 }
 
 const PAGE = 5;
@@ -153,11 +154,6 @@ export function useStableOpeningsPager(
   };
 }
 
-// Keep Button's standard muted disabled surface (`--disabled-surface-button`)
-// identically to Job sites pagination so disabled Next/Previous never look like
-// floating bare text beside their enabled sibling (K2).
-export const OPENINGS_PAGER_BUTTON_CLASS = "";
-
 export function SourceOpenings({
   site,
   answer,
@@ -194,12 +190,7 @@ export function SourceOpenings({
     rows.length > PAGE,
     `${preview?.checkedAt ?? ""}\u0000${query}`,
   );
-  const checked = preview
-    ? new Date(preview.checkedAt).toLocaleTimeString(undefined, {
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : null;
+  const checked = preview ? formatTime(preview.checkedAt) : null;
   return (
     <section
       aria-label={`Openings at ${site.label}`}
@@ -249,8 +240,7 @@ export function SourceOpenings({
               <div className="flex shrink-0 items-center gap-2">
                 <Button
                   size="sm"
-                  variant="outline"
-                  className={OPENINGS_PAGER_BUTTON_CLASS}
+                  variant="ghost"
                   disabled={!current}
                   onClick={(event) => {
                     pager.hold(event.currentTarget);
@@ -261,8 +251,7 @@ export function SourceOpenings({
                 </Button>
                 <Button
                   size="sm"
-                  variant="outline"
-                  className={OPENINGS_PAGER_BUTTON_CLASS}
+                  variant="ghost"
                   disabled={end === rows.length}
                   onClick={(event) => {
                     pager.hold(event.currentTarget);

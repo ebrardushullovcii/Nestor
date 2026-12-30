@@ -24,7 +24,7 @@ import {
 } from "../profile/profile-list-editor";
 import { PROFILE_WORK_CONSTRAINT_COPY } from "../profile/profile-work-constraints-copy";
 
-import { SETUP_BLOCK_CLASS, SetupBlockHeading } from "./setup-target-block";
+import { SetupBlockHeading } from "./setup-target-block";
 export function SetupSearchTargetFields(props: {
   preferencesForm: UseFormReturn<SearchPreferencesEditorValues>;
   profileForm: UseFormReturn<ProfileEditorValues>;
@@ -43,7 +43,7 @@ export function SetupSearchTargetFields(props: {
   return (
     <section
       aria-labelledby="profile-setup-look-for-heading"
-      className={SETUP_BLOCK_CLASS}
+      className="grid gap-4"
       data-profile-setup-block="look-for"
     >
       <SetupBlockHeading

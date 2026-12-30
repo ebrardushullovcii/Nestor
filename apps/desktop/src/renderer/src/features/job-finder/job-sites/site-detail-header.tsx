@@ -1,4 +1,4 @@
-import { formatDate, formatDateTime } from "@renderer/lib/format-date";
+import { siteDay, siteDateTime } from "./site-date";
 import type { BadgeTone } from "../shared/job-finder-types";
 import type { JobSite } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
@@ -6,7 +6,8 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 
 import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
-import { StatusBadge } from "../shared/status-badge";
+import { ActionMenu, type MenuAction } from "../shared/action-menu";
+import { SiteStatusMark } from "./site-status-mark";
 
 /**
  * Concise Site Check verification badge shared by the Job sites list row and
@@ -30,7 +31,7 @@ export function describeSiteVerification(
   tone: BadgeTone;
 } | null {
   const verifiedDate = site.lastVerifiedAt
-    ? formatDate(site.lastVerifiedAt)
+    ? siteDay(new Date(site.lastVerifiedAt))
     : null;
   const healthNeedsAttention =
     site.health === "failed" ||
@@ -90,8 +91,11 @@ export function SiteDetailHeader({
   onRemove: () => void;
 }) {
   const verification = describeSiteVerification(site);
+  const actions: MenuAction[] = [
+    { label: "Remove", onSelect: onRemove, destructive: true },
+  ];
   return (
-    <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-(--surface-panel-border) px-4 py-2.5">
+    <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 border-b border-(--surface-panel-border) px-4 py-3">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 className="min-w-0 break-words font-display text-lg font-semibold">
           {site.label}
@@ -106,7 +110,7 @@ export function SiteDetailHeader({
             <>
               <span aria-hidden="true">·</span>
               <span className="whitespace-nowrap">
-                Last searched {formatDateTime(site.lastSearchedAt)}
+                Last searched {siteDateTime(site.lastSearchedAt)}
               </span>
             </>
           ) : null}
@@ -114,9 +118,9 @@ export function SiteDetailHeader({
         {verification ? (
           <HintTip content={verification.hint}>
             <span className="inline-flex shrink-0">
-              <StatusBadge className="shrink-0" tone={verification.tone}>
+              <SiteStatusMark tone={verification.tone}>
                 {verification.detailLabel}
-              </StatusBadge>
+              </SiteStatusMark>
             </span>
           </HintTip>
         ) : null}
@@ -125,7 +129,7 @@ export function SiteDetailHeader({
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="soft"
           onClick={() => openUrlInJobFinderBrowser(site.url)}
         >
           Open site
@@ -133,15 +137,13 @@ export function SiteDetailHeader({
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="soft"
           onClick={() => onCheck()}
           pending={checking}
         >
           Check site
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onRemove}>
-          Remove
-        </Button>
+        <ActionMenu label="More site actions" actions={actions} />
       </div>
     </header>
   );

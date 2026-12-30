@@ -21055,6 +21055,32 @@ export async function captureFullVisualEvidence({
             fileName: `evidence-profile-sources-${w}x${h}.png`,
           });
         }
+        await setWindowContentSize(app, page, 1280, 720);
+        const moreSiteActions = page.getByRole("button", {
+          name: "More site actions",
+          exact: true,
+        });
+        if (await moreSiteActions.isVisible()) {
+          await fastCdpClick(page, moreSiteActions);
+          try {
+            const menu = page.getByRole("menu", { name: "More site actions" });
+            await menu
+              .getByRole("menuitem", { name: "Remove", exact: true })
+              .waitFor({ state: "visible" });
+            await recordShot({
+              id: "profile-site-actions-1280x720",
+              area: "job-sites",
+              screen: "Profile",
+              state: "site-actions-menu",
+              theme: "light",
+              viewport: "1280x720",
+              fileName: "evidence-profile-site-actions-1280x720.png",
+              keepOverlay: true,
+            });
+          } finally {
+            await page.keyboard.press("Escape");
+          }
+        }
       }
     }
 

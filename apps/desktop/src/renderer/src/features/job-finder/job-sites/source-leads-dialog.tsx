@@ -69,7 +69,7 @@ export function SourceLeadsDialog({
             {error}
             {!page && !receipt && !onlyPicked && (
               <Button
-                variant="outline"
+                variant="soft"
                 size="sm"
                 onClick={() => setRevision((r) => r + 1)}
               >

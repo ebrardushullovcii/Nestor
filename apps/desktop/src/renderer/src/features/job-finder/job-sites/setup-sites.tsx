@@ -14,7 +14,7 @@ export function SetupSites(props: {
   return (
     <section
       aria-labelledby="profile-setup-job-sources-heading"
-      className="grid gap-4 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 p-4"
+      className="grid gap-4 border-t border-(--surface-panel-border) pt-4"
       data-profile-setup-block="where-to-look"
     >
       <div className="grid gap-1">
@@ -50,12 +50,9 @@ export function SetupSites(props: {
             {list.enabledTotal} {list.enabledTotal === 1 ? "source" : "sources"}{" "}
             turned on
           </p>
-          <ul className="grid list-none gap-2 p-0">
+          <ul className="grid list-none divide-y divide-(--surface-panel-border) p-0">
             {list.rows.map((site) => (
-              <li
-                key={site.id}
-                className="flex min-w-0 items-center gap-3 rounded border p-3"
-              >
+              <li key={site.id} className="flex items-center gap-3 py-3">
                 <label className="flex min-w-0 flex-1 items-center gap-3">
                   <Checkbox
                     aria-label={`Include ${site.label} in searches`}
@@ -112,7 +109,7 @@ export function SetupSites(props: {
             >
               <Button
                 size="sm"
-                variant="outline"
+                variant="soft"
                 disabled={list.pageIndex === 0 || list.loading}
                 onClick={list.previous}
               >
@@ -124,7 +121,7 @@ export function SetupSites(props: {
               </span>
               <Button
                 size="sm"
-                variant="outline"
+                variant="soft"
                 disabled={!list.nextCursor || list.loading}
                 onClick={list.next}
               >

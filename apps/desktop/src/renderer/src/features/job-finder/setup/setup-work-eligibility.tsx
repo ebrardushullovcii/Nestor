@@ -110,12 +110,17 @@ export function SetupWorkEligibilityQuestions(props: {
           Where you can work
           <span
             className={cn(
-              "rounded-full border px-2 py-0.5 text-(length:--text-small) font-medium",
-              answered
-                ? "border-(--surface-panel-border) text-foreground-soft"
-                : "border-(--warning-text)/40 text-(--warning-text)",
+              "inline-flex items-center gap-2 text-(length:--text-small) font-medium",
+              answered ? "text-foreground-soft" : "text-(--warning-text)",
             )}
           >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                answered ? "bg-(--success-text)" : "bg-(--warning-text)",
+              )}
+            />
             Required
           </span>
         </h3>
@@ -147,7 +152,7 @@ export function SetupWorkEligibilityQuestions(props: {
               onClick={() => setCountries([suggestedCountry])}
               size="sm"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               I&apos;m allowed to work in {suggestedCountry}
             </Button>

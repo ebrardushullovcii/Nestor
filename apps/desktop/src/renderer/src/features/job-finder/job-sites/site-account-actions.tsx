@@ -31,7 +31,7 @@ export function SiteAccountActions({
       <Button
         type="button"
         size="compact"
-        variant="outline"
+        variant="soft"
         disabled={running}
         pending={pending === "setup"}
         onClick={() => {
@@ -45,7 +45,7 @@ export function SiteAccountActions({
     <Button
       type="button"
       size="compact"
-      variant="outline"
+      variant="soft"
       pending={pending === "open"}
       onClick={() => {
         void open();
@@ -64,7 +64,7 @@ export function SiteAccountActions({
         <Button
           type="button"
           size="compact"
-          variant="outline"
+          variant="soft"
           pending={pending === "stop"}
           onClick={() => {
             void stop();
@@ -100,7 +100,7 @@ export function SiteAccountReview({
       <Button
         type="button"
         size="xs"
-        variant="outline"
+        variant="soft"
         pending={pending === "review"}
         onClick={() => {
           void markReviewed(reportedAt);
@@ -127,7 +127,7 @@ function OpenAiSettingsButton() {
     <Button
       type="button"
       size="compact"
-      variant="secondary"
+      variant="soft"
       onClick={() => {
         void navigate(JOB_FINDER_SETTINGS_AI_HREF);
       }}

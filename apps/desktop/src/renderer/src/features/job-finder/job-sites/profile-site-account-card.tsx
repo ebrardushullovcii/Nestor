@@ -1,6 +1,6 @@
-import { formatDateTime } from "@renderer/lib/format-date";
+import { siteDateTime } from "./site-date";
 
-import { StatusBadge } from "../shared/status-badge";
+import { SiteStatusMark } from "./site-status-mark";
 
 /** What searches last recorded about signing in to the site. */
 
@@ -26,7 +26,7 @@ export function ProfileSiteAccountCard(props: SiteAccountInput) {
   return (
     <section
       aria-labelledby={headingId}
-      className="grid min-w-0 scroll-mt-3 scroll-mb-6 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) p-3 focus-ring"
+      className="grid min-w-0 scroll-mt-3 scroll-mb-6 gap-3 focus-ring"
       data-testid="site-account-card"
       // A Needs you step opens the site with this card in view and focused.
       id={`site-${site.id}-account`}
@@ -40,7 +40,7 @@ export function ProfileSiteAccountCard(props: SiteAccountInput) {
         >
           Account and profile on this site
         </h3>
-        <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+        <SiteStatusMark tone={status.tone}>{status.label}</SiteStatusMark>
       </div>
       {report && (report.personStep || report.remaining.length > 0) ? (
         <SiteProfileGaps report={report} reviewed={reviewed} />
@@ -106,7 +106,7 @@ function SiteAccountProgress({
         role="status"
       >
         {running && state
-          ? `Working in the browser since ${formatDateTime(state.startedAt)}. Changes save on the site as it goes.`
+          ? `Working in the browser since ${siteDateTime(state.startedAt)}. Changes save on the site as it goes.`
           : aiConnectedSince
             ? "Your AI account is connected now, so Nestor can try setup again. You can also sign in yourself."
             : aiFailure === "ai_not_connected"
@@ -116,7 +116,7 @@ function SiteAccountProgress({
                 : state?.status === "stopped"
                   ? "Setup stopped. The site keeps any changes it already saved."
                   : signedOutAt
-                    ? `A search on ${formatDateTime(signedOutAt)} found this site signed out. Nestor can sign in again with your saved login, or you can sign in yourself.`
+                    ? `A search on ${siteDateTime(signedOutAt)} found this site signed out. Nestor can sign in again with your saved login, or you can sign in yourself.`
                     : null}
       </p>
       {state?.status === "failed" && state.error && !aiFailure ? (

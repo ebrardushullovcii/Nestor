@@ -8,7 +8,7 @@ import { ListRowFrame } from "../lists";
 
 import { describeSiteVerification } from "./site-detail-header";
 import { SiteIcon } from "./site-icon";
-import { StatusBadge } from "../shared/status-badge";
+import { SiteStatusMark } from "./site-status-mark";
 import {
   describeSiteYieldSentHint,
   formatSiteYieldRowCandidates,
@@ -197,9 +197,9 @@ export function ProfileSiteListRow({
         verification ? (
           <HintTip content={verification.hint}>
             <span className="inline-flex min-w-0">
-              <StatusBadge tone={verification.tone}>
+              <SiteStatusMark tone={verification.tone}>
                 {verification.listLabel}
-              </StatusBadge>
+              </SiteStatusMark>
             </span>
           </HintTip>
         ) : undefined
@@ -212,7 +212,9 @@ export function ProfileSiteListRow({
               : "Off: searches skip this site. Select it and use Turn on to include it."
           }
         >
-          <span className="text-xs">{row.enabled ? "On" : "Off"}</span>
+          <SiteStatusMark tone={row.enabled ? "positive" : "muted"}>
+            {row.enabled ? "On" : "Off"}
+          </SiteStatusMark>
         </HintTip>
       }
       onActivate={onActivate}

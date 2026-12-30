@@ -53,7 +53,7 @@ export function SetupAgentPermissions() {
   return (
     <section
       aria-labelledby="profile-setup-agent-permissions-heading"
-      className="grid gap-4 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 p-4"
+      className="grid gap-4 border-t border-(--surface-panel-border) pt-4"
       data-profile-setup-block="agent-permissions"
     >
       <div className="grid gap-1">

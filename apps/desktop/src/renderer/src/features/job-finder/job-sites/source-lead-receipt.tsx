@@ -34,7 +34,7 @@ export function SourceLeadFooter({
   return comparing ? (
     <Button
       disabled={busy}
-      variant="outline"
+      variant="soft"
       size="sm"
       onClick={() => setComparing(false)}
     >
@@ -52,7 +52,7 @@ export function SourceLeadFooter({
           Undo
         </Button>
       )}
-      <Button disabled={busy} variant="outline" size="sm" onClick={browse}>
+      <Button disabled={busy} variant="soft" size="sm" onClick={browse}>
         Browse more
       </Button>
       {receipt.added.length > 0 && (

@@ -206,7 +206,7 @@ export function ProfileSetupStepFooter(props: {
   const saving = props.isProfileSetupPending;
   // Finishing, once it can run, is the forward action.
   const finishLeads = Boolean(finish && !finish.disabled && finish.onFinish);
-  const finishButton = (variant: "primary" | "outline") =>
+  const finishButton = (variant: "primary" | "soft") =>
     finish ? (
       <Button
         aria-describedby={
@@ -226,7 +226,7 @@ export function ProfileSetupStepFooter(props: {
         {finish.label}
       </Button>
     ) : null;
-  const continueButton = (variant: "primary" | "outline") => (
+  const continueButton = (variant: "primary" | "soft") => (
     <Button
       aria-describedby={
         primary.disabled ? "profile-setup-finish-blocker-summary" : undefined
@@ -273,25 +273,25 @@ export function ProfileSetupStepFooter(props: {
             }}
             pending={saving && pressed === "save"}
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Save changes
           </Button>
         ) : null}
         {finish && finishLeads ? (
           <>
-            {continueButton("outline")}
+            {continueButton("soft")}
             {finishButton("primary")}
           </>
         ) : (
           <>
-            {finish ? finishButton("outline") : null}
+            {finish ? finishButton("soft") : null}
             {/* On Step 1 (Import) before a resume is imported, the Import resume
                 card button already holds the page's one filled primary CTA (C4). */}
             {continueButton(
               normalizeProfileSetupStep(props.currentStep) === "import" &&
                 !props.hasImportedResume
-                ? "outline"
+                ? "soft"
                 : "primary",
             )}
           </>
@@ -334,8 +334,8 @@ function SetupFooterStatus({
             aria-hidden="true"
             className={
               showsUnsavedEdits && !saving
-                ? "size-2 shrink-0 rounded-full bg-(--warning-text)"
-                : "size-2 shrink-0 rounded-full bg-(--disabled-foreground)"
+                ? "size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+                : "size-1.5 shrink-0 rounded-full bg-(--disabled-foreground)"
             }
           />
           {saving
