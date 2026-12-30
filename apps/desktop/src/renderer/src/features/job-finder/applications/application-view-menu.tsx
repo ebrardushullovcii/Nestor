@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
-import { Dialog } from "@renderer/components/ui/dialog";
+import { Dialog, DialogGround } from "@renderer/components/ui/dialog";
 import { Input } from "@renderer/components/ui/input";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { ActionMenu, type MenuAction } from "../shared/action-menu";
@@ -64,11 +64,13 @@ export function ApplicationViewMenu(props: ViewMenuProps) {
           title="View options"
         />
       </div>
-      <ColumnsDialog
-        open={columnsOpen}
-        close={() => setColumnsOpen(false)}
-        view={view}
-      />
+      <DialogGround.Provider value="dim">
+        <ColumnsDialog
+          open={columnsOpen}
+          close={() => setColumnsOpen(false)}
+          view={view}
+        />
+      </DialogGround.Provider>
       {naming !== null ? (
         <SaveViewForm
           name={naming}
@@ -95,7 +97,13 @@ function ColumnsDialog({
 }) {
   const { prefs, setPrefs } = view;
   return (
-    <Dialog open={open} onClose={close} size="sm" title="Columns and density">
+    <Dialog
+      className="shadow-none"
+      onClose={close}
+      open={open}
+      size="sm"
+      title="Columns and density"
+    >
       <div className="grid gap-3">
         {ALL_COLUMNS.map((column) => (
           <label
