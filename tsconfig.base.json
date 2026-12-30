@@ -92,22 +92,22 @@
         "packages/job-finder/src/applications/application-identity.ts"
       ],
       "@nestor/job-finder/application-preparation-progress": [
-        "packages/job-finder/src/internal/application-preparation-progress.ts"
+        "packages/job-finder/src/applying/application-preparation-progress.ts"
       ],
       "@nestor/job-finder/assistant-host": [
         "packages/job-finder/src/assistant/host-entry.ts"
       ],
       "@nestor/job-finder/profile-service": [
-        "packages/job-finder/src/profile-service.ts"
+        "packages/job-finder/src/profile/profile-service.ts"
       ],
       "@nestor/job-finder/needs-you": [
         "packages/job-finder/src/applications/needs-you-commands.ts"
       ],
       "@nestor/job-finder/discovery-ordering": [
-        "packages/job-finder/src/discovery-ordering.ts"
+        "packages/job-finder/src/matching/discovery-ordering.ts"
       ],
       "@nestor/job-finder/discovery-result-bands": [
-        "packages/job-finder/src/discovery-result-bands.ts"
+        "packages/job-finder/src/matching/discovery-result-bands.ts"
       ],
       "@nestor/job-finder/resume-record-identity": [
         "packages/job-finder/src/resume-record-identity.ts"

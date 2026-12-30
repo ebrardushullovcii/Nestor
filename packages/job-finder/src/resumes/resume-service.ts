@@ -25,7 +25,7 @@ import {
   withModelProviderProgress,
   withModelUsageContext,
 } from "@nestor/ai-providers";
-import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
+import { APP_AI_ACCESS, type AiAccessWatch } from "../shared/ai-access-watch";
 import {
   AiBehaviorPreferenceSchema,
   hasProfileSetupPlaceholderValue,
@@ -57,10 +57,10 @@ import {
 } from "@nestor/db/job-store";
 
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
-import { createBrowserPostingReader } from "../internal/browser-listing-read";
-import { normalizeResumeDraftEntryOrdering } from "../internal/resume-entry-ordering";
-import { buildResumeRenderDocument } from "../internal/resume-workspace-helpers";
-import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
+import { createBrowserPostingReader } from "../job-search/browser-listing-read";
+import { normalizeResumeDraftEntryOrdering } from "./resume-entry-ordering";
+import { buildResumeRenderDocument } from "./resume-workspace-helpers";
+import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
 import { hasActiveApplyWork } from "../job-search/fit-queue";
 import { hasExpiredPostingDeadline } from "../job-search/fit-input";
 import {
@@ -373,9 +373,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
     };
   };
 
-  const effectiveVerifyAutoLimit = (
-    activity?: StageActivityLookup,
-  ): number => {
+  const effectiveVerifyAutoLimit = (activity?: StageActivityLookup): number => {
     const limits = RESUME_PIPELINE_LIMITS[currentSpeedLevel];
     let cap = verifiers.capacity();
     const searchRunning = activity
@@ -387,9 +385,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
     return cap;
   };
 
-  const effectiveWriteAutoLimit = (
-    activity?: StageActivityLookup,
-  ): number => {
+  const effectiveWriteAutoLimit = (activity?: StageActivityLookup): number => {
     const limits = RESUME_PIPELINE_LIMITS[currentSpeedLevel];
     let cap = writers.capacity();
     const searchRunning = activity
@@ -1210,7 +1206,9 @@ export function createResumeService(deps: ResumeServiceDeps) {
     const batchLimit = Math.min(
       50,
       Math.max(
-        effectiveVerifyAutoLimit() + effectiveWriteAutoLimit() + WRITER_BUFFER_SIZE,
+        effectiveVerifyAutoLimit() +
+          effectiveWriteAutoLimit() +
+          WRITER_BUFFER_SIZE,
         12,
       ),
     );
@@ -1771,7 +1769,10 @@ function resolveResumeAiAccessError(
     error instanceof Error ? error.message : String(error)
   ).trim();
   if (!isAiProviderAccessMessage(message)) return null;
-  const unwrapped = message.replace(/^The resume could not be written:\s*/u, "");
+  const unwrapped = message.replace(
+    /^The resume could not be written:\s*/u,
+    "",
+  );
   const clean = isAiProviderAccessMessage(unwrapped) ? unwrapped : message;
   const normalized =
     clean === NO_AI_PROVIDER_REASON ? AI_MODEL_NOT_CONFIGURED_MESSAGE : clean;

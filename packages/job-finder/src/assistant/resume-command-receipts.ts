@@ -6,7 +6,7 @@ import type {
   ResumeChangeResult,
   ResumeDraftSourceRef,
 } from "@nestor/contracts";
-import { diffValues } from "./change-diff";
+import { diffValues } from "../shared/change-diff";
 import { AssistantToolError, type AssistantToolContext } from "./tool-kit";
 
 /** Keep the edit revision ahead of content; provenance repeated on every bullet is not an edit input. */

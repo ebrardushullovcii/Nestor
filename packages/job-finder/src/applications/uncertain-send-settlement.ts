@@ -11,7 +11,7 @@ import {
 import type { SendGuards } from "@nestor/db/job-store";
 import { randomUUID } from "node:crypto";
 
-import { currentSendOutcomes } from "../internal/current-send-outcomes";
+import { currentSendOutcomes } from "../applying/current-send-outcomes";
 
 type ListedSendOutcomeRecord = {
   id?: string;

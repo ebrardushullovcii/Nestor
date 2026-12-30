@@ -1,4 +1,4 @@
-import type { ProfileService } from "../profile-service";
+import type { ProfileService } from "../profile/profile-service";
 
 /** The profile work the assistant runs; each answers with what it did. */
 export type AssistantWorkspaceCommands = Pick<

@@ -6,7 +6,7 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 
-import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
+import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
 import { toResumeJob } from "../resumes/write-resume";
 import { applicationIdentity } from "./application-identity";
 

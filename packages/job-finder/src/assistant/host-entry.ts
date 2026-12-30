@@ -22,4 +22,4 @@ export {
   createScriptedAssistantModelHandle,
 } from "./model-handle";
 export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./grants";
-export { savedResumeDigestMatches } from "../internal/resume-file-integrity";
+export { savedResumeDigestMatches } from "../resumes/resume-file-integrity";

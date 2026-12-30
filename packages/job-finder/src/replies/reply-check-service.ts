@@ -19,7 +19,7 @@ import {
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 import type { JobFinderRepository } from "@nestor/db";
 import { createTrackerStore, type JobStore } from "@nestor/db/job-store";
-import { toApplyLlmClient } from "../internal/agent-application-preparation";
+import { toApplyLlmClient } from "../applying/agent-application-preparation";
 
 /** `ai_usage.purpose` for every model call a reply check makes. */
 export const REPLY_CHECK_USAGE_PURPOSE = "reply_check";
@@ -51,7 +51,11 @@ export interface ReplyCheckServiceDeps {
   now?: () => number;
 }
 
-function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+function plural(
+  count: number,
+  singular: string,
+  pluralForm = `${singular}s`,
+): string {
   return `${count} ${count === 1 ? singular : pluralForm}`;
 }
 
@@ -275,7 +279,10 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
       const candidateName =
         profile.preferredDisplayName?.trim() ||
         profile.fullName?.trim() ||
-        [profile.firstName, profile.lastName].filter(Boolean).join(" ").trim() ||
+        [profile.firstName, profile.lastName]
+          .filter(Boolean)
+          .join(" ")
+          .trim() ||
         null;
 
       // Reply checks run on the apply model but are their own work in usage.
@@ -350,7 +357,8 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
       // Remember a real webmail that opened signed in (never a local replica),
       // and when a check of every sent application last read it.
       const workedMailbox = [lastMailboxUrl, resolvedMailboxUrl].find(
-        (url): url is string => typeof url === "string" && isVerificationMailboxUrl(url),
+        (url): url is string =>
+          typeof url === "string" && isVerificationMailboxUrl(url),
       );
       const coveredAll =
         !options.jobIds?.length ||
@@ -399,7 +407,9 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
         updates: applied.updates,
         // The message identity is hashed, never handed on.
         ambiguous: ambiguous.map(({ candidateJobIds, company, reason }) => ({
-          candidateJobIds, company, reason,
+          candidateJobIds,
+          company,
+          reason,
         })),
       };
     } catch (error) {
@@ -447,11 +457,14 @@ export function createReplyCheckService(deps: ReplyCheckServiceDeps) {
   }
 
   return {
-    checkReplies: function checkReplies(options: CheckRepliesOptions = {}): Promise<CheckRepliesResult> {
+    checkReplies: function checkReplies(
+      options: CheckRepliesOptions = {},
+    ): Promise<CheckRepliesResult> {
       if (closing) {
         return Promise.reject(new Error("Job Finder is closing."));
       }
-      if (options.signal?.aborted) return Promise.reject(new Error("Reply check was stopped."));
+      if (options.signal?.aborted)
+        return Promise.reject(new Error("Reply check was stopped."));
       const scope = JSON.stringify([
         options.mailboxUrl ?? null,
         [...new Set(options.jobIds)].sort((a, b) => a - b),

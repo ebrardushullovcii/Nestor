@@ -37,7 +37,7 @@ Nothing above changes the discovery and source-check loops, which already work t
 
 The loop is source-generic and the same code reads a single-page form, a form split over several screens, and an in-page modal. Form families are proved by fixtures rather than by branches.
 
-Job Finder owns the seam (`packages/job-finder/src/internal/agent-application-preparation.ts`): it installs the prepare-only guard, runs the loop, and turns the result into the application record. Playwright's `Page` does not cross that boundary — whoever owns the browser builds the page hands.
+Job Finder owns the seam (`packages/job-finder/src/applying/agent-application-preparation.ts`): it installs the prepare-only guard, runs the loop, and turns the result into the application record. Playwright's `Page` does not cross that boundary — whoever owns the browser builds the page hands.
 
 The fixed eight-pass script is gone. `packages/browser-runtime/src/playwright-application-flow.ts` keeps only what is still a browser mechanic — the prepare-only mutation guard, the service-worker sentinel, resume byte verification, and the result builder — and shrank from about 5900 lines to about 1900. Its form inspection, grounded-answer resolution, blocker detection and fill routines were replaced by the agent path; the phone-country handling moved up into answer sourcing, where deciding which country a number belongs to is a decision rather than a mechanic.
 

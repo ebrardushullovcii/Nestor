@@ -29,3 +29,27 @@ export const JOB_FINDER_AREAS = {
   search: ["lists"],
   shell: ["activity", "assistant", "browser", "search"],
 };
+
+/**
+ * The package behind the screens (packages/job-finder/src), by job. The same
+ * rules: every folder may use `shared`, and nothing may be reached in a circle.
+ */
+export const JOB_FINDER_CORE_AREAS = {
+  // What every job builds on.
+  shared: [],
+  // Finding jobs and judging them.
+  matching: [],
+  "job-search": [],
+  "job-sites": ["applying", "job-search", "matching"],
+  // The person: their resume file, their profile, a resume per job.
+  "resume-import": [],
+  profile: ["job-sites", "resume-import"],
+  resumes: ["job-search", "resume-import"],
+  // Applying and what comes back.
+  applying: ["resumes"],
+  applications: ["applying", "job-search", "job-sites", "resumes"],
+  replies: ["applying"],
+  "daily-run": ["job-search", "resumes"],
+  // The assistant works with all of them.
+  assistant: ["applications", "job-sites", "matching", "profile", "resumes"],
+};

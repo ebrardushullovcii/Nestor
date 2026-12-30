@@ -1,5 +1,5 @@
-import { buildProfileSetupReviewItems } from "../../internal/profile-setup-review-items";
-import { isFinishedResumeImportRunStatus } from "../../internal/profile-workspace-state";
+import { buildProfileSetupReviewItems } from "../../profile/profile-setup-review-items";
+import { isFinishedResumeImportRunStatus } from "../../profile/profile-workspace-state";
 import { guardResumeEditor } from "../resume-command-receipts";
 import type { AssistantPersonalState } from "../store-reads";
 import { findBulletsOnTwoCards } from "@nestor/ai-providers";
@@ -1220,7 +1220,7 @@ export const undoChangeTool = defineTool({
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     const receipt = input.receiptId
       ? await context.session.getReceipt(input.receiptId)
-      : (await reversibleReceipts())[0] ?? null;
+      : ((await reversibleReceipts())[0] ?? null);
     if (!receipt) {
       if (!input.receiptId) {
         throw new AssistantToolError(

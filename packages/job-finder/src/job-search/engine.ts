@@ -49,7 +49,7 @@ import type { JobSearchContext } from "./types";
 import {
   listingFactsFromPosting,
   readListingInBrowser,
-} from "../internal/browser-listing-read";
+} from "./browser-listing-read";
 import { coalesceScreening } from "./coalesce-screening";
 import {
   createKnownUrlLookupWithDetails,

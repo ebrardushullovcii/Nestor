@@ -8,10 +8,10 @@
         "../../packages/browser-agent/src/index.ts"
       ],
       "@nestor/job-finder/discovery-ordering": [
-        "../../packages/job-finder/src/discovery-ordering.ts"
+        "../../packages/job-finder/src/matching/discovery-ordering.ts"
       ],
       "@nestor/job-finder/discovery-result-bands": [
-        "../../packages/job-finder/src/discovery-result-bands.ts"
+        "../../packages/job-finder/src/matching/discovery-result-bands.ts"
       ],
       "@nestor/job-finder/resume-record-identity": [
         "../../packages/job-finder/src/resume-record-identity.ts"

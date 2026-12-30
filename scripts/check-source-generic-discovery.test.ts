@@ -86,21 +86,21 @@ describe("scan scope and intentional exclusions", () => {
       ),
     ).toBe(true);
     expect(
-      shouldScanSourceFile("packages/job-finder/src/internal/matching.ts"),
+      shouldScanSourceFile("packages/job-finder/src/matching/matching.ts"),
     ).toBe(true);
   });
 
   test("excludes tests, resume- paths, profile- paths, and other packages", () => {
     expect(
-      shouldScanSourceFile("packages/job-finder/src/internal/matching.test.ts"),
+      shouldScanSourceFile("packages/job-finder/src/matching/matching.test.ts"),
     ).toBe(false);
     expect(
       shouldScanSourceFile(
-        "packages/job-finder/src/internal/resume-import-reconciliation.ts",
+        "packages/job-finder/src/resume-import/resume-import-reconciliation.ts",
       ),
     ).toBe(false);
     expect(
-      shouldScanSourceFile("packages/job-finder/src/internal/profile-merge.ts"),
+      shouldScanSourceFile("packages/job-finder/src/resume-import/profile-merge.ts"),
     ).toBe(false);
     expect(
       shouldScanSourceFile(
@@ -123,7 +123,7 @@ describe("scan scope and intentional exclusions", () => {
       shouldScanImportsForFile("packages/job-finder/src/workspace-service.ts"),
     ).toBe(true);
     expect(
-      shouldScanImportsForFile("packages/job-finder/src/internal/matching.ts"),
+      shouldScanImportsForFile("packages/job-finder/src/matching/matching.ts"),
     ).toBe(true);
     expect(
       shouldScanImportsForFile(
@@ -140,7 +140,7 @@ describe("scan scope and intentional exclusions", () => {
       packageNameForPath("packages/browser-runtime/src/runtime-types.ts"),
     ).toBe("browser-runtime");
     expect(
-      packageNameForPath("packages/job-finder/src/internal/matching.ts"),
+      packageNameForPath("packages/job-finder/src/matching/matching.ts"),
     ).toBe("job-finder");
     expect(
       packageNameForPath("packages/contracts/src/discovery.ts"),
@@ -743,7 +743,7 @@ describe("synthetic temp fixture integration", () => {
       const relativePaths = {
         agentSource: "packages/browser-agent/src/agent.ts",
         agentFixtureTest: "packages/browser-agent/src/agent.behavior.test.ts",
-        resumeDomain: "packages/job-finder/src/internal/resume-import-links.ts",
+        resumeDomain: "packages/job-finder/src/resume-import/resume-import-links.ts",
       };
 
       await fs.mkdir(

@@ -1,7 +1,6 @@
 import { readAssistantLiveWork, type AssistantLiveWork } from "./work-state";
-import { buildChangePreview } from "./change-diff";
+import { buildChangePreview } from "../shared/change-diff";
 import { createHash, randomUUID } from "node:crypto";
-
 
 import {
   createTokenCalibrator,
@@ -2186,7 +2185,9 @@ export class AssistantSessionHost {
   }
 
   /** Returns a live activity line for an active background watch when no turn is running. */
-  private activeWatchActivity(conversationId: string): AssistantActivity | null {
+  private activeWatchActivity(
+    conversationId: string,
+  ): AssistantActivity | null {
     for (const watch of this.watches.values()) {
       if (watch.conversationId !== conversationId) continue;
       if (watch.reportedHandoff && !watch.seenWorking) continue;
@@ -3316,9 +3317,7 @@ export class AssistantSessionHost {
         "Recent reversible changes (undo_change by receiptId, newest first):",
       );
       for (const receipt of receipts) {
-        lines.push(
-          `- ${receipt.id}: ${receipt.summary} (${receipt.status})`,
-        );
+        lines.push(`- ${receipt.id}: ${receipt.summary} (${receipt.status})`);
       }
     }
     return lines.join("\n").slice(0, 8_000);

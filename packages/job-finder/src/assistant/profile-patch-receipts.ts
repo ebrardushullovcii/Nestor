@@ -23,7 +23,7 @@ import {
   type JobFinderSettings,
   type AssistantChangeEntry,
 } from "@nestor/contracts";
-import { diffValues } from "./change-diff";
+import { diffValues } from "../shared/change-diff";
 import { AssistantToolError, type AssistantToolContext } from "./tool-kit";
 import type { z } from "zod";
 const at = (value: unknown, path: string[]): unknown =>

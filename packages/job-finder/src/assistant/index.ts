@@ -36,7 +36,7 @@ export {
   executeJobFinderAction,
   type JobFinderActionId,
 } from "./action-registry";
-export { diffValues, undoChangeEntries } from "./change-diff";
+export { diffValues, undoChangeEntries } from "../shared/change-diff";
 export { assistantCommandTools } from "./command-tools";
 export {
   followApplications,

@@ -23,7 +23,7 @@ import {
   buildResumeDraftFromTailoredDraft,
   buildResumeRenderDocument,
   sanitizeResumeDraft,
-} from "../internal/resume-workspace-helpers";
+} from "./resume-workspace-helpers";
 import {
   applyResumeFieldEdits,
   applyResumeLanguage,
@@ -33,10 +33,10 @@ import {
   ResumeTighteningOutputError,
   tightenLocalizedResumeLanguage,
   writeResumeLanguage,
-} from "../internal/resume-workspace-language";
+} from "./resume-workspace-language";
 import { buildResumeWriterReview } from "./resume-writer-review";
-import { extractCleanRoleTitle } from "../internal/resume-workspace-structure";
-import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
+import { extractCleanRoleTitle } from "./resume-workspace-structure";
+import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
 import {
   annotateDraftWithChangeReasons,
   buildAllModesResumeCraftContext,

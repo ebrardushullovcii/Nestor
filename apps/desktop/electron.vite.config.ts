@@ -45,11 +45,11 @@ const liveAssistantPath = path.resolve(
 );
 const jobFinderDiscoveryOrderingPath = path.resolve(
   currentDir,
-  "../../packages/job-finder/src/discovery-ordering.ts",
+  "../../packages/job-finder/src/matching/discovery-ordering.ts",
 );
 const jobFinderDiscoveryResultBandsPath = path.resolve(
   currentDir,
-  "../../packages/job-finder/src/discovery-result-bands.ts",
+  "../../packages/job-finder/src/matching/discovery-result-bands.ts",
 );
 const jobFinderResumeRecordIdentityPath = path.resolve(
   currentDir,
@@ -57,7 +57,7 @@ const jobFinderResumeRecordIdentityPath = path.resolve(
 );
 const jobFinderResumeIdentityPath = path.resolve(
   currentDir,
-  "../../packages/job-finder/src/internal/resume-identity.ts",
+  "../../packages/job-finder/src/resume-import/resume-identity.ts",
 );
 const jobFinderPath = path.resolve(
   currentDir,
@@ -174,7 +174,7 @@ const workspaceAliases = {
   ),
   "@nestor/job-finder/application-preparation-progress": path.resolve(
     currentDir,
-    "../../packages/job-finder/src/internal/application-preparation-progress.ts",
+    "../../packages/job-finder/src/applying/application-preparation-progress.ts",
   ),
   "@nestor/job-finder/assistant-host": path.resolve(
     currentDir,
@@ -182,7 +182,7 @@ const workspaceAliases = {
   ),
   "@nestor/job-finder/profile-service": path.resolve(
     currentDir,
-    "../../packages/job-finder/src/profile-service.ts",
+    "../../packages/job-finder/src/profile/profile-service.ts",
   ),
   "@nestor/job-finder/needs-you": path.resolve(
     currentDir,
@@ -201,15 +201,15 @@ const workspaceAliases = {
 const mainWorkspaceAliases = {
   "@nestor/job-finder/company-openings": path.resolve(
     currentDir,
-    "../../packages/job-finder/src/company-openings.ts",
+    "../../packages/job-finder/src/job-search/company-openings.ts",
   ),
   "@nestor/job-finder/discovery-cpu": path.resolve(
     currentDir,
-    "../../packages/job-finder/src/discovery-cpu.ts",
+    "../../packages/job-finder/src/job-sites/discovery-cpu.ts",
   ),
   "@nestor/job-finder/resume-computation": path.resolve(
     currentDir,
-    "../../packages/job-finder/src/resume-computation.ts",
+    "../../packages/job-finder/src/resumes/resume-computation.ts",
   ),
   ...workspaceAliases,
 };

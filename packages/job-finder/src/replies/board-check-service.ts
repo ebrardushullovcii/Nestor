@@ -20,8 +20,8 @@ import {
   type BoardCheckTarget,
   type JobStore,
 } from "@nestor/db/job-store";
-import { toApplyLlmClient } from "../internal/agent-application-preparation";
-import { REPLY_CHECK_INTERVAL_MS } from "../reply-check-scheduler";
+import { toApplyLlmClient } from "../applying/agent-application-preparation";
+import { REPLY_CHECK_INTERVAL_MS } from "./reply-check-scheduler";
 import type { ReplyCheckServiceDeps } from "./reply-check-service";
 
 export const BOARD_CHECK_INTERVAL_MS = REPLY_CHECK_INTERVAL_MS;
@@ -49,7 +49,10 @@ function abortErrorFor(signal: AbortSignal): Error {
   return new Error(reason);
 }
 
-function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function waitWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
   if (signal.aborted) return Promise.reject(abortErrorFor(signal));
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(abortErrorFor(signal));
@@ -61,7 +64,11 @@ function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
       },
       (error: unknown) => {
         signal.removeEventListener("abort", onAbort);
-        reject(error instanceof Error ? error : new Error("Board check failed.", { cause: error }));
+        reject(
+          error instanceof Error
+            ? error
+            : new Error("Board check failed.", { cause: error }),
+        );
       },
     );
   });
@@ -78,7 +85,10 @@ function sanitizeBoardError(error: unknown): string {
 function validSavedHistoryUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const parsed = URL.parse(raw);
-  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+  ) {
     return null;
   }
   return parsed.toString();

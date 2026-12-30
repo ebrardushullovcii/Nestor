@@ -8,7 +8,7 @@ import {
   withModelUsageContext,
 } from "@nestor/ai-providers";
 import { traceEvent } from "@nestor/core/run-trace";
-import { APP_AI_ACCESS } from "../internal/ai-access-watch";
+import { APP_AI_ACCESS } from "../shared/ai-access-watch";
 import {
   createJobSitesStore,
   createSearchSourcesStore,
@@ -53,7 +53,11 @@ import type {
   JobSearchRunner,
   JobSearchRunnerDeps,
 } from "./types";
-import type { FitQueue, PendingRateLimitContinuation, ActiveSearch } from "./search-run-state";
+import type {
+  FitQueue,
+  PendingRateLimitContinuation,
+  ActiveSearch,
+} from "./search-run-state";
 
 /** How long site progress gathers before it commits in one write. */
 const SOURCE_WRITE_GATHER_MS = 200;
@@ -447,9 +451,9 @@ export function createJobSearchRunner(
         const row = deps.store.getJobForFit(id);
         return Boolean(
           row &&
-            row.fitStale &&
-            (row.facts.employerPageLocation ||
-              row.facts.activeFeedEvidence?.absentFromLatestCompleteRead),
+          row.fitStale &&
+          (row.facts.employerPageLocation ||
+            row.facts.activeFeedEvidence?.absentFromLatestCompleteRead),
         );
       });
     if (
@@ -2257,7 +2261,8 @@ export function createJobSearchRunner(
         const pass = runner.scoreUnscored();
         const revision = recovery?.revision ?? deps.store.fitRevision();
         await abortable(pass, signal);
-        if (fitRequestRejected) throw new Error(NESTOR_REQUEST_REJECTED_MESSAGE);
+        if (fitRequestRejected)
+          throw new Error(NESTOR_REQUEST_REJECTED_MESSAGE);
         if (recoveryError) throw new Error(recoveryError);
         if (fitLifetime.signal.aborted || fitRefused)
           throw new Error("Fit scoring did not finish. Saved jobs are kept.");

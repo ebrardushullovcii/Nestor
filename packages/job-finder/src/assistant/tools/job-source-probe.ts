@@ -29,7 +29,7 @@ import {
 import {
   collectPublicProviderJobs,
   inferSourceIntelligenceFromTarget,
-} from "../../internal/workspace-source-intelligence";
+} from "../../job-sites/workspace-source-intelligence";
 
 interface SourceJob {
   title: string;
@@ -693,7 +693,8 @@ async function probePublicAtsFeed(
     if (!listsOnlyActiveOpeningsForUrl(input.canonicalUrl)) {
       return null;
     }
-    const endpoint = publicBoardFeedUrl(input.canonicalUrl) ?? input.canonicalUrl;
+    const endpoint =
+      publicBoardFeedUrl(input.canonicalUrl) ?? input.canonicalUrl;
     const collectAdapterFeed = async (): Promise<ProbeEvidence> => {
       try {
         const inventory = await collectPublicFeed({
@@ -710,7 +711,11 @@ async function probePublicAtsFeed(
             canonicalUrl: input.canonicalUrl,
             evidence: "feed",
             activeFeedVerified: false,
-            feed: { url: null, statusCode: null, warning: "No public feed matched." },
+            feed: {
+              url: null,
+              statusCode: null,
+              warning: "No public feed matched.",
+            },
             reachable: false,
             statusCode: null,
             detectedProvider: atsProviderForUrl(input.canonicalUrl),
@@ -728,14 +733,19 @@ async function probePublicAtsFeed(
             card.providerFacts?.location || card.locationHint || null;
           const cardUrl =
             JobSiteSchema.shape.url.safeParse(card.url).data ?? null;
-          if (input.selection && cardUrl && input.selection.get(cardUrl) === null) {
+          if (
+            input.selection &&
+            cardUrl &&
+            input.selection.get(cardUrl) === null
+          ) {
             const parsed = JobPostingSchema.safeParse({
               source: "target_site",
               sourceJobId: card.sourceJobId ?? cardUrl,
               canonicalUrl: cardUrl,
               applicationUrl: card.providerFacts?.applyUrl ?? cardUrl,
               title: card.title,
-              company: company || input.boardLabel?.trim() || "Unknown employer",
+              company:
+                company || input.boardLabel?.trim() || "Unknown employer",
               location: location || "Unknown",
               workMode: card.providerFacts?.workModes ?? [],
               applyPath: "unknown",
@@ -811,11 +821,7 @@ async function probePublicAtsFeed(
       }
     };
     if (!input.read) return collectAdapterFeed();
-    const result = await input.read(
-      "feed",
-      endpoint,
-      collectAdapterFeed,
-    );
+    const result = await input.read("feed", endpoint, collectAdapterFeed);
     return { ...result, url: input.rawUrl, canonicalUrl: input.canonicalUrl };
   }
   const collectFeed = async (): Promise<ProbeEvidence> => {
@@ -1274,7 +1280,8 @@ export async function readSourceOpenings(input: {
       if (probe.antiBotDetected || probe.feed?.warning)
         failures.set(
           url,
-          probe.feed?.warning || "The site returned an incomplete list. Try checking again.",
+          probe.feed?.warning ||
+            "The site returned an incomplete list. Try checking again.",
         );
       continue;
     }

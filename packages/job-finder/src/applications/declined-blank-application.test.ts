@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   runAgentApplicationPreparation,
   type ApplyPreparationInput,
-} from "../internal/agent-application-preparation";
+} from "../applying/agent-application-preparation";
 import { createSeed } from "../test-fixtures";
 
 const PAGE_URL = "https://careers.example.test/jobs/jane/apply";
@@ -177,7 +177,8 @@ test.each(["autonomous_submit", "confirm_before_submit"] as const)(
                     reason,
                     employerPageLocation: {
                       pageUrl: PAGE_URL,
-                      quote: "This position requires legal residence in Canada.",
+                      quote:
+                        "This position requires legal residence in Canada.",
                     },
                   }),
                 },

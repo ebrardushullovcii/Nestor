@@ -1,5 +1,5 @@
-import { isProvisionalMatchAssessment } from "../../discovery-ordering";
-import { getFitEvidenceDepth } from "../../discovery-result-bands";
+import { isProvisionalMatchAssessment } from "../../matching/discovery-ordering";
+import { getFitEvidenceDepth } from "../../matching/discovery-result-bands";
 import type {
   ApplicationRecord,
   ApplicationCrmInterview,

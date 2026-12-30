@@ -50,7 +50,7 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 
-import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
+import { APP_AI_ACCESS, type AiAccessWatch } from "../shared/ai-access-watch";
 import { isFactuallyStaleDailyCandidate } from "./candidate-freshness";
 import { resumeWriterWaitingForProfile } from "../resumes/resume-writer-profile-wait";
 
@@ -502,7 +502,8 @@ export function createDailyRunScheduler(
   const syncApplyingActivity = (run: ActiveRun): void => {
     const control = activityControlStore.read();
     run.activityPauseReason = control.paused
-      ? control.reason || "Background work is paused. Resume it in Browser, here or with the assistant, wherever you paused it."
+      ? control.reason ||
+        "Background work is paused. Resume it in Browser, here or with the assistant, wherever you paused it."
       : null;
     if (run.paused) return;
     if (control.paused) releasePowerSaveBlocker();
@@ -933,8 +934,7 @@ export function createDailyRunScheduler(
   const isBlockedPreGateDecision = (
     decision: DailyRunPreGateDecision,
   ): boolean =>
-    decision === "site_quota_cooldown" ||
-    decision === "employer_pacing_limit";
+    decision === "site_quota_cooldown" || decision === "employer_pacing_limit";
 
   const eligibleJobs = (
     settings: JobFinderSettings,
@@ -1022,8 +1022,14 @@ export function createDailyRunScheduler(
         queuedThisCycle: [...run.cycleJobIds],
       });
 
-      const waveBudget = cap === null ? Number.POSITIVE_INFINITY :
-        remainingSlots(cap, settings.applicationAutomationMode ?? DEFAULT_APPLICATION_APPLY_MODE);
+      const waveBudget =
+        cap === null
+          ? Number.POSITIVE_INFINITY
+          : remainingSlots(
+              cap,
+              settings.applicationAutomationMode ??
+                DEFAULT_APPLICATION_APPLY_MODE,
+            );
 
       if (waveBudget <= 0) {
         // Daily send cap is already reached: classify deferred candidates without
@@ -1055,7 +1061,10 @@ export function createDailyRunScheduler(
           selected.push(candidate.id);
         } else if (decision === "employer_reserved") {
           waitingForQueue.add(candidate.id);
-        } else if (!candidate.refreshOnly && isBlockedPreGateDecision(decision)) {
+        } else if (
+          !candidate.refreshOnly &&
+          isBlockedPreGateDecision(decision)
+        ) {
           blocked++;
         }
       }
@@ -1070,14 +1079,13 @@ export function createDailyRunScheduler(
       const prospectiveFound = selected
         .filter((id) => !refreshedStale.has(id))
         .map((id) => store.getJob(id))
-        .filter(
-          (job): job is JobDetail =>
-            Boolean(
-              job &&
-              job.stage === "found" &&
-              !job.fitStale &&
-              job.fitScore !== null,
-            ),
+        .filter((job): job is JobDetail =>
+          Boolean(
+            job &&
+            job.stage === "found" &&
+            !job.fitStale &&
+            job.fitScore !== null,
+          ),
         );
       if (prospectiveFound.length) {
         const fitContextKey = dailyRunStore.fitContextFingerprint();
@@ -1568,7 +1576,11 @@ export function createDailyRunScheduler(
         } else if (wasAiAccountOnly && run.phaseBeforePause === "applying") {
           await pauseApplications(run, reason);
         } else if (wasSuspendActivity) {
-          await relabelSchedulerActivityPause(run, SUSPEND_PAUSE_REASON, reason);
+          await relabelSchedulerActivityPause(
+            run,
+            SUSPEND_PAUSE_REASON,
+            reason,
+          );
         }
         emitState();
       } else if (source === "ai_account") {

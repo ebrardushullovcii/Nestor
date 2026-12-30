@@ -14,43 +14,82 @@ import {
   shortestLoop,
   sourceFiles,
 } from "./feature-structure.mjs";
-import { JOB_FINDER_AREAS } from "./job-finder-areas.mjs";
+import {
+  JOB_FINDER_AREAS,
+  JOB_FINDER_CORE_AREAS,
+} from "./job-finder-areas.mjs";
 
 /**
- * Job Finder's structure rules for the renderer, the part ESLint can't see:
- * one folder per screen or job, which folders may use which, no file circles
- * and nothing exported that no one uses. The same rules as Live Assistant's.
+ * Job Finder's structure rules, the part ESLint can't see: one folder per
+ * screen or job, which folders may use which, no file circles and nothing
+ * exported that no one uses. The same rules as Live Assistant's.
  */
 const FEATURES = "apps/desktop/src/renderer/src/features/";
-const ROOT = `${FEATURES}job-finder/`;
+/** The screens, and the package behind them. */
+const PLACES = [
+  {
+    root: `${FEATURES}job-finder/`,
+    areas: JOB_FINDER_AREAS,
+    home: FEATURES,
+    // Every screen folder sits right under the root.
+    rootFiles: [],
+    subfolders: [],
+    withTests: false,
+  },
+  {
+    root: "packages/job-finder/src/",
+    areas: JOB_FINDER_CORE_AREAS,
+    home: "packages/job-finder/src/",
+    // The package's entry points and the made-up data its tests share.
+    rootFiles: [
+      "index.ts",
+      "job-commands.ts",
+      "tracker-commands.ts",
+      "resume-record-identity.ts",
+      "source-instruction-review.ts",
+      "test-fixtures.ts",
+    ],
+    subfolders: ["assistant/tools"],
+    // Its tests check single rules (sends, identity, merging) from outside.
+    withTests: true,
+  },
+];
 
-const areaOf = (file) => file.slice(ROOT.length).split("/")[0];
+const areaOf = (place, file) => file.slice(place.root.length).split("/")[0];
 
-function checkLayout(file) {
-  const parts = file.slice(ROOT.length).split("/");
+function checkLayout(place, file) {
+  const inside = file.slice(place.root.length);
+  const parts = inside.split("/");
   const problems = [];
-  if (!KEBAB_FILE.test(parts.at(-1)))
+  if (!KEBAB_FILE.test(parts.at(-1).replace(".test-support.", ".")))
     problems.push(`${file}: file names are kebab-case .ts/.tsx`);
-  if (parts.length !== 2 || !(parts[0] in JOB_FINDER_AREAS))
+  const folder = parts.slice(0, -1).join("/");
+  if (
+    !(folder in place.areas) &&
+    !place.subfolders.includes(folder) &&
+    !place.rootFiles.includes(inside)
+  )
     problems.push(`${file}: not in a folder of scripts/job-finder-areas.mjs`);
   return problems;
 }
 
-function checkImports(file, text) {
-  const from = areaOf(file);
+function checkImports(place, file, text) {
+  if (place.rootFiles.includes(file.slice(place.root.length))) return [];
+  const from = areaOf(place, file);
   const problems = [];
   for (const specifier of importsOf(text)) {
     const target = resolveImport(file, specifier);
-    if (!target?.startsWith(FEATURES)) continue;
-    if (!target.startsWith(ROOT)) {
+    if (!target?.startsWith(place.home)) continue;
+    if (!target.startsWith(place.root)) {
       problems.push(
         `${file}: imports another feature (${specifier}); share it from components/ or lib/`,
       );
       continue;
     }
-    const to = areaOf(target);
+    const to = areaOf(place, target);
     if (to === from || to === "shared") continue;
-    if (!JOB_FINDER_AREAS[from]?.includes(to))
+    if (isTest(file) && place.rootFiles.includes(`${to}.ts`)) continue;
+    if (!place.areas[from]?.includes(to))
       problems.push(
         `${file}: ${from} may not use ${to}; move what both need to a folder both may use`,
       );
@@ -62,18 +101,16 @@ function checkExports(file, text, index) {
   const problems = [];
   if (/^export\s+default\b/m.test(text))
     problems.push(`${file}: no default exports`);
-  if (isTest(file)) return problems;
+  if (isTest(file) || /test-(fixtures|support)\.ts$/.test(file))
+    return problems;
   for (const name of declaredExports(text))
     if (!index.some((entry) => entry.file !== file && entry.words.has(name)))
       problems.push(`${file}: ${name} is exported but nothing else uses it`);
   return problems;
 }
 
-/** Every structure problem in Job Finder's screens; empty when they conform. */
-export function checkJobFinderStructure(rootDir) {
-  const files = sourceFiles(rootDir);
-  const index = identifierIndex(rootDir, files);
-  const own = files.filter((file) => file.startsWith(ROOT));
+function checkPlace(place, rootDir, files, index) {
+  const own = files.filter((file) => file.startsWith(place.root));
   const texts = new Map(
     own.map((file) => [file, readFileSync(path.join(rootDir, file), "utf8")]),
   );
@@ -85,11 +122,24 @@ export function checkJobFinderStructure(rootDir) {
         `${shortestLoop(graph, cycle).join(" -> ")}: files import each other in a circle`,
     ),
     ...[...texts].flatMap(([file, text]) => [
-      ...checkLayout(file),
-      ...checkImports(file, text),
+      ...checkLayout(place, file),
+      ...checkImports(place, file, text),
       ...checkExports(file, text, index),
     ]),
   ];
+}
+
+/** Every structure problem in Job Finder; empty when it conforms. */
+export function checkJobFinderStructure(rootDir) {
+  const files = sourceFiles(rootDir);
+  return PLACES.flatMap((place) =>
+    checkPlace(
+      place,
+      rootDir,
+      files,
+      identifierIndex(rootDir, files, { withTests: place.withTests }),
+    ),
+  );
 }
 
 if (isStartedDirectly(import.meta.url)) {
@@ -98,7 +148,10 @@ if (isStartedDirectly(import.meta.url)) {
     path.resolve(import.meta.dirname, ".."),
   ).filter(
     (problem) =>
-      !only.length || only.some((area) => problem.includes(`${ROOT}${area}/`)),
+      !only.length ||
+      only.some((area) =>
+        PLACES.some((place) => problem.includes(`${place.root}${area}/`)),
+      ),
   );
   reportStructure("Job Finder", problems);
 }

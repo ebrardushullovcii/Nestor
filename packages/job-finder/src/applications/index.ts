@@ -6,14 +6,14 @@ export {
   type ApplicationServiceDeps,
 } from "./application-service";
 
-export { describeSavedFormAnswer } from "./questions";
+export { describeSavedFormAnswer } from "../applying/questions";
 export { createNeedsYouCommandRunner } from "./needs-you-commands";
 export {
   loadOriginalResumeBytes,
   isReadyJobResumeIdentity,
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
-} from "./resume-artifacts";
+} from "../applying/resume-artifacts";
 export {
   reopenConfirmedSend,
   REOPENED_FOR_CHECK_REASON,
@@ -42,6 +42,6 @@ export {
   type PreparedApplicationSnapshot,
   type PreparedTabLivenessProbe,
   type VerifiedResumeArtifactCheck,
-} from "./prepared-application-snapshot";
+} from "../applying/prepared-application-snapshot";
 // The job's own letter in Shortlisted, by the writer Apply's letters use.
-export { writeJobCoverLetter } from "../internal/agent-application-preparation";
+export { writeJobCoverLetter } from "../applying/agent-application-preparation";

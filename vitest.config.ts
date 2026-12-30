@@ -132,7 +132,7 @@ export default defineConfig({
       ),
       "@nestor/job-finder/application-preparation-progress": path.resolve(
         currentDir,
-        "packages/job-finder/src/internal/application-preparation-progress.ts",
+        "packages/job-finder/src/applying/application-preparation-progress.ts",
       ),
       "@nestor/job-finder/assistant-host": path.resolve(
         currentDir,
@@ -140,23 +140,23 @@ export default defineConfig({
       ),
       "@nestor/job-finder/profile-service": path.resolve(
         currentDir,
-        "packages/job-finder/src/profile-service.ts",
+        "packages/job-finder/src/profile/profile-service.ts",
       ),
       "@nestor/job-finder/company-openings": path.resolve(
         currentDir,
-        "packages/job-finder/src/company-openings.ts",
+        "packages/job-finder/src/job-search/company-openings.ts",
       ),
       "@nestor/job-finder/discovery-cpu": path.resolve(
         currentDir,
-        "packages/job-finder/src/discovery-cpu.ts",
+        "packages/job-finder/src/job-sites/discovery-cpu.ts",
       ),
       "@nestor/job-finder/discovery-ordering": path.resolve(
         currentDir,
-        "packages/job-finder/src/discovery-ordering.ts",
+        "packages/job-finder/src/matching/discovery-ordering.ts",
       ),
       "@nestor/job-finder/discovery-result-bands": path.resolve(
         currentDir,
-        "packages/job-finder/src/discovery-result-bands.ts",
+        "packages/job-finder/src/matching/discovery-result-bands.ts",
       ),
       "@nestor/job-finder/resume-record-identity": path.resolve(
         currentDir,
@@ -164,7 +164,7 @@ export default defineConfig({
       ),
       "@nestor/job-finder/resume-identity": path.resolve(
         currentDir,
-        "packages/job-finder/src/internal/resume-identity.ts",
+        "packages/job-finder/src/resume-import/resume-identity.ts",
       ),
       "@nestor/job-finder": path.resolve(
         currentDir,

@@ -19,7 +19,7 @@ export const APPLY_EVAL_GROUPS = Object.freeze({
   ],
   uploads: [
     "packages/browser-runtime/src/mutation-response.test.ts",
-    "packages/job-finder/src/applications/verified-upload-receipts.test.ts",
+    "packages/job-finder/src/applying/verified-upload-receipts.test.ts",
   ],
   "needs-you": [
     "packages/job-finder/src/applications/declined-blank-application.test.ts",
@@ -30,8 +30,8 @@ export const APPLY_EVAL_GROUPS = Object.freeze({
     "packages/contracts/src/stored-json.test.ts",
     "packages/browser-agent/src/apply/send-step-receipts.test.ts",
     "packages/job-finder/src/applications/uncertain-send-settlement.test.ts",
-    "packages/job-finder/src/internal/application-submission-orchestrator.test.ts",
-    "packages/job-finder/src/internal/application-submission-runtime.test.ts",
+    "packages/job-finder/src/applying/application-submission-orchestrator.test.ts",
+    "packages/job-finder/src/applying/application-submission-runtime.test.ts",
     "packages/db/src/application-authority-repository.test.ts",
     "packages/db/src/job-store/send-history.test.ts",
     "packages/db/src/job-store/sent-postings.test.ts",
@@ -42,8 +42,8 @@ export const APPLY_EVAL_GROUPS = Object.freeze({
   ],
   blocked: [
     "apps/desktop/src/main/routes/job-finder-authority.test.ts",
-    "packages/job-finder/src/internal/apply-submission-handoff.test.ts",
-    "packages/job-finder/src/internal/apply-authority-resolution.test.ts",
+    "packages/job-finder/src/applying/apply-submission-handoff.test.ts",
+    "packages/job-finder/src/applying/apply-authority-resolution.test.ts",
   ],
 });
 

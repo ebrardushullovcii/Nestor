@@ -122,7 +122,7 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
   application observation/exact-one-action hands only to main-process
   composition. Job Finder owns the authority/preflight/idempotency policy around
   those mechanics in
-  `packages/job-finder/src/internal/application-submission-runtime.ts`, called
+  `packages/job-finder/src/applying/application-submission-runtime.ts`, called
   by the application service. The explicit main-only subpath also exports this
   seam. Click and request facts alone cannot prove `submitted`; browser hands
   must observe an employer confirmation

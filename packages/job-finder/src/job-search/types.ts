@@ -14,7 +14,7 @@ import type {
 import type { JobStore } from "@nestor/db/job-store";
 
 import type { JobSearchEngine } from "./engine";
-import type { AiAccessWatch } from "../internal/ai-access-watch";
+import type { AiAccessWatch } from "../shared/ai-access-watch";
 
 export interface JobSearchContext {
   browserPermissions?: BrowserAgentPermissions;
