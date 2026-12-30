@@ -42,7 +42,7 @@ Four named height tiers only: **`xs`** (`24px` / `12px`), **`toolbar` / `sm` / `
 | **D3** | **Truncated copy tooltips:** provide hover `title` or tooltip on any intentionally truncated label. |
 | **D4** | **Non-displacing notices:** inline notices expand in an anchored overlay without displacing primary content (`Shortlisted` resume paper keeps `>= 55%` viewport height at `1280×720+`). |
 
-## C1–C4 Visual Calm & Density
+## C1–C7 Visual Calm & Density
 
 | ID | Rule |
 | --- | --- |
@@ -50,6 +50,9 @@ Four named height tiers only: **`xs`** (`24px` / `12px`), **`toolbar` / `sm` / `
 | **C2** | **Neutral warning surfaces:** render inline notices on neutral `--surface-panel` / `--surface-well` with a `6px` `--warning-text` dot or `2px` left accent bar + `text-foreground`. Reserve `--warning-surface` strictly for compact badges and count pills. |
 | **C3** | **Status bar budget:** max 1 calm status bar per region (fold additional notices into `+N more`); never stack or nest warning fills. |
 | **C4** | **CTA & toolbar budget:** max 1 visible filled `variant="primary"` CTA per visible main/detail pane region; max 2 toolbar rows at `1280×720` (`[data-resume-toolbar-row="actions"]` stays single-row and never wraps). |
+| **C5** | **Quiet buttons:** a secondary button is `variant="soft"` (a grey wash, no line around it) in both modules; `ghost` for tools inside a toolbar or row. Lines are for what you type or choose in (inputs, selects) and for cards. |
+| **C6** | **Few things at once:** what a person needs on every job stays in view; rare actions go in the row's or toolbar's `⋯` menu (`shared/action-menu.tsx`). Moving one there never removes it, its name or its shortcut. |
+| **C7** | **One card, one day name:** content cards use the panel surface (`surface-panel-shell` or `bg-card`), never the page's own grey; days read "Today", "Tomorrow", "Yesterday" or the date (`lib/day-names.ts`), the same in both modules. |
 
 ## X1–X2 Cross-Module Ownership
 

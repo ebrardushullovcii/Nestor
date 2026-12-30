@@ -16,32 +16,11 @@ import {
   ItemTitle,
 } from "@renderer/components/ui/item";
 import { cn } from "@renderer/lib/cn";
+import { dayHeading, dayName } from "@renderer/lib/day-names";
 import { formatDate, formatTime } from "@renderer/lib/format-date";
 import { CallTitle, LIST_ROW } from "./call-title";
 import { entryKey, isPastToday } from "./round-entries";
 
-const NEAR_DAYS: Record<number, string> = {
-  [-1]: "Yesterday",
-  0: "Today",
-  1: "Tomorrow",
-};
-
-/**
- * Worded as Job Finder's Schedule names its days: "Today" with "Mon Dec 21"
- * muted beside it, otherwise "Thursday" with "Dec 24" ("Jan 8, 2027" outside
- * this year). Both keys are local start-of-day timestamps.
- */
-function dayHeading(key: number, today: number) {
-  const date = new Date(key);
-  const detail = formatDate(date, new Date(today));
-  const near = NEAR_DAYS[Math.round((key - today) / 86_400_000)];
-  if (near) {
-    const weekday = date.toLocaleDateString(undefined, { weekday: "short" });
-    return { label: near, detail: `${weekday} ${detail}` };
-  }
-  const weekday = date.toLocaleDateString(undefined, { weekday: "long" });
-  return { label: weekday, detail };
-}
 function InterviewRow({
   entry,
   nav,
@@ -74,7 +53,7 @@ function InterviewRow({
           >
             {dated ? (
               <span className="block text-foreground-soft">
-                {formatDate(dueAt)}
+                {dayName(new Date(dueAt), new Date(nav.schedule.now))}
               </span>
             ) : null}
             {formatTime(dueAt)}
@@ -162,7 +141,7 @@ export function Agenda({
 }) {
   const { days, upcoming, past, waiting, today, query } = nav.schedule;
   const group = (key: number) => {
-    const heading = dayHeading(key, today);
+    const heading = dayHeading(new Date(key), new Date(today));
     return (
       <RoundGroup
         key={key}
