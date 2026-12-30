@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 /** Kept clear after the item, so its focus ring is not cut at the row's edge. */
 const FOCUS_RING_PX = 4;
@@ -48,7 +49,9 @@ export function useRowEndRoom(itemKey: string | number = "") {
       observer.current = null;
       slot.current = el;
       if (!el) return;
-      observer.current = new ResizeObserver(measure);
+      // Answered before this frame is painted, so a row that just got
+      // narrower never shows the item cut off, however busy the app is.
+      observer.current = new ResizeObserver(() => flushSync(measure));
       observer.current.observe(el);
       if (item.current) observer.current.observe(item.current);
       measure();

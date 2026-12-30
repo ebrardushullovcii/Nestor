@@ -9,7 +9,7 @@ import type { JobStageCounts, LaunchContext } from "@nestor/contracts";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useJobFinderShellShortcuts } from "./use-job-finder-shell-shortcuts";
-import { useHistoryNavigationShortcuts } from "./use-history-navigation-shortcuts";
+import { useHistoryNavigationShortcuts } from "@renderer/components/workspace/use-history-navigation-shortcuts";
 
 import { WorkspaceFrame } from "@renderer/components/workspace/workspace-frame";
 import { ShellSidebar } from "./shell-sidebar";

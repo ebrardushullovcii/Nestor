@@ -65,6 +65,12 @@ export function ShortcutGuide(props: {
                 scope: "When you’re not typing, in a wide window",
                 combos: [shortcutKeys("CmdOrCtrl+B", platform)],
               },
+              {
+                rowId: "back",
+                label: "Back to the previous screen",
+                scope: "When you’re not typing",
+                combos: [[platform === "darwin" ? "⌥" : "Alt", "←"]],
+              },
             ],
           },
           ...SHORTCUT_GROUPS.map(({ title, actions }) => ({

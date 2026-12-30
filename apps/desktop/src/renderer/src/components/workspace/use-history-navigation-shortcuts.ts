@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import {
   isEditableShortcutTarget,
   isImeComposingEvent,
-} from "../shared/job-finder-shortcuts";
+} from "@renderer/lib/shortcut-events";
 
 /** `MouseEvent.button` values of the mouse's side buttons. */
 const MOUSE_BACK_BUTTON = 3;
@@ -36,9 +36,11 @@ function historyStepForMouseButton(button: number): -1 | 1 | null {
 /**
  * The mouse's back and forward buttons and Alt+Left / Alt+Right move between
  * screens like a browser. Keys inside text fields keep their text meaning.
+ * With `mouse: false` the side buttons are left to the window itself.
  */
 export function useHistoryNavigationShortcuts(
   onStep: (step: -1 | 1) => void,
+  { mouse = true }: { mouse?: boolean } = {},
 ): void {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -62,6 +64,8 @@ export function useHistoryNavigationShortcuts(
       onStep(step);
     };
     document.addEventListener("keydown", handleKeyDown);
+    if (!mouse)
+      return () => document.removeEventListener("keydown", handleKeyDown);
     window.addEventListener("mousedown", handleMouseDown);
     window.addEventListener("mouseup", handleMouseUp);
     return () => {
@@ -69,5 +73,5 @@ export function useHistoryNavigationShortcuts(
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("mouseup", handleMouseUp);
     };
-  }, [onStep]);
+  }, [mouse, onStep]);
 }

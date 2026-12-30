@@ -131,7 +131,7 @@ export function JobFinderUnsavedChangesDialog(props: {
             disabled={save === "saving"}
             onClick={stay}
             type="button"
-            variant="secondary"
+            variant="soft"
           >
             Stay on this page
           </Button>
