@@ -192,129 +192,14 @@ function inferProofField(item: ProfileSetupReviewItem): string {
 export function getReviewItemScrollTargetId(
   item: ProfileSetupReviewItem,
 ): string | null {
-  if (item.target.domain === "identity") {
-    switch (item.target.key) {
-      case "summary":
-        return "profile-setup-field-identity-professional-summary";
-      case "fullName":
-      case "firstName":
-        return "profile-setup-field-identity-first-name";
-      case "middleName":
-        return "profile-setup-field-identity-middle-name";
-      case "lastName":
-        return "profile-setup-field-identity-last-name";
-      case "headline":
-        return "profile-setup-field-identity-headline";
-      case "currentLocation":
-      case "currentCity":
-        return "profile-setup-field-identity-city";
-      case "currentRegion":
-        return "profile-setup-field-identity-region";
-      case "currentCountry":
-        return "profile-setup-field-identity-country";
-      case "streetAddress":
-        return "profile-setup-field-identity-street-address";
-      case "postalCode":
-        return "profile-setup-field-identity-postal-code";
-      case "timeZone":
-        return "profile-setup-field-identity-time-zone";
-      case "dateOfBirth":
-        return "profile-setup-field-identity-date-of-birth";
-      case "citizenshipCountries":
-        return "profile-setup-field-identity-citizenship";
-      case "contactPath":
-      case "email":
-        return "profile-setup-field-identity-email";
-      case "secondaryEmail":
-        return "profile-setup-field-identity-secondary-email";
-      case "phone":
-        return "profile-setup-field-identity-phone";
-      case "backupPhone":
-        return "profile-setup-field-identity-backup-phone";
-      case "portfolioUrl":
-      case "personalWebsiteUrl":
-        return "profile-setup-field-identity-website";
-      case "githubUrl":
-        return "profile-setup-field-identity-github-url";
-      case "linkedinUrl":
-        return "profile-setup-field-identity-linkedin-url";
-      case "yearsExperience":
-        return "profile-setup-field-identity-years-experience";
-    }
-  }
-
-  if (item.target.domain === "narrative") {
-    switch (item.target.key) {
-      case "professionalStory":
-        return "profile-setup-field-narrative-professional-story";
-      case "nextChapterSummary":
-        return "profile-setup-field-narrative-next-chapter";
-      case "careerTransitionSummary":
-        return "profile-setup-field-narrative-career-transition";
-      case "differentiators":
-        return "profile-setup-field-narrative-differentiators";
-      case "motivationThemes":
-        return "profile-setup-field-narrative-motivation-themes";
-    }
-  }
-
-  if (item.target.domain === "answer_bank") {
-    switch (item.target.key) {
-      case "availability":
-        return "profile-setup-field-answer-bank-availability";
-      case "visaSponsorship":
-        return "profile-setup-field-answer-bank-visa-sponsorship";
-      case "relocation":
-        return "profile-setup-field-answer-bank-relocation";
-      case "selfIntroduction":
-        return "profile-setup-field-answer-bank-self-introduction";
-      case "careerTransition":
-        return "profile-setup-field-answer-bank-career-transition";
-    }
-  }
-
-  if (item.target.domain === "application_identity") {
-    switch (item.target.key) {
-      case "preferredEmail":
-        return "profile-setup-field-application-identity-preferred-email";
-      case "preferredPhone":
-        return "profile-setup-field-application-identity-preferred-phone";
-      case "preferredLinkUrls":
-        return "profile-setup-field-application-identity-preferred-links";
-    }
-  }
-
-  if (item.target.domain === "work_eligibility") {
-    switch (item.target.key) {
-      case "authorizedWorkCountries":
-        return "profile-setup-field-eligibility-authorized-work-countries";
-      case "requiresVisaSponsorship":
-        return "profile-setup-field-eligibility-requires-visa-sponsorship";
-      case "remoteEligible":
-        return "profile-setup-field-eligibility-remote-eligible";
-      case "willingToRelocate":
-        return "profile-setup-field-eligibility-willing-to-relocate";
-      case "willingToTravel":
-        return "profile-setup-field-eligibility-willing-to-travel";
-      case "availableStartDate":
-        return "profile-setup-field-eligibility-available-start-date";
-    }
-  }
-
-  if (item.target.domain === "search_preferences") {
-    switch (item.target.key) {
-      case "targetRoles":
-        return "profile-setup-field-search-preferences-target-roles";
-      case "locations":
-        return "profile-setup-field-search-preferences-locations";
-      case "workModes":
-        return "profile-setup-field-search-preferences-work-modes";
-      case "compensation":
-        return "profile-setup-field-search-preferences-compensation";
-      case "salaryCurrency":
-        return "profile-setup-field-search-preferences-salary-currency";
-    }
-  }
+  const fieldIds = Object.hasOwn(
+    PROFILE_SETUP_REVIEW_FIELD_IDS,
+    item.target.domain,
+  )
+    ? PROFILE_SETUP_REVIEW_FIELD_IDS[item.target.domain]
+    : undefined;
+  if (fieldIds && Object.hasOwn(fieldIds, item.target.key))
+    return fieldIds[item.target.key] ?? null;
 
   const cardId = getReviewItemRecordCardId(item);
   if (!cardId) {
@@ -349,3 +234,75 @@ export function getReviewItemRecordCardId(item: ProfileSetupReviewItem) {
     getReviewItemFormRecordId(item),
   );
 }
+
+const PROFILE_SETUP_REVIEW_FIELD_IDS: Partial<
+  Record<
+    ProfileSetupReviewItem["target"]["domain"],
+    Readonly<Partial<Record<string, string>>>
+  >
+> = {
+  identity: {
+    summary: "profile-setup-field-identity-professional-summary",
+    fullName: "profile-setup-field-identity-first-name",
+    firstName: "profile-setup-field-identity-first-name",
+    middleName: "profile-setup-field-identity-middle-name",
+    lastName: "profile-setup-field-identity-last-name",
+    headline: "profile-setup-field-identity-headline",
+    currentLocation: "profile-setup-field-identity-city",
+    currentCity: "profile-setup-field-identity-city",
+    currentRegion: "profile-setup-field-identity-region",
+    currentCountry: "profile-setup-field-identity-country",
+    streetAddress: "profile-setup-field-identity-street-address",
+    postalCode: "profile-setup-field-identity-postal-code",
+    timeZone: "profile-setup-field-identity-time-zone",
+    dateOfBirth: "profile-setup-field-identity-date-of-birth",
+    citizenshipCountries: "profile-setup-field-identity-citizenship",
+    contactPath: "profile-setup-field-identity-email",
+    email: "profile-setup-field-identity-email",
+    secondaryEmail: "profile-setup-field-identity-secondary-email",
+    phone: "profile-setup-field-identity-phone",
+    backupPhone: "profile-setup-field-identity-backup-phone",
+    portfolioUrl: "profile-setup-field-identity-website",
+    personalWebsiteUrl: "profile-setup-field-identity-website",
+    githubUrl: "profile-setup-field-identity-github-url",
+    linkedinUrl: "profile-setup-field-identity-linkedin-url",
+    yearsExperience: "profile-setup-field-identity-years-experience",
+  },
+  narrative: {
+    professionalStory: "profile-setup-field-narrative-professional-story",
+    nextChapterSummary: "profile-setup-field-narrative-next-chapter",
+    careerTransitionSummary: "profile-setup-field-narrative-career-transition",
+    differentiators: "profile-setup-field-narrative-differentiators",
+    motivationThemes: "profile-setup-field-narrative-motivation-themes",
+  },
+  answer_bank: {
+    availability: "profile-setup-field-answer-bank-availability",
+    visaSponsorship: "profile-setup-field-answer-bank-visa-sponsorship",
+    relocation: "profile-setup-field-answer-bank-relocation",
+    selfIntroduction: "profile-setup-field-answer-bank-self-introduction",
+    careerTransition: "profile-setup-field-answer-bank-career-transition",
+  },
+  application_identity: {
+    preferredEmail: "profile-setup-field-application-identity-preferred-email",
+    preferredPhone: "profile-setup-field-application-identity-preferred-phone",
+    preferredLinkUrls:
+      "profile-setup-field-application-identity-preferred-links",
+  },
+  work_eligibility: {
+    authorizedWorkCountries:
+      "profile-setup-field-eligibility-authorized-work-countries",
+    requiresVisaSponsorship:
+      "profile-setup-field-eligibility-requires-visa-sponsorship",
+    remoteEligible: "profile-setup-field-eligibility-remote-eligible",
+    willingToRelocate: "profile-setup-field-eligibility-willing-to-relocate",
+    willingToTravel: "profile-setup-field-eligibility-willing-to-travel",
+    availableStartDate: "profile-setup-field-eligibility-available-start-date",
+  },
+  search_preferences: {
+    targetRoles: "profile-setup-field-search-preferences-target-roles",
+    locations: "profile-setup-field-search-preferences-locations",
+    workModes: "profile-setup-field-search-preferences-work-modes",
+    compensation: "profile-setup-field-search-preferences-compensation",
+    salaryCurrency: "profile-setup-field-search-preferences-salary-currency",
+  },
+};

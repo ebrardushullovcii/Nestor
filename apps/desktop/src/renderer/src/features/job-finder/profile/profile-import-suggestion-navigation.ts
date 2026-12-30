@@ -11,7 +11,7 @@ import {
 } from "./profile-record-focus";
 import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
 
-export interface ProfileImportSuggestionDestination {
+interface ProfileImportSuggestionDestination {
   actionLabel: string;
   /** Null: form answers live only in Needs you (Saved answers). */
   section: ProfileSection | null;

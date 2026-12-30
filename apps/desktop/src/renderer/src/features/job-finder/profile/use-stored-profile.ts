@@ -7,10 +7,6 @@ import type {
   JobSearchPreferences,
   CommitProfileEditsInput,
 } from "@nestor/contracts";
-import {
-  formatProofBankExperienceOptions,
-  type ProofBankExperienceOption,
-} from "./profile-editor";
 import { getJobFinderErrorDetail } from "../shared/describe-failure";
 
 interface ProfileCacheEntry {
@@ -300,52 +296,7 @@ export function useProfileRecordPage(
   };
 }
 
-/**
- * Every record of every collection, for guided setup, which edits the whole
- * profile at once. Read again after each profile change.
- */
-export function useAllProfileRecords(revision: unknown) {
-  const [records, setRecords] = useState<Partial<
-    Record<ProfileRecordCollection, ProfileRecord[]>
-  > | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [storeRevision, setStoreRevision] = useState(0);
-  const request = useRef(0);
-  useEffect(() => {
-    let live = true;
-    const seq = ++request.current;
-    void readAllProfileRecords(window.nestor.jobs).then(
-      (next) => {
-        if (!live || request.current !== seq) return;
-        setRecords(next);
-        setError(null);
-      },
-      (reason: unknown) => {
-        if (live && request.current === seq)
-          setError(
-            reason instanceof Error
-              ? reason.message
-              : "Could not load your profile records.",
-          );
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [revision, storeRevision]);
-  useEffect(
-    () =>
-      window.nestor.jobs.onChange((change) => {
-        if (change.cause === "profile") setStoreRevision((value) => value + 1);
-      }),
-    [],
-  );
-  return { records, error };
-}
-
-export type ProfileExperienceChoice = ProofBankExperienceOption;
-
-export interface ProfileProjectChoice {
+interface ProfileProjectChoice {
   value: string;
   label: string;
 }
@@ -411,18 +362,6 @@ export function useProfileExperienceRecords(
     if (row.collection !== "experiences" || row.record.isDraft) return [];
     return [row.record];
   });
-}
-
-/**
- * Loads every saved non-draft work experience across all pages independently of
- * the Experience tab's pagination so proof-bank provenance pickers always have
- * the full employer/role list with repeat stints disambiguated.
- */
-export function useProfileExperienceChoices(
-  enabled: boolean,
-): readonly ProfileExperienceChoice[] {
-  const records = useProfileExperienceRecords(enabled);
-  return formatProofBankExperienceOptions(records);
 }
 
 /**

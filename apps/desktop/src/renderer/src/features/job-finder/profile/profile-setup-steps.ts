@@ -9,7 +9,7 @@ import {
  * one optional Extras step, and the old Ready check screen became the finish
  * action on Job targets instead of a step of its own.
  */
-export const profileSetupSteps: readonly ProfileSetupStep[] =
+const profileSetupSteps: readonly ProfileSetupStep[] =
   profileSetupVisibleStepValues;
 
 export const profileSetupStepDefinitions: Array<{
@@ -73,18 +73,4 @@ export function getNextProfileSetupStep(
   }
 
   return profileSetupSteps[currentIndex + 1] ?? null;
-}
-
-export function getPreviousProfileSetupStep(
-  currentStep: ProfileSetupStep,
-): ProfileSetupStep | null {
-  const currentIndex = profileSetupSteps.indexOf(
-    normalizeProfileSetupStep(currentStep),
-  );
-
-  if (currentIndex <= 0) {
-    return null;
-  }
-
-  return profileSetupSteps[currentIndex - 1] ?? null;
 }

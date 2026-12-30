@@ -7,7 +7,7 @@ import {
 import { formatProfileSetupReviewValue } from "./profile-setup-screen-helpers";
 
 /** Shown when the profile has nothing for the field yet. */
-export const NOTHING_SAVED_YET = "Nothing saved yet.";
+const NOTHING_SAVED_YET = "Nothing saved yet.";
 
 function readOwn(source: object, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(source, key)

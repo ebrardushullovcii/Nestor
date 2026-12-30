@@ -157,31 +157,79 @@ export function ProfileListEditor({
       </div>
 
       {/* An empty list is one quiet line, not an empty box. */}
-      <div
-        className={cn(
-          values.length === 0
-            ? "flex items-start pt-1"
-            : displayMode === "chips"
-              ? "flex flex-wrap content-start items-start gap-2 pt-1"
-              : "grid content-start gap-2 pt-1",
-          traySizingClassName,
-        )}
-        data-profile-list-tray={values.length === 0 ? "empty" : "filled"}
-      >
-        {values.map((value) =>
-          displayMode === "chips" ? (
-            <div
-              key={`${label}_${value}`}
-              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-full border border-(--surface-panel-border) bg-(--surface-fill-chip) py-1 pl-3 pr-1 text-(length:--text-item) text-foreground"
-              title={value}
+      <ProfileListEntries
+        values={values}
+        displayMode={displayMode}
+        traySizingClassName={traySizingClassName}
+        label={label}
+        updateValues={updateValues}
+        emptyMessage={emptyMessage}
+      />
+    </section>
+  );
+}
+
+function ProfileListEntries({
+  values,
+  displayMode,
+  traySizingClassName,
+  label,
+  updateValues,
+  emptyMessage,
+}: {
+  values: readonly string[];
+  displayMode: "chips" | "rows";
+  traySizingClassName: "min-h-16" | "min-h-46" | "min-h-14";
+  label: string;
+  updateValues: (nextValues: readonly string[]) => void;
+  emptyMessage: string;
+}) {
+  return (
+    <div
+      className={cn(
+        values.length === 0
+          ? "flex items-start pt-1"
+          : displayMode === "chips"
+            ? "flex flex-wrap content-start items-start gap-2 pt-1"
+            : "grid content-start gap-2 pt-1",
+        traySizingClassName,
+      )}
+      data-profile-list-tray={values.length === 0 ? "empty" : "filled"}
+    >
+      {values.map((value) =>
+        displayMode === "chips" ? (
+          <div
+            key={`${label}_${value}`}
+            className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-full border border-(--surface-panel-border) bg-(--surface-fill-chip) py-1 pl-3 pr-1 text-(length:--text-item) text-foreground"
+            title={value}
+          >
+            <span className="min-w-0 whitespace-normal break-words">
+              {value}
+            </span>
+            <button
+              aria-label={`Remove ${value}`}
+              // A 24px mark with a 32px target around it.
+              className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-full text-(length:--text-icon-small) leading-none text-muted-foreground outline-none transition-colors before:absolute before:-inset-1 before:content-[''] hover:bg-(--surface-panel) hover:text-foreground focus-ring"
+              onClick={() =>
+                updateValues(values.filter((entry) => entry !== value))
+              }
+              type="button"
             >
-              <span className="min-w-0 whitespace-normal break-words">
+              <X aria-hidden className="size-3.5" />
+            </button>
+          </div>
+        ) : (
+          <div
+            key={`${label}_${value}`}
+            className="grid gap-2 rounded-(--radius-field) border border-border/60 bg-(--surface-fill-soft) px-3 py-2.5 text-(length:--text-item) leading-6 text-foreground-soft"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <span className="min-w-0 whitespace-pre-wrap break-words">
                 {value}
               </span>
               <button
                 aria-label={`Remove ${value}`}
-                // A 24px mark with a 32px target around it.
-                className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-full text-(length:--text-icon-small) leading-none text-muted-foreground outline-none transition-colors before:absolute before:-inset-1 before:content-[''] hover:bg-(--surface-panel) hover:text-foreground focus-ring"
+                className="-my-1.5 -mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-(length:--text-icon-small) leading-none text-muted-foreground outline-none transition-colors hover:bg-(--surface-panel) hover:text-foreground focus-ring"
                 onClick={() =>
                   updateValues(values.filter((entry) => entry !== value))
                 }
@@ -190,36 +238,15 @@ export function ProfileListEditor({
                 <X aria-hidden className="size-3.5" />
               </button>
             </div>
-          ) : (
-            <div
-              key={`${label}_${value}`}
-              className="grid gap-2 rounded-(--radius-field) border border-border/60 bg-(--surface-fill-soft) px-3 py-2.5 text-(length:--text-item) leading-6 text-foreground-soft"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <span className="min-w-0 whitespace-pre-wrap break-words">
-                  {value}
-                </span>
-                <button
-                  aria-label={`Remove ${value}`}
-                  className="-my-1.5 -mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-(length:--text-icon-small) leading-none text-muted-foreground outline-none transition-colors hover:bg-(--surface-panel) hover:text-foreground focus-ring"
-                  onClick={() =>
-                    updateValues(values.filter((entry) => entry !== value))
-                  }
-                  type="button"
-                >
-                  <X aria-hidden className="size-3.5" />
-                </button>
-              </div>
-            </div>
-          ),
-        )}
+          </div>
+        ),
+      )}
 
-        {values.length === 0 ? (
-          <p className="text-(length:--text-description) leading-5 text-foreground-muted">
-            {emptyMessage}
-          </p>
-        ) : null}
-      </div>
-    </section>
+      {values.length === 0 ? (
+        <p className="text-(length:--text-description) leading-5 text-foreground-muted">
+          {emptyMessage}
+        </p>
+      ) : null}
+    </div>
   );
 }

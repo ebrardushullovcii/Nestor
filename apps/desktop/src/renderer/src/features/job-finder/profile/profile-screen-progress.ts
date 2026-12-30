@@ -19,16 +19,12 @@ export interface SectionProgress {
   required?: SectionRequiredProgress;
 }
 
-export interface SectionRequiredProgress {
+interface SectionRequiredProgress {
   filled: number;
   total: number;
 }
 
-export type SectionProgressState =
-  | "complete"
-  | "remaining"
-  | "optional"
-  | "empty";
+type SectionProgressState = "complete" | "remaining" | "optional" | "empty";
 
 function createSectionProgress(filled: number, total: number): SectionProgress {
   if (total <= 0) {

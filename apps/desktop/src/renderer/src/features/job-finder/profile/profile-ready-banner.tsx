@@ -10,7 +10,7 @@ const PROFILE_READY_BANNER_DISMISSED_KEY =
  * How long after setup completes the news is still news. Past this, opening
  * Profile is a visit to a finished setup, not the moment it finished.
  */
-export const PROFILE_READY_NEWS_WINDOW_MS = 10 * 60 * 1000;
+const PROFILE_READY_NEWS_WINDOW_MS = 10 * 60 * 1000;
 
 function getReadyBannerDismissedKey(completionIdentity: string): string {
   return `${PROFILE_READY_BANNER_DISMISSED_KEY}:${encodeURIComponent(completionIdentity)}`;
@@ -29,7 +29,7 @@ function readReadyBannerDismissed(key: string): boolean {
  * A setup without a completion time, or one that finished earlier, is old
  * news, so opening Profile after a launch no longer replays it (ADR 0042).
  */
-export function isProfileReadyNews(
+function isProfileReadyNews(
   completedAt: string | null | undefined,
   now: number = Date.now(),
 ): boolean {
