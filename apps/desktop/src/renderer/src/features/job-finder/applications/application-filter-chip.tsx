@@ -26,12 +26,12 @@ export function FilterChip(props: {
         }
         data-stage-count={props.stageCount}
         className={cn(
-          "inline-flex shrink-0 items-center gap-1.5 rounded-(--radius-small) px-2.5 text-(length:--text-small) leading-5 font-medium whitespace-nowrap outline-none hover:bg-accent hover:text-foreground focus-visible:z-10 focus-ring",
+          "inline-flex shrink-0 items-center rounded-(--radius-small) leading-5 whitespace-nowrap outline-none hover:bg-accent hover:text-foreground active:bg-pressed focus-visible:z-10 focus-ring",
           props.toolbar
-            ? "h-8"
-            : "h-6 @max-[62rem]/filters:gap-1 @max-[62rem]/filters:px-1.5",
+            ? "h-8 gap-1.5 px-2.5 text-(length:--text-small)"
+            : "h-6 gap-1 px-1.5 text-xs",
           props.active
-            ? "text-foreground shadow-[inset_0_-2px_var(--row-selected-bar)]"
+            ? "font-medium text-foreground shadow-[inset_0_-2px_var(--row-selected-bar)]"
             : "text-foreground-soft",
         )}
         onClick={props.onClick}
