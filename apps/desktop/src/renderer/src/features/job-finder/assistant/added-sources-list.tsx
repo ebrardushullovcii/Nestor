@@ -44,8 +44,8 @@ export function AddedSourcesList({
     canRestore,
   } = rows;
   return added.length > 0 ? (
-    <ul className="grid overflow-hidden rounded-(--radius-field) border border-(--control-border) bg-background">
-      {added.map((item, index) => {
+    <ul className="grid divide-y divide-(--surface-panel-border)">
+      {added.map((item) => {
         const isRemoved = undone || removedIds.has(item.id);
         const isRemoving = removingIds.has(item.id);
         const rowUndoId = rowUndoIds.get(item.id);
@@ -55,7 +55,6 @@ export function AddedSourcesList({
           <li
             className={cn(
               "flex items-start gap-2 px-2.5 py-2",
-              index > 0 && "border-t border-(--control-border)",
               isRemoved && "opacity-65",
             )}
             data-added-source-id={item.id}

@@ -183,7 +183,7 @@ function HomeQueueRow({
               onClick={() => navigate(link.to)}
               size="compact"
               title={link.label}
-              variant="outline"
+              variant="soft"
             >
               <span className="truncate">{link.label}</span>
             </Button>
@@ -194,7 +194,7 @@ function HomeQueueRow({
         className="ml-auto shrink-0"
         onClick={() => navigate(step.to)}
         size="compact"
-        variant={index === 0 ? "primary" : "outline"}
+        variant={index === 0 ? "primary" : "soft"}
       >
         {step.action}
         <ArrowRight aria-hidden />

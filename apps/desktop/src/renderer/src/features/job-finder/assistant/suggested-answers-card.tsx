@@ -96,7 +96,7 @@ export function SuggestedAnswersCard({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"
-          variant="outline"
+          variant="soft"
           aria-haspopup="dialog"
           disabled={busy}
           onClick={review}

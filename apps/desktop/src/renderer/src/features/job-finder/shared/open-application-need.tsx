@@ -58,7 +58,7 @@ export function OpenApplicationNeed({
       type="button"
       data-open-application-need={applicationId}
       size="toolbar"
-      variant="outline"
+      variant="ghost"
       pending={pending}
       onClick={() => void open()}
     >

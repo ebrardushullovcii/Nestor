@@ -88,7 +88,7 @@ export function HomeHeader({
                   disabled={replyCheck.isRunning}
                   onClick={() => void replyCheck.checkReplies()}
                   size="toolbar"
-                  variant="outline"
+                  variant="soft"
                 >
                   {replyCheck.isRunning ? (
                     <Loader2 aria-hidden className="animate-spin" />
@@ -102,7 +102,7 @@ export function HomeHeader({
             <Button
               onClick={() => void navigate(JOB_FINDER_ROUTE_PATHS.discovery)}
               size="toolbar"
-              variant="outline"
+              variant="soft"
             >
               Find jobs
             </Button>

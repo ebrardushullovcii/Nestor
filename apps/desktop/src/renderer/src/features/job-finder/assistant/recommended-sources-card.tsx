@@ -119,7 +119,7 @@ export function RecommendedSourcesCard({
     <section
       aria-label="Suggested job sites"
       data-assistant-recommended-sources
-      className="grid min-w-0 gap-3 rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel-raised) p-3 text-sm"
+      className="grid min-w-0 gap-3 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) p-3 text-sm"
     >
       <p className="font-medium wrap-anywhere">{part.summary}</p>
       <ReviewStorageWarning storage={draft.storage} />

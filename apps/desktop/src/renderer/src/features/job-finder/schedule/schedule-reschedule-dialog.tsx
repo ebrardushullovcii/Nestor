@@ -1,3 +1,4 @@
+import { dayNameInSentence } from "@renderer/lib/day-names";
 import type { ScheduleEventItem } from "@nestor/contracts";
 import { useId, useState } from "react";
 
@@ -19,7 +20,6 @@ import {
   isScheduleKind,
   moveToDay,
   nextMonday,
-  relativeDayLabel,
   shortDayTime,
   toDateInput,
   toTimeInput,
@@ -65,7 +65,7 @@ export function RescheduleDialog(props: {
       });
       const when = new Date(dueAt);
       showChange(
-        `Moved to ${dateOnly ? relativeDayLabel(when, now) : shortDayTime(dueAt, now)}`,
+        `Moved to ${dateOnly ? dayNameInSentence(when, now) : shortDayTime(dueAt, now)}`,
         result,
         `${item.company} · ${event.title}`,
       );
@@ -87,7 +87,7 @@ export function RescheduleDialog(props: {
             onClick={props.onClose}
             size="sm"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Cancel
           </Button>
@@ -119,7 +119,7 @@ export function RescheduleDialog(props: {
         <p className="text-(length:--text-small) leading-5 text-foreground-soft">
           Currently{" "}
           {isDateOnly(event)
-            ? `due ${relativeDayLabel(due, now)}`
+            ? `due ${dayNameInSentence(due, now)}`
             : shortDayTime(event.dueAt ?? "", now)}
         </p>
         <div
@@ -131,7 +131,7 @@ export function RescheduleDialog(props: {
             onClick={() => void move(plusOne, isDateOnly(event))}
             size="sm"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             +1 day
           </Button>
@@ -140,7 +140,7 @@ export function RescheduleDialog(props: {
             onClick={() => void move(monday, isDateOnly(event))}
             size="sm"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Next Mon
           </Button>

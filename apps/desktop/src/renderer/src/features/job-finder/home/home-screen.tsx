@@ -164,7 +164,7 @@ function HomeReadError({ error, retry }: { error: string; retry: () => void }) {
           Home could not read your numbers.{" "}
           <span className="text-foreground-soft">{error}</span>
         </p>
-        <Button onClick={retry} size="compact" variant="outline">
+        <Button onClick={retry} size="compact" variant="soft">
           Try again
         </Button>
       </div>

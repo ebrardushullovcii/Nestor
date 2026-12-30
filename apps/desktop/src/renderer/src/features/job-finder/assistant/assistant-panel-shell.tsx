@@ -124,7 +124,7 @@ function NarrowSwitch({
     <div
       aria-label="Show the page or the chat"
       className={cn(
-        "flex overflow-hidden rounded-full border border-(--control-border) bg-(--surface-panel) text-(length:--text-small) shadow-lg",
+        "flex overflow-hidden rounded-full border border-(--control-border) bg-(--surface-panel) text-(length:--text-small)",
         floating ? "fixed bottom-4 left-4 z-[125]" : "w-fit shrink-0",
       )}
       data-assistant-narrow-switch

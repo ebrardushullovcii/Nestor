@@ -266,7 +266,7 @@ function FirstRunNextStep({
                     key={link.to}
                     onClick={() => navigate(link.to)}
                     size="compact"
-                    variant="outline"
+                    variant="soft"
                   >
                     {link.label}
                   </Button>
@@ -307,7 +307,7 @@ function FirstRunNextStep({
                         key={link.to}
                         onClick={() => navigate(link.to)}
                         size="compact"
-                        variant="outline"
+                        variant="soft"
                       >
                         {link.label}
                       </Button>
@@ -318,7 +318,7 @@ function FirstRunNextStep({
               <Button
                 onClick={() => navigate(step.to)}
                 size="compact"
-                variant="outline"
+                variant="soft"
               >
                 {step.action}
               </Button>

@@ -168,7 +168,7 @@ export function ResumePreview(props: {
               onClick={props.onRetry}
               size="toolbar"
               type="button"
-              variant="outline"
+              variant="soft"
             >
               Try again
             </Button>

@@ -1,9 +1,7 @@
-import type { HomeSummary } from "@nestor/contracts";
-import { PANEL } from "./home-panel";
-
-import { type HomeUpcoming } from "@nestor/contracts";
+import type { HomeSummary, HomeUpcoming } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
+import { dayName } from "@renderer/lib/day-names";
 import { formatDate, formatDateTime } from "@renderer/lib/format-date";
 import {
   ArrowRight,
@@ -20,6 +18,7 @@ import {
 } from "../application-detail/tracker-format";
 import { plural } from "../lists";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { PANEL } from "./home-panel";
 import { WarningDot } from "./home-warning-dot";
 
 export function UpcomingHeader({
@@ -71,15 +70,26 @@ const UPCOMING_ICONS = {
   reminder: CalendarClock,
 };
 
-function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
-  const { item } = props;
+function dateOnlyDue(item: HomeUpcoming, now: number) {
+  return item.dueAtPrecision === "day"
+    ? describeDueDateOnly(item.at, now, { kind: item.kind })
+    : null;
+}
+
+function UpcomingItem(props: {
+  item: HomeUpcoming;
+  now: number;
+  onOpen: () => void;
+}) {
+  const { item, now } = props;
   const at = new Date(item.at);
-  const now = Date.now();
   const due = { kind: item.kind };
-  const day =
-    item.dueAtPrecision === "day"
-      ? describeDueDateOnly(item.at, now, due)
-      : null;
+  const day = dateOnlyDue(item, now);
+  const when =
+    day?.label ??
+    (at.getTime() <= now
+      ? describeDue(item.at, now, due)
+      : dayName(at, new Date(now)));
   const passed = day?.overdue ?? isDuePassed(item.at, now, due);
   // An interview that already happened awaits its outcome, calmly, as
   // Schedule shows it; only a passed deadline or reminder carries the dot.
@@ -124,7 +134,7 @@ function UpcomingItem(props: { item: HomeUpcoming; onOpen: () => void }) {
             )}
           >
             {overdue ? <WarningDot /> : null}
-            {day?.label ?? describeDue(item.at, now, due)}
+            {when}
           </span>
           {!day ? (
             <span className="text-foreground-soft">
@@ -144,13 +154,17 @@ export function HomeUpcomingPanel({
   summary: HomeSummary;
   navigate: (to: string) => void;
 }) {
+  const now = Date.now();
+  const awaitingOutcome = summary.upcoming.filter(
+    (item) =>
+      item.kind === "interview" &&
+      (dateOnlyDue(item, now)?.overdue ??
+        isDuePassed(item.at, now, { kind: item.kind })),
+  ).length;
   return (
     <section aria-labelledby="home-upcoming" className={PANEL}>
       <UpcomingHeader
-        awaitingOutcome={
-          summary.upcoming.filter((item) => Date.parse(item.at) < Date.now())
-            .length
-        }
+        awaitingOutcome={awaitingOutcome}
         interviews={summary.interviewsThisWeek}
       />
       {summary.upcoming.length === 0 ? (
@@ -185,6 +199,7 @@ export function HomeUpcomingPanel({
             <UpcomingItem
               item={item}
               key={`${item.jobId}:${item.at}:${item.what}`}
+              now={now}
               onOpen={() =>
                 navigate(
                   `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${item.jobId}`,

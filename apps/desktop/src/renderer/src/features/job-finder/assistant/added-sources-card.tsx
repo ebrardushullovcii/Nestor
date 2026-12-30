@@ -16,7 +16,7 @@ export function AddedSourcesCard(props: {
   const { allIndividuallyRemoved, undone } = state;
   return (
     <div
-      className="grid gap-2 rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel-raised) px-3 py-2.5"
+      className="grid gap-2 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2.5"
       data-assistant-added-sources={part.batchId}
       data-assistant-added-sources-status={
         allIndividuallyRemoved && !undone ? "removed" : part.status

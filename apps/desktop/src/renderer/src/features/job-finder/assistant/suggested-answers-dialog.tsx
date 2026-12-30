@@ -67,7 +67,7 @@ export function SuggestedAnswersDialog({
               {notice || finished ? "Done" : "Cancel"}
             </Button>
             {readError ? (
-              <Button variant="outline" disabled={busy} onClick={review}>
+              <Button variant="soft" disabled={busy} onClick={review}>
                 Retry
               </Button>
             ) : null}

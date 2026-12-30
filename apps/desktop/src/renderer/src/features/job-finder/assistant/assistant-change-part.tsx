@@ -39,7 +39,7 @@ export function ChangePart(props: {
   const undone = part.status === "undone";
   return (
     <div
-      className="grid gap-1.5 rounded-(--radius-field) border border-(--control-border) bg-(--surface-panel-raised) px-3 py-2"
+      className="grid gap-1.5 surface-panel-shell rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2"
       data-assistant-change={part.receiptId}
       data-assistant-change-status={part.status}
     >
