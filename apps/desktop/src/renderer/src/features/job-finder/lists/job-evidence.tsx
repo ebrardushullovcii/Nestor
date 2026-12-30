@@ -146,7 +146,7 @@ export function RelatedPostings({
                 onClick={() => onFilterCompany(job.company)}
                 size="compact"
                 type="button"
-                variant="outline"
+                variant="ghost"
               >
                 Show all from {job.company}
               </Button>
@@ -157,7 +157,7 @@ export function RelatedPostings({
                 size="compact"
                 title={`Hide every Found job from ${job.company} (Undo available)`}
                 type="button"
-                variant="outline"
+                variant="ghost"
               >
                 Hide all from {job.company}
               </Button>

@@ -78,7 +78,7 @@ export function useFindBulkActions(input: {
             size="toolbar"
             title={`${action.verb} · ${action.key.toUpperCase()}`}
             type="button"
-            variant={!review && index === 0 ? "primary" : "outline"}
+            variant={!review && index === 0 ? "primary" : "ghost"}
           >
             {/* Named by scope, so it never reads as the open job's own
             move: "Shortlist 3", not a second "Shortlist". */}

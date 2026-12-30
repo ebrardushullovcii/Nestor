@@ -124,7 +124,7 @@ export function renderRescorePreview(input: {
             onClick={() => loadPreview(scope, selection)}
             size="xs"
             type="button"
-            variant="outline"
+            variant="soft"
           >
             Try again
           </Button>
@@ -147,7 +147,7 @@ export function renderRescorePreview(input: {
           }}
           type="button"
           size="sm"
-          variant="outline"
+          variant="soft"
         >
           Open AI settings
         </Button>
@@ -162,7 +162,7 @@ function renderRescoreEstimate(workflow: ReturnType<typeof useRescorePreview>) {
   return (
     <dl
       aria-busy={state.kind === "loading" || undefined}
-      className="grid gap-3 rounded-(--radius-small) border border-(--border-subtle) p-3"
+      className="grid gap-3 rounded-(--radius-small) bg-(--surface-well) p-3"
     >
       <div className="grid gap-0.5" data-rescore-rows>
         <dt className="text-(length:--text-small) text-foreground-soft">

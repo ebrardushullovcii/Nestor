@@ -254,7 +254,7 @@ export function renderSearchButtons(input: {
         size="toolbar"
         title="Stop this search. Jobs found so far stay."
         type="button"
-        variant="outline"
+        variant="ghost"
       >
         <CircleStop aria-hidden="true" />
         Stop search

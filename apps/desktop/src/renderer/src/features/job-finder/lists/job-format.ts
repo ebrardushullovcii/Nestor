@@ -4,6 +4,7 @@ import {
   type JobStage,
   type WorkMode,
 } from "@nestor/contracts";
+import { dayName } from "@renderer/lib/day-names";
 
 /**
  * A fit as an ordered step: 4 strong, 3 good, 2 stretch, 1 weak, 0 not
@@ -74,10 +75,6 @@ export function describeAge(
   return `${Math.floor(days / 30)} months ago`;
 }
 
-const dayFormat = new Intl.DateTimeFormat(undefined, {
-  day: "numeric",
-  month: "short",
-});
 const dayYearFormat = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   month: "short",
@@ -97,18 +94,11 @@ export function describeDay(
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
-  const at = new Date(ms);
-  const today = new Date(now);
-  const startOfToday = new Date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate(),
-  ).getTime();
-  if (ms >= startOfToday) return "today";
-  if (ms >= startOfToday - DAY) return "yesterday";
-  return at.getFullYear() === today.getFullYear()
-    ? dayFormat.format(at)
-    : dayYearFormat.format(at);
+  const day = dayName(new Date(ms), new Date(now));
+  // This label follows a verb in a sentence (for example, "Posted today").
+  return day === "Today" || day === "Tomorrow" || day === "Yesterday"
+    ? day.toLowerCase()
+    : day;
 }
 
 /** The full date for a hover title: "Dec 17, 2026". */

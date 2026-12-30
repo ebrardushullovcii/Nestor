@@ -33,7 +33,7 @@ const JobDetailActions = memo(function JobDetailActions(props: {
           size="sm"
           title={`${action.label} · ${action.key.toUpperCase()}`}
           type="button"
-          variant={index === 0 && !props.bulkActive ? "primary" : "outline"}
+          variant={index === 0 && !props.bulkActive ? "primary" : "ghost"}
         >
           {action.label}
           <kbd
@@ -184,7 +184,7 @@ export function renderJobDetailHeader(input: {
               onClick={() => props.onRescore?.(job.id)}
               size="xs"
               type="button"
-              variant="outline"
+              variant="ghost"
             >
               Re-score this job
             </Button>

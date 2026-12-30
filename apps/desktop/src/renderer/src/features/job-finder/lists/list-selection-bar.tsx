@@ -169,7 +169,7 @@ export function ListSelectionBar<Row extends { id: number }>(input: {
           size="toolbar"
           title="Leave select mode · Esc"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           Done
         </Button>

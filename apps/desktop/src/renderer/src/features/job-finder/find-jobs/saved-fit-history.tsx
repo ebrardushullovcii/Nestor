@@ -1,3 +1,4 @@
+import { formatFindJobsTime } from "./find-jobs-time";
 import type { JobDetail, JobFit, JobFitHistoryEntry } from "@nestor/contracts";
 import { Fragment, useEffect, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
@@ -155,7 +156,7 @@ export function SavedFitHistory({
         <p role="alert">
           Couldn’t read fit history.{" "}
           <Button
-            variant="outline"
+            variant="ghost"
             size="xs"
             onClick={() => setAttempt((n) => n + 1)}
           >
@@ -169,7 +170,7 @@ export function SavedFitHistory({
           {entries.map(({ before, after }, index) => (
             <details
               key={`${after.scoredAt}:${index}`}
-              className="rounded-(--radius-small) border border-(--border-subtle)"
+              className="border-b border-(--border-subtle)"
             >
               <summary className="cursor-pointer rounded-(--radius-small) px-3 py-2 tabular-nums focus-ring">
                 <span className="font-semibold text-foreground">
@@ -177,7 +178,7 @@ export function SavedFitHistory({
                 </span>
                 {" · "}
                 <time dateTime={after.scoredAt}>
-                  {new Date(after.scoredAt).toLocaleString()}
+                  {formatFindJobsTime(after.scoredAt)}
                 </time>
                 {" · Compare"}
               </summary>

@@ -31,19 +31,25 @@ export function ListReadError(props: {
   if (props.inline)
     return (
       <div
-        className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 border-b border-(--surface-panel-border) bg-(--warning-surface) px-3 py-1.5 text-(length:--text-small) text-foreground"
+        className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 border-b border-(--surface-panel-border) bg-(--surface-panel) px-3 py-1.5 text-(length:--text-small) text-foreground"
         data-list-read-error
         role="alert"
       >
-        <span className="min-w-0 flex-1">
-          {props.inlineText ??
-            `Couldn’t read the latest ${props.what.toLowerCase()}. The rows below may be out of date.`}
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+          />
+          <span>
+            {props.inlineText ??
+              `Couldn’t read the latest ${props.what.toLowerCase()}. The rows below may be out of date.`}
+          </span>
         </span>
         <Button
           onClick={props.onRetry}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           Try again
         </Button>
@@ -69,7 +75,7 @@ export function ListReadError(props: {
           .filter(Boolean)
           .join(" ")}
       </p>
-      <Button onClick={props.onRetry} size="sm" type="button" variant="outline">
+      <Button onClick={props.onRetry} size="sm" type="button" variant="soft">
         Try again
       </Button>
     </div>

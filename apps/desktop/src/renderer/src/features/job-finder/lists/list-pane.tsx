@@ -134,7 +134,7 @@ export function ListPane<Row extends { id: number }>(
         ) : null}
         {showColumnHeaders ? (
           <div
-            className="shrink-0 border-b border-(--surface-panel-border) bg-(--surface-muted)"
+            className="shrink-0 border-b border-(--surface-panel-border)"
             data-list-column-headers
           >
             {props.columnHeaders}

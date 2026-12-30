@@ -6,43 +6,8 @@ import {
   type DailyRunPostedWithin,
   type DailyRunState,
 } from "@nestor/contracts";
-import { formatDate } from "@renderer/lib/format-date";
+import { formatFindJobsTime } from "./find-jobs-time";
 import type { useDailyRunState } from "./use-daily-run-state";
-
-function formatLocalTimeOnly(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
-}
-
-function formatDailyRunNextTime(
-  iso: string | null,
-  nowMs = Date.now(),
-): string {
-  if (!iso) return "";
-  const target = new Date(iso);
-  if (Number.isNaN(target.getTime())) return "";
-  const now = new Date(nowMs);
-  const startToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-  ).getTime();
-  const startTarget = new Date(
-    target.getFullYear(),
-    target.getMonth(),
-    target.getDate(),
-  ).getTime();
-  const dayDiff = Math.round((startTarget - startToday) / 86_400_000);
-  const timeText = formatLocalTimeOnly(iso);
-  if (dayDiff === 0) return `Today ${timeText}`;
-  if (dayDiff === 1) return `Tomorrow ${timeText}`;
-  const dayText = formatDate(target, target);
-  return `${dayText}, ${timeText}`;
-}
 
 export function formatDailyRunInlinePhase(
   cycle: DailyRunCycle,
@@ -145,8 +110,8 @@ export function formatLastCycleSummary(cycle: DailyRunCycle): string {
     parts.push(`${cycle.foundCount} found`);
   }
   const when = cycle.finishedAt
-    ? formatDailyRunNextTime(cycle.finishedAt)
-    : formatDailyRunNextTime(cycle.startedAt);
+    ? formatFindJobsTime(cycle.finishedAt)
+    : formatFindJobsTime(cycle.startedAt);
   const statusPrefix =
     cycle.status === "failed"
       ? "Last run failed"
@@ -223,7 +188,7 @@ function dailyRunTiming(input: {
         : null;
   const nextRun =
     schedule?.enabled && schedule.nextRunAt
-      ? `Next run: ${formatDailyRunNextTime(schedule.nextRunAt)}`
+      ? `Next run: ${formatFindJobsTime(schedule.nextRunAt)}`
       : null;
   const hint = isActive ? inlineSummary : (nextRun ?? inlineSummary);
 

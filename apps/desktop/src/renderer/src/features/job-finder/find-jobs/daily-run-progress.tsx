@@ -30,7 +30,7 @@ export function renderDailyQuickActions(input: {
         onClick={() => void runAction(isPaused ? "resume" : "pause")}
         size="sm"
         type="button"
-        variant="outline"
+        variant="ghost"
       >
         {isPaused ? (
           <>
@@ -50,7 +50,7 @@ export function renderDailyQuickActions(input: {
         onClick={() => void runAction("stop")}
         size="sm"
         type="button"
-        variant="outline"
+        variant="ghost"
       >
         <Square aria-hidden="true" className="size-3" />
         Stop
@@ -156,7 +156,7 @@ function renderActiveDailyRun(
           onClick={() => void runAction(isPaused ? "resume" : "pause")}
           size="sm"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           {isPaused ? "Resume" : "Pause"}
         </Button>
@@ -165,7 +165,7 @@ function renderActiveDailyRun(
           onClick={() => void runAction("stop")}
           size="sm"
           type="button"
-          variant="outline"
+          variant="ghost"
         >
           Stop
         </Button>
@@ -200,7 +200,7 @@ function renderIdleDailyRun(
           onClick={() => void runAction("run_now")}
           size="sm"
           type="button"
-          variant="outline"
+          variant="soft"
         >
           Run now
         </Button>
@@ -239,7 +239,7 @@ export function renderDailyHistoryButton(input: {
         setHistoryId(activeCycle?.id ?? lastCycle?.id ?? null);
       }}
       size="sm"
-      variant="outline"
+      variant="ghost"
       type="button"
     >
       View run history

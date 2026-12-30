@@ -74,7 +74,7 @@ export function renderFindScopeControls(props: FindJobsToolbarProps) {
             onClick={props.companyScope.clear}
             size="xs"
             type="button"
-            variant="outline"
+            variant="ghost"
           >
             <X aria-hidden="true" />
             All employers

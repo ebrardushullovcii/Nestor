@@ -20,27 +20,19 @@ export function renderDailyTrigger(input: {
       <Button
         aria-expanded={open}
         aria-haspopup="dialog"
-        className={cn(
-          "gap-1.5 tabular-nums",
-          isActive &&
-            !isPaused &&
-            "border-(--primary-fill) bg-(--info-surface) text-(--headline-primary)",
-          schedule?.enabled &&
-            !isActive &&
-            "border-(--control-border) text-(--headline-primary)",
-        )}
+        className="gap-1.5 tabular-nums"
         data-daily-run-trigger
         onClick={togglePopover}
         ref={triggerRef}
         size="sm"
         type="button"
-        variant="outline"
+        variant="soft"
       >
         {isActive ? (
           <span
             aria-hidden="true"
             className={cn(
-              "size-2 shrink-0 rounded-full",
+              "size-1.5 shrink-0 rounded-full",
               isPaused
                 ? "bg-(--warning-text)"
                 : "animate-pulse bg-(--primary-fill)",
@@ -49,7 +41,7 @@ export function renderDailyTrigger(input: {
         ) : schedule?.enabled ? (
           <span
             aria-hidden="true"
-            className="size-2 shrink-0 rounded-full bg-(--primary-fill)"
+            className="size-1.5 shrink-0 rounded-full bg-(--primary-fill)"
           />
         ) : (
           <Clock aria-hidden="true" className="size-3.5 text-foreground-soft" />

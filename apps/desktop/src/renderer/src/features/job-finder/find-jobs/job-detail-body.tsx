@@ -54,7 +54,7 @@ export function renderJobDetailBody(input: {
       ) : null}
       {job.stageNote ? (
         <p
-          className="rounded-(--radius-field) border border-(--surface-panel-border) bg-secondary px-3 py-2 text-(length:--text-small) text-foreground-soft"
+          className="rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-(length:--text-small) text-foreground-soft"
           data-hidden-owner={job.hideOwner ?? undefined}
         >
           {job.hideOwner === "ineligible_listing"

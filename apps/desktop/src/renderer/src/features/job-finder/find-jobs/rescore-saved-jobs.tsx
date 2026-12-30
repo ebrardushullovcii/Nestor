@@ -1,9 +1,9 @@
 export type { RescoreSelection } from "./rescore-preview-props";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { HintTip } from "@renderer/components/ui/tooltip";
 import { RefreshCw } from "lucide-react";
 import { plural } from "../lists";
+import { ActionMenu, type MenuAction } from "../shared/action-menu";
 import { rescoreConfirmation } from "./rescore-confirmation";
 import { renderRescorePreview } from "./rescore-preview-content";
 import type { RescoreSavedJobsProps } from "./rescore-preview-props";
@@ -34,6 +34,16 @@ export function RescoreSavedJobs(props: RescoreSavedJobsProps) {
   // stays until the person closes it (it then reads 0 jobs).
   if (!props.available && !open) return null;
 
+  const rescoreAction: MenuAction = {
+    label: "Re-score saved jobs",
+    onSelect: () => openPreview(null),
+    icon: RefreshCw,
+    title:
+      "Preview which saved jobs will get a fresh fit score and the estimated cost before you confirm.",
+    // Keep the trigger focused so the dialog can return to it when closed.
+    restoreFocus: true,
+    data: { "data-find-jobs-rescore-saved": "" },
+  };
   const confirmLabel = preview
     ? rowCount > 0
       ? scope === "missing_and_stale" && !selection
@@ -46,24 +56,20 @@ export function RescoreSavedJobs(props: RescoreSavedJobsProps) {
   return (
     <>
       {props.available ? (
-        <HintTip content="Preview which saved jobs will get a fresh fit score and the estimated cost before you confirm.">
-          <Button
-            onClick={() => openPreview(null)}
-            size="toolbar"
-            type="button"
-            variant="outline"
-          >
-            <RefreshCw aria-hidden="true" />
-            Re-score saved jobs
-          </Button>
-        </HintTip>
+        <ActionMenu
+          actions={[rescoreAction]}
+          data={{ "data-find-jobs-more-actions": "" }}
+          label="More Find jobs actions"
+          title="More Find jobs actions"
+          width={248}
+        />
       ) : null}
       <Dialog
         closeLabel="Cancel re-score"
         description="Asks for a fresh fit score on jobs you already found. Nothing runs until you confirm."
         footer={
           <>
-            <Button onClick={close} size="sm" type="button" variant="outline">
+            <Button onClick={close} size="sm" type="button" variant="soft">
               Cancel
             </Button>
             <Button

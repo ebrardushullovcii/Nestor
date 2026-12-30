@@ -31,7 +31,7 @@ export function ScreenReadWarning(props: {
   if (!props.saveError) return null;
   return (
     <p
-      className="mb-3 rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--warning-surface) px-3 py-2 text-(length:--text-small) text-foreground"
+      className="mb-3 rounded-(--radius-panel) border-l-2 border-(--warning-text) bg-(--surface-well) px-3 py-2 text-(length:--text-small) text-foreground"
       data-screen-save-warning
       role="alert"
     >

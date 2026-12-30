@@ -4,6 +4,7 @@ import {
 } from "@nestor/contracts";
 import { AskAssistantButton } from "../shared/ask-assistant-button";
 import { DailyPreparationDetails } from "./daily-preparation-details";
+import { formatFindJobsTime } from "./find-jobs-time";
 import type { useDailyHistory } from "./use-daily-history";
 import { pageSize } from "./use-daily-history";
 
@@ -12,11 +13,6 @@ const triggers = {
   scheduled: "Scheduled",
   catch_up: "Catch-up",
 };
-const when = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-
 export function renderDailyHistorySummary(input: {
   show: (target: string) => void;
   cycle: DailyRunReport["cycle"];
@@ -34,13 +30,15 @@ export function renderDailyHistorySummary(input: {
     <div className="grid gap-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="font-semibold">
-          {when.format(new Date(cycle.startedAt))}
+          <time dateTime={cycle.startedAt}>
+            {formatFindJobsTime(cycle.startedAt)}
+          </time>
         </h3>
         <p className="text-foreground-soft">
           {triggers[cycle.trigger]} · {cycle.status}
         </p>
       </div>
-      <div className="grid grid-cols-4 gap-2 rounded-(--radius-control) bg-(--surface-muted) p-3">
+      <div className="grid grid-cols-4 gap-2 rounded-(--radius-control) bg-(--surface-well) p-3">
         {(
           [
             ["Found in search", cycle.foundCount],

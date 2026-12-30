@@ -107,7 +107,7 @@ export function SitePicker(props: SitePickerProps) {
         ref={button}
         size="toolbar"
         type="button"
-        variant="outline"
+        variant="ghost"
       >
         {label}
         <ChevronDown aria-hidden="true" />

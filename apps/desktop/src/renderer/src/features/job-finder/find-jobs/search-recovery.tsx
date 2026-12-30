@@ -130,7 +130,7 @@ export function renderFitRecovery(input: {
           className={cn("shrink-0", recoveryPadding)}
           type="button"
           size="toolbar"
-          variant="outline"
+          variant="ghost"
           onClick={() => void navigate(JOB_FINDER_SETTINGS_AI_HREF)}
           title={AI_MODEL_NOT_CONFIGURED_MESSAGE}
         >
@@ -144,7 +144,7 @@ export function renderFitRecovery(input: {
           disabled={fitPending}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="ghost"
           onClick={() => fitAction("retry_fit")}
           title={
             props.status.fitError ??
@@ -160,7 +160,7 @@ export function renderFitRecovery(input: {
           disabled={fitPending}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="ghost"
           onClick={() => fitAction("retry_fit")}
           title="Score pending saved listings without reading job sites again"
         >
@@ -172,7 +172,7 @@ export function renderFitRecovery(input: {
           disabled={fitPending}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="ghost"
           onClick={() => fitAction("stop_search")}
         >
           Stop scoring
@@ -200,7 +200,7 @@ export function renderReadMore(input: {
       pending={more.pending}
       size="toolbar"
       type="button"
-      variant="outline"
+      variant="ghost"
       onClick={() => more.keepReading()}
       title={continueReadingTooltip(props.status, dailyRunActive)}
     >

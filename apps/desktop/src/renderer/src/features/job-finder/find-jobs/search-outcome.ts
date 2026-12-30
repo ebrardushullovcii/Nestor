@@ -1,6 +1,7 @@
 import { type JobSearchStatus } from "@nestor/contracts";
-import { describeAge, plural } from "../lists";
+import { describeDay, plural } from "../lists";
 import { stoppedSearch } from "../shared/paused-search";
+import { formatFindJobsTime } from "./find-jobs-time";
 import type { searchRecovery } from "./search-recovery";
 import type { SearchStatusProps } from "./search-status-props";
 import type { searchStatusPhase } from "./use-fit-status-actions";
@@ -57,7 +58,7 @@ function lastSearchLines(status: JobSearchStatus): string[] {
       `${partial.toLocaleString()} left`,
     ];
   }
-  const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
+  const when = describeDay(search.finishedAt ?? search.startedAt) ?? "";
   const short = `Last search ${when}: ${compactSearchCounts(search)}.`;
   return [...new Set([full, short, `Searched ${when}.`])];
 }
@@ -65,7 +66,7 @@ function lastSearchLines(status: JobSearchStatus): string[] {
 function lastSearchLine(status: JobSearchStatus): string | null {
   const search = status.search;
   if (!search || search.state === "running") return null;
-  const when = describeAge(search.finishedAt ?? search.startedAt) ?? "";
+  const when = formatFindJobsTime(search.finishedAt ?? search.startedAt);
   const pending = stoppedSearch(status);
   const stopped = search.state === "stopped";
   const partialCount = status.progress?.partial ?? 0;
@@ -84,7 +85,7 @@ function lastSearchLine(status: JobSearchStatus): string | null {
   const merges = search.merged
     ? ` Merged ${plural(search.merged, "duplicate sighting")}.`
     : "";
-  const label = stopped ? `Search stopped ${when}` : `Last search ${when}`;
+  const label = `${stopped ? "Search stopped" : "Last search"}${when ? ` ${when}` : ""}`;
   return `${label}${facts.length ? ": " + facts.join(" · ") : ""}.${merges}`;
 }
 export function describeFitStatusNote(input: {
