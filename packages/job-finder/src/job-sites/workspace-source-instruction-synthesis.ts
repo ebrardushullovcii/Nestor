@@ -15,11 +15,11 @@ import { normalizeText, uniqueStrings } from "../shared/shared";
 import { buildSourceInstructionVersionInfo } from "./source-instruction-versions";
 import {
   areNearDuplicateGuidanceLines,
-  buildDetailGuidanceFromEvidence,
-  buildSourceIntelligenceArtifact,
   deduplicateTopicLines,
   extractGuidanceTopicTokens,
-} from "./workspace-source-intelligence";
+} from "./source-guidance-topics";
+import { buildDetailGuidanceFromEvidence } from "./source-detail-guidance";
+import { buildSourceIntelligenceArtifact } from "./workspace-source-intelligence";
 
 /**
  * Files the check's own notes by the field the agent wrote them in. The

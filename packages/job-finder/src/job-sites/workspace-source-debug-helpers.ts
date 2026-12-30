@@ -17,7 +17,7 @@ import { uniqueStrings } from "../shared/shared";
 import {
   canonicalizeRouteForReuse,
   resolveRouteKindForReuse,
-} from "./workspace-source-intelligence";
+} from "./source-route-reuse";
 import type { ResolvedDiscoveryAdapter } from "../shared/workspace-defaults";
 import { buildInstructionGuidance } from "./source-instruction-versions";
 
