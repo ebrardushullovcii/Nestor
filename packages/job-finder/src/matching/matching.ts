@@ -48,21 +48,21 @@ export function mergeDiscoveredPostings(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
   savedJobs: readonly SavedJob[],
-  ...[
+  {
     discoveredPostings,
     provenanceBuilder,
     signal,
     assessPosting,
     auditJobIds,
     options,
-  ]: [
-    discoveredPostings: readonly JobPosting[],
-    provenanceBuilder: (posting: JobPosting) => SavedJobDiscoveryProvenance,
-    signal?: AbortSignal,
-    assessPosting?: (posting: JobPosting) => MatchAssessment,
-    auditJobIds?: ReadonlySet<string>,
-    options?: MergeDiscoveryOptions,
-  ]
+  }: {
+    discoveredPostings: readonly JobPosting[];
+    provenanceBuilder: (posting: JobPosting) => SavedJobDiscoveryProvenance;
+    signal?: AbortSignal;
+    assessPosting?: (posting: JobPosting) => MatchAssessment;
+    auditJobIds?: ReadonlySet<string>;
+    options?: MergeDiscoveryOptions;
+  },
 ): MergeDiscoveryResult {
   // Check if already aborted
   if (signal?.aborted) {

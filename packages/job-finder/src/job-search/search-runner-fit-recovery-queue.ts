@@ -64,12 +64,9 @@ export function createRecoveryQueueFactory(
     controller.signal.addEventListener("abort", forwardAbort, {
       once: true,
     });
-    const fits = createFitQueue(
-      deps,
-      context,
-      passController.signal,
-      normalConcurrency,
-      (count) => {
+    const fits = createFitQueue(deps, context, passController.signal, {
+      limit: normalConcurrency,
+      onScored: (count) => {
         if (count > 0) resetFitBackoff();
         if (count > 0 && !passController.signal.aborted)
           applyCoordinator.noteScored();
@@ -77,7 +74,7 @@ export function createRecoveryQueueFactory(
         recoveryState.recoveryPassScored += count;
         notify();
       },
-      (error) => {
+      onError: (error) => {
         if (getRejectedModelRequest(error)) {
           pass.hardFailed = true;
           parkRejectedRequest();
@@ -103,10 +100,10 @@ export function createRecoveryQueueFactory(
           "Some saved jobs could not be scored. Your progress is kept; retry fit to continue.";
         notify();
       },
-      fitSettings,
-      () => notify(),
-      sentFits,
-      {
+      settings: fitSettings,
+      onProgress: () => notify(),
+      requests: sentFits,
+      options: {
         backgroundIds,
         laneLimit: createRecoveryFitLimit(
           deps.store,
@@ -120,7 +117,7 @@ export function createRecoveryQueueFactory(
           initialAttempt: applyCoordinator.rateLimitAttempts,
         },
       },
-    );
+    });
     recoveryState.recoveryQueue = fits;
     recoveryState.recoveryBackgroundIds = backgroundIds;
 

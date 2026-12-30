@@ -26,7 +26,7 @@ export function createFitQueue(
   deps: JobSearchRunnerDeps,
   context: JobSearchContext,
   signal: AbortSignal,
-  ...[
+  {
     limit,
     onScored,
     onError,
@@ -34,15 +34,15 @@ export function createFitQueue(
     onProgress = () => {},
     requests = createFitRequests(signal),
     options,
-  ]: [
-    limit: number,
-    onScored: (count: number) => void,
-    onError: (error: unknown) => void,
-    settings?: JobSearchSettings,
-    onProgress?: () => void,
-    requests?: FitRequests,
-    options?: FitQueueOptions,
-  ]
+  }: {
+    limit: number;
+    onScored: (count: number) => void;
+    onError: (error: unknown) => void;
+    settings?: JobSearchSettings | undefined;
+    onProgress?: () => void;
+    requests?: FitRequests;
+    options?: FitQueueOptions;
+  },
 ) {
   const config = {
     deps,

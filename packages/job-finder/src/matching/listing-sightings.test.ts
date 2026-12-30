@@ -202,15 +202,19 @@ describe("merging the same job from two sources", () => {
       seed.profile,
       seed.searchPreferences,
       [],
-      [posting(first, "2026-09-23T10:00:00.000Z")],
-      provenanceFor,
+      {
+        discoveredPostings: [posting(first, "2026-09-23T10:00:00.000Z")],
+        provenanceBuilder: provenanceFor,
+      },
     );
     return mergeDiscoveredPostings(
       seed.profile,
       seed.searchPreferences,
       one.mergedJobs,
-      [posting(second, "2026-09-23T10:01:00.000Z")],
-      provenanceFor,
+      {
+        discoveredPostings: [posting(second, "2026-09-23T10:01:00.000Z")],
+        provenanceBuilder: provenanceFor,
+      },
     );
   }
 
@@ -257,8 +261,10 @@ describe("merging the same job from two sources", () => {
         seed.profile,
         seed.searchPreferences,
         [],
-        [order[0]!],
-        provenanceFor,
+        {
+          discoveredPostings: [order[0]!],
+          provenanceBuilder: provenanceFor,
+        },
       );
       const read = one.mergedJobs.map((job) => ({
         ...job,
@@ -274,14 +280,16 @@ describe("merging the same job from two sources", () => {
         seed.profile,
         seed.searchPreferences,
         read,
-        [order[1]!],
-        (item) => ({
-          ...provenanceFor(item),
-          routeReadAt: "2026-09-23T10:05:00.000Z",
-          pageApplyUrl: item.canonicalUrl.startsWith(other)
-            ? `${other}/employer-a/apply/2`
-            : `${HOST}/forms/apply/9`,
-        }),
+        {
+          discoveredPostings: [order[1]!],
+          provenanceBuilder: (item) => ({
+            ...provenanceFor(item),
+            routeReadAt: "2026-09-23T10:05:00.000Z",
+            pageApplyUrl: item.canonicalUrl.startsWith(other)
+              ? `${other}/employer-a/apply/2`
+              : `${HOST}/forms/apply/9`,
+          }),
+        },
       );
       expect(result.mergedJobs).toHaveLength(1);
       expect(result.duplicatesMerged).toBe(1);
@@ -305,16 +313,18 @@ describe("merging the same job from two sources", () => {
       seed.profile,
       seed.searchPreferences,
       [],
-      [
-        posting("forms", "2026-09-23T10:00:00.000Z"),
-        JobPostingSchema.parse({
-          ...posting("forms", "2026-09-23T10:00:00.000Z"),
-          sourceJobId: "10",
-          canonicalUrl: `${HOST}/forms/jobs/10`,
-          applicationUrl: `${HOST}/forms/jobs/10`,
-        }),
-      ],
-      provenanceFor,
+      {
+        discoveredPostings: [
+          posting("forms", "2026-09-23T10:00:00.000Z"),
+          JobPostingSchema.parse({
+            ...posting("forms", "2026-09-23T10:00:00.000Z"),
+            sourceJobId: "10",
+            canonicalUrl: `${HOST}/forms/jobs/10`,
+            applicationUrl: `${HOST}/forms/jobs/10`,
+          }),
+        ],
+        provenanceBuilder: provenanceFor,
+      },
     );
     expect(result.mergedJobs).toHaveLength(2);
   });
@@ -331,8 +341,10 @@ describe("merging the same job from two sources", () => {
       seed.profile,
       seed.searchPreferences,
       [{ ...drafting, provenance: readForm }],
-      [posting("forms", "2026-09-23T11:00:00.000Z")],
-      () => readForm[1]!,
+      {
+        discoveredPostings: [posting("forms", "2026-09-23T11:00:00.000Z")],
+        provenanceBuilder: () => readForm[1]!,
+      },
     );
     expect(result.mergedJobs[0]?.canonicalUrl).toBe(`${HOST}/board/jobs/9`);
   });
@@ -351,8 +363,10 @@ describe("merging the same job from two sources", () => {
       seed.profile,
       seed.searchPreferences,
       [{ ...first, provenance: read }],
-      [posting("board", "2026-09-23T12:00:00.000Z")],
-      () => read[0]!,
+      {
+        discoveredPostings: [posting("board", "2026-09-23T12:00:00.000Z")],
+        provenanceBuilder: () => read[0]!,
+      },
     );
     const job = result.mergedJobs[0]!;
     expect(job.canonicalUrl).toBe(`${HOST}/forms/jobs/9`);
@@ -375,8 +389,10 @@ describe("merging the same job from two sources", () => {
       seed.profile,
       seed.searchPreferences,
       [read],
-      [posting("board", "2026-09-23T12:00:00.000Z")],
-      () => read.provenance[0]!,
+      {
+        discoveredPostings: [posting("board", "2026-09-23T12:00:00.000Z")],
+        provenanceBuilder: () => read.provenance[0]!,
+      },
     );
     expect(result.mergedJobs[0]?.listingDetailFetch?.outcome).toBe("enriched");
   });

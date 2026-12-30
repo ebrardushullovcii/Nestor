@@ -280,16 +280,13 @@ function createRunFitQueue(
     noteFitFailure,
     parkRejectedRequest,
   } = effects;
-  const fits = createFitQueue(
-    deps,
-    context,
-    signal,
-    concurrency(deps.concurrency?.fit ?? deps.fitRequests?.(), 6),
-    (n) => {
+  const fits = createFitQueue(deps, context, signal, {
+    limit: concurrency(deps.concurrency?.fit ?? deps.fitRequests?.(), 6),
+    onScored: (n) => {
       if (n > 0) resetFitBackoff();
       update(run, { scored: n });
     },
-    (error) => {
+    onError: (error) => {
       if (getRejectedModelRequest(error)) {
         parkRejectedRequest();
         return;
@@ -297,9 +294,9 @@ function createRunFitQueue(
       counters.fitError = noteFitFailure(error) ?? errorMessage(error);
     },
     settings,
-    () => notify(),
-    sentFits,
-  );
+    onProgress: () => notify(),
+    requests: sentFits,
+  });
   if (fit.visibleIds.length) fits.prioritize(fit.visibleIds);
   run.fits = fits;
   return fits;

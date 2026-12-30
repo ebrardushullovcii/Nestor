@@ -226,18 +226,20 @@ describe("mergeDiscoveredPostings detail-quality monotonicity", () => {
       seed.profile,
       seed.searchPreferences,
       existingJobs,
-      postings,
-      (posting) => ({
-        targetId: "target_merge_test",
-        adapterKind: "auto",
-        resolvedAdapterKind: "target_site",
-        startingUrl: posting.canonicalUrl,
-        discoveredAt: posting.discoveredAt,
-        collectionMethod: posting.collectionMethod,
-        providerKey: posting.providerKey,
-        providerBoardToken: posting.providerBoardToken,
-        titleTriageOutcome: posting.titleTriageOutcome,
-      }),
+      {
+        discoveredPostings: postings,
+        provenanceBuilder: (posting) => ({
+          targetId: "target_merge_test",
+          adapterKind: "auto",
+          resolvedAdapterKind: "target_site",
+          startingUrl: posting.canonicalUrl,
+          discoveredAt: posting.discoveredAt,
+          collectionMethod: posting.collectionMethod,
+          providerKey: posting.providerKey,
+          providerBoardToken: posting.providerBoardToken,
+          titleTriageOutcome: posting.titleTriageOutcome,
+        }),
+      },
     );
   }
 

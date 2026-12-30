@@ -11,18 +11,20 @@ function merge(postings: readonly JobPosting[], withExisting = false) {
     seed.profile,
     seed.searchPreferences,
     withExisting ? [existing] : [],
-    postings,
-    (posting) => ({
-      targetId: "target_identity_test",
-      adapterKind: "auto",
-      resolvedAdapterKind: "target_site",
-      startingUrl: posting.canonicalUrl,
-      discoveredAt: posting.discoveredAt,
-      collectionMethod: posting.collectionMethod,
-      providerKey: posting.providerKey,
-      providerBoardToken: posting.providerBoardToken,
-      titleTriageOutcome: posting.titleTriageOutcome,
-    }),
+    {
+      discoveredPostings: postings,
+      provenanceBuilder: (posting) => ({
+        targetId: "target_identity_test",
+        adapterKind: "auto",
+        resolvedAdapterKind: "target_site",
+        startingUrl: posting.canonicalUrl,
+        discoveredAt: posting.discoveredAt,
+        collectionMethod: posting.collectionMethod,
+        providerKey: posting.providerKey,
+        providerBoardToken: posting.providerBoardToken,
+        titleTriageOutcome: posting.titleTriageOutcome,
+      }),
+    },
   );
 }
 
@@ -54,18 +56,20 @@ describe("discovered posting identity merge", () => {
       seed.profile,
       seed.searchPreferences,
       [existing],
-      [atsPosting],
-      (posting) => ({
-        targetId: "target_greenhouse",
-        adapterKind: "auto",
-        resolvedAdapterKind: "target_site",
-        startingUrl: posting.canonicalUrl,
-        discoveredAt: posting.discoveredAt,
-        collectionMethod: posting.collectionMethod,
-        providerKey: posting.providerKey,
-        providerBoardToken: posting.providerBoardToken,
-        titleTriageOutcome: posting.titleTriageOutcome,
-      }),
+      {
+        discoveredPostings: [atsPosting],
+        provenanceBuilder: (posting) => ({
+          targetId: "target_greenhouse",
+          adapterKind: "auto",
+          resolvedAdapterKind: "target_site",
+          startingUrl: posting.canonicalUrl,
+          discoveredAt: posting.discoveredAt,
+          collectionMethod: posting.collectionMethod,
+          providerKey: posting.providerKey,
+          providerBoardToken: posting.providerBoardToken,
+          titleTriageOutcome: posting.titleTriageOutcome,
+        }),
+      },
     );
 
     expect(result.mergedJobs).toHaveLength(1);
