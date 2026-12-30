@@ -30,8 +30,9 @@ const LIST_TIP_ROOM_PX = 64;
  */
 function roomBelowDestinations(region: HTMLElement | null): number {
   const box = region?.parentElement;
-  const nav = box?.querySelector("nav");
-  const last = nav?.lastElementChild;
+  const last = box?.querySelector(
+    "[data-job-finder-sidebar-scroll-region] > section",
+  );
   if (!box || !last) return Number.POSITIVE_INFINITY;
   const boxRect = box.getBoundingClientRect();
   if (boxRect.height === 0) return Number.POSITIVE_INFINITY;

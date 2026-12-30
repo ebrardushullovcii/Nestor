@@ -111,7 +111,7 @@ export function AiBudgetTracker({
 
   return (
     <div
-      className="grid min-w-0 gap-2.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-3"
+      className="grid min-w-0 gap-3 rounded-(--radius-field) bg-(--surface-well) p-3"
       data-testid="ai-budget-tracker"
     >
       {/* Top-aligned, so a target's taller line never moves the
@@ -150,7 +150,9 @@ export function AiBudgetTracker({
             <Button
               key={preset}
               size="sm"
-              variant={monthlyBudgetUsd === preset ? "secondary" : "outline"}
+              aria-pressed={monthlyBudgetUsd === preset}
+              className="aria-pressed:bg-foreground/15 aria-pressed:font-semibold"
+              variant="soft"
               onClick={() => applyBudgetTarget(preset)}
             >
               ${preset}
@@ -170,7 +172,7 @@ export function AiBudgetTracker({
               }
             }}
           />
-          <Button size="sm" variant="outline" onClick={handleBudgetSubmit}>
+          <Button size="sm" variant="soft" onClick={handleBudgetSubmit}>
             Set
           </Button>
           {monthlyBudgetUsd !== null ? (

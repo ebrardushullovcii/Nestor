@@ -45,7 +45,7 @@ export function AiSpendTotals({
         totals={usage.last7d}
         testId="ai-spend-7d"
       />
-      <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+      <div className="grid min-w-0 content-start gap-1">
         <span className="text-xs text-muted-foreground">Last 30 days</span>
         <strong
           className="text-base font-semibold tabular-nums text-foreground"
@@ -66,7 +66,7 @@ export function AiSpendTotals({
         </HintTip>
       </div>
 
-      <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+      <div className="grid min-w-0 content-start gap-1">
         <HintTip content="Share of input tokens served from the provider's prompt cache over the last 30 days. More cached input means cheaper repeat calls.">
           <span className="justify-self-start text-xs text-muted-foreground">
             30d efficiency
@@ -94,7 +94,7 @@ export function AiSpendTotals({
         )}
       </div>
 
-      <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+      <div className="grid min-w-0 content-start gap-1">
         <HintTip content="Last 30 days of AI spend divided by the applications sent in those 30 days. It includes search, fit scoring and resume writing for jobs you didn’t apply to.">
           <span className="justify-self-start text-xs text-muted-foreground">
             Cost / application
@@ -126,7 +126,7 @@ function PeriodSpend({
   testId: string;
 }) {
   return (
-    <div className="grid min-w-0 content-start gap-0.5 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-2.5">
+    <div className="grid min-w-0 content-start gap-1">
       <span className="text-xs text-muted-foreground">{label}</span>
       <strong
         className="text-base font-semibold tabular-nums text-foreground"

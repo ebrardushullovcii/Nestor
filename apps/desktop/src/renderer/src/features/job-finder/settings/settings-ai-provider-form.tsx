@@ -141,11 +141,7 @@ function AiPaidSwitchCard({
   if (!showPaidSwitchCard || !onQuickSwitchPaid) return null;
   return (
     <div
-      className={
-        isRetiredRouteError
-          ? "grid min-w-0 gap-2 rounded-(--radius-small) border border-(--warning-text)/40 bg-(--surface-well) px-3 py-3"
-          : "grid min-w-0 gap-2 rounded-(--radius-small) border border-(--surface-panel-border) bg-(--surface-well) px-3 py-3"
-      }
+      className="grid min-w-0 gap-2 rounded-(--radius-field) bg-(--surface-well) p-3"
       data-testid="settings-ai-paid-switch-banner"
     >
       <div className="grid min-w-0 gap-0.5">
@@ -172,7 +168,7 @@ function AiPaidSwitchCard({
             key={option.id}
             size="sm"
             title={option.detail}
-            variant={isRetiredRouteError ? "primary" : "outline"}
+            variant="soft"
             onClick={() => onQuickSwitchPaid(option)}
           >
             {option.label}
@@ -228,7 +224,7 @@ function AiProviderFormButtons({
       ) : null}
       <Button
         size="sm"
-        variant="outline"
+        variant="soft"
         disabled={testing}
         pending={testing}
         onClick={onTestConnection}

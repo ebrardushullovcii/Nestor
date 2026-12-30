@@ -155,7 +155,7 @@ export function StartupResetRecoveryBanner() {
             }}
             size="sm"
             type="button"
-            variant="secondary"
+            variant="soft"
           >
             Reset again
           </Button>

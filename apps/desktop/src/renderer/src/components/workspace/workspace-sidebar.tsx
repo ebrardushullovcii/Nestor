@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Keyboard, PanelLeft, type LucideIcon } from "lucide-react";
 import type { SuiteModule } from "@nestor/contracts";
 import { MODULE_SWITCH_LABELS } from "@renderer/components/module-switch";
@@ -33,14 +33,14 @@ const SHELL_SIDEBAR_ROW_INACTIVE_CLASS =
 // edge (drawn inside the box, so nothing moves), medium weight, accent icon.
 // Identical in both themes.
 const SHELL_SIDEBAR_ROW_ACTIVE_CLASS =
-  "selected-bar bg-(--nav-active-surface) font-medium text-(--nav-active-foreground) [&>svg]:text-primary [&>span>svg]:text-primary";
+  "bg-(--nav-active-surface) font-medium text-(--nav-active-foreground) [&>svg]:text-primary [&>span>svg]:text-primary";
 
 /**
  * A destination's name keeps its whole width: it never shrinks for the count
  * beside it, so it is never cut short ("Shortlist…"). The sidebar is sized so
  * every name fits beside its count.
  */
-export const SIDEBAR_DESTINATION_LABEL_CLASS = "shrink-0 whitespace-nowrap";
+const SIDEBAR_DESTINATION_LABEL_CLASS = "shrink-0 whitespace-nowrap";
 
 function SidebarDestinationLabel({
   label,
@@ -66,6 +66,9 @@ export function SidebarDestination({
   icon: Icon,
   description,
   accessibleName,
+  hint: customHint,
+  selectedIndicator,
+  instant,
   onSelect,
   children,
 }: {
@@ -75,26 +78,34 @@ export function SidebarDestination({
   icon: LucideIcon;
   description?: string | undefined;
   accessibleName?: string;
+  hint?: string | undefined;
+  selectedIndicator?: ReactNode;
+  instant?: boolean;
   onSelect: () => void;
   children?: ReactNode;
 }) {
-  const hint = description ? label + " · " + description : label;
+  const hint =
+    customHint ?? (description ? label + " · " + description : label);
   const row = (
     <button
       type="button"
       aria-current={active ? "page" : undefined}
       aria-label={accessibleName ?? label}
       aria-description={description}
-      title={!rail && description ? hint : undefined}
+      data-hint-trigger={instant && (rail || customHint) ? "true" : undefined}
+      title={!rail && !customHint && description ? hint : undefined}
       className={cn(
         SHELL_SIDEBAR_ROW_CLASS,
         rail && SHELL_SIDEBAR_ROW_COLLAPSED_CLASS,
         active
           ? SHELL_SIDEBAR_ROW_ACTIVE_CLASS
           : SHELL_SIDEBAR_ROW_INACTIVE_CLASS,
+        active && !selectedIndicator && "selected-bar",
+        instant && "transition-none focus-visible:-outline-offset-2",
       )}
       onClick={onSelect}
     >
+      {active ? selectedIndicator : null}
       <Icon aria-hidden="true" className="size-4 shrink-0" />
       {rail ? (
         <span className="flex h-4 w-full justify-center" data-rail-count>
@@ -105,9 +116,9 @@ export function SidebarDestination({
       {!rail ? children : null}
     </button>
   );
-  if (!rail) return row;
+  if (!rail && !customHint) return row;
   return (
-    <Tooltip delayDuration={0}>
+    <Tooltip {...(rail ? { delayDuration: 0 } : {})}>
       <TooltipTrigger asChild>{row}</TooltipTrigger>
       <TooltipContent side="right">{hint}</TooltipContent>
     </Tooltip>
@@ -160,6 +171,9 @@ export function WorkspaceSidebar(props: {
   children: ReactNode;
   settings: ReactNode;
   aboveFooter?: ReactNode;
+  /** A note over the free space beneath the destinations, outside their scroll. */
+  listOverlay?: ReactNode;
+  sidebarRef?: Ref<HTMLElement>;
   onOpenShortcuts: () => void;
   onToggle: () => void;
 }) {
@@ -167,13 +181,38 @@ export function WorkspaceSidebar(props: {
   const name = MODULE_SWITCH_LABELS[activeModule];
   const marker = "data-" + activeModule + "-sidebar";
   const mac = props.platform === "darwin";
+  const jobs = activeModule === "job-finder";
+  const list = (
+    <nav
+      aria-label={name + " sidebar destinations"}
+      className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5"
+    >
+      {!jobs || props.top ? (
+        <div className="grid min-w-0 shrink-0 gap-0.5">{props.top}</div>
+      ) : null}
+      <div
+        data-scroll-gutter="none"
+        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain scroll-edge-shadow [--scroll-edge-inset:0px]"
+        {...{ [marker + "-scroll-region"]: "" }}
+      >
+        <section
+          aria-label={props.group}
+          className={cn("grid min-w-0 gap-0.5", isRail && "overflow-visible")}
+          role="group"
+        >
+          {props.children}
+        </section>
+      </div>
+    </nav>
+  );
   return (
     <aside
       aria-label={name + " sidebar"}
       // The sidebar owns its own vertical scrolling: at short window heights
       // the journey is taller than the column, and a clipped list hides
       // real destinations. The pinned foot stays out of that scroller.
-      className={SHELL_SIDEBAR_CLASS}
+      className={cn(SHELL_SIDEBAR_CLASS, jobs && "hidden transition-none")}
+      ref={props.sidebarRef}
       data-workspace-sidebar
       {...{ [marker]: "" }}
     >
@@ -188,29 +227,14 @@ export function WorkspaceSidebar(props: {
             : { width: `calc(${SIDEBAR_EXPANDED_WIDTH} - 1px)` }
         }
       >
-        <nav
-          aria-label={name + " sidebar destinations"}
-          className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5"
-        >
-          <div className="grid min-w-0 shrink-0 gap-0.5">{props.top}</div>
-          {/* No grid: there the shadow at its end would stay below the last row. */}
-          <div
-            data-scroll-gutter="none"
-            className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain scroll-edge-shadow [--scroll-edge-inset:0px]"
-            {...{ [marker + "-scroll-region"]: "" }}
-          >
-            <section
-              aria-label={props.group}
-              className={cn(
-                "grid min-w-0 gap-0.5",
-                isRail && "overflow-visible",
-              )}
-              role="group"
-            >
-              {props.children}
-            </section>
+        {props.listOverlay ? (
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            {list}
+            {props.listOverlay}
           </div>
-        </nav>
+        ) : (
+          list
+        )}
         {props.aboveFooter}
         <div
           aria-label="Workspace"

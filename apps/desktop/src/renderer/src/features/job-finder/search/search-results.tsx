@@ -202,7 +202,7 @@ function SearchWarning({
 }) {
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-sm text-foreground-soft"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-sm text-foreground-soft"
       role="alert"
     >
       <span>

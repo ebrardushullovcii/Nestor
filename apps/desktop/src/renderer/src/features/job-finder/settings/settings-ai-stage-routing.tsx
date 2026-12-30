@@ -178,7 +178,7 @@ function AiStageRoutingRow({
 
   return (
     <div
-      className="grid min-w-0 gap-2 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2.5 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.7fr)_auto] sm:items-center"
+      className="grid min-w-0 gap-2 border-b border-(--surface-panel-border) py-3 last:border-b-0 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,0.7fr)_auto] sm:items-center"
       data-testid={`settings-ai-stage-${stage.id}`}
     >
       <div className="grid min-w-0 gap-0.5">

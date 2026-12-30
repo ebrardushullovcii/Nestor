@@ -1,6 +1,7 @@
 import type { ActivityFeed, ActivityMove } from "@nestor/contracts";
 
-import { formatWhen } from "../application-detail/tracker-format";
+import { dayName } from "@renderer/lib/day-names";
+import { formatTime } from "@renderer/lib/format-date";
 
 import { searchActivityItem } from "./search-activity-item";
 import { resumeActivityItem } from "./resume-activity-item";
@@ -36,16 +37,22 @@ export function toActivityItems(
   for (const application of feed.applications) {
     items.push(applicationActivityItem(feed, application, offline));
   }
-  for (const item of items) item.detail = activityDetail(item);
+  const now = new Date();
+  for (const item of items) item.detail = activityDetail(item, now);
   return {
     running: items.filter((item) => item.status === "running").sort(newest),
     waiting: items.filter((item) => item.status === "waiting").sort(newest),
-    finished: collapseFinishedActivity(items, unverifiedCompanies),
+    finished: collapseFinishedActivity(items, unverifiedCompanies, now),
   };
 }
 
-function activityDetail(item: ActivityItem) {
-  // A detail that only repeats its pill ("Applied" beside "Applied",
+function formatActivityTime(iso: string, now: Date): string {
+  const time = formatTime(iso);
+  return time ? `${dayName(new Date(iso), now)}, ${time}` : "";
+}
+
+function activityDetail(item: ActivityItem, now: Date) {
+  // A detail that only repeats its status ("Applied" beside "Applied",
   // "Stopped before sending" beside "Stopped") says nothing new.
   const badge = item.badge.toLowerCase();
   const parts = item.detail
@@ -63,7 +70,7 @@ function activityDetail(item: ActivityItem) {
     if (item.status === "stopped" && parts.length === 0) {
       parts.push("Stopped before sending");
     }
-    const when = formatWhen(item.at);
+    const when = formatActivityTime(item.at, now);
     if (when) parts.push(when);
   }
   return parts.join(" · ");
@@ -73,6 +80,7 @@ const newest = (a: ActivityItem, b: ActivityItem) => b.at.localeCompare(a.at);
 function collapseFinishedActivity(
   items: ActivityItem[],
   unverifiedCompanies: ReadonlyMap<string, string>,
+  now: Date,
 ) {
   const rawFinished = items
     .filter((item) => item.status !== "running" && item.status !== "waiting")
@@ -93,7 +101,7 @@ function collapseFinishedActivity(
       prev.title = `${plural(postings.length, "posting")} unverified`;
       prev.detail = [
         `${first} and ${plural(postings.length - 1, "other")}`,
-        formatWhen(prev.at),
+        formatActivityTime(prev.at, now),
       ]
         .filter(Boolean)
         .join(" · ");

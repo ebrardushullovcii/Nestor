@@ -104,7 +104,7 @@ export function AiProviderKeyField({
         />
         <Button
           size="field"
-          variant="outline"
+          variant="soft"
           disabled={
             savingKey || !apiKeyInput.trim() || !state.encryptionAvailable
           }

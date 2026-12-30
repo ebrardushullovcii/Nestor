@@ -52,21 +52,28 @@ export function useBrowserConnection(
   companion: BrowserCompanionBridge | undefined,
 ) {
   const [status, setStatus] = useState<CompanionStatus | null>(null);
+  const [statusReadFailed, setStatusReadFailed] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [busy, setBusy] = useState<string | null>(null);
   useEffect(() => {
     if (!companion) return undefined;
     let alive = true;
+    let receivedUpdate = false;
     companion.getStatus().then(
-      (next) => alive && setStatus(next),
-      () =>
-        alive &&
+      (next) => {
+        if (alive && !receivedUpdate) setStatus(next);
+      },
+      () => {
+        if (!alive || receivedUpdate) return;
+        setStatusReadFailed(true);
         setFeedback({
           tone: "danger",
           text: "Nestor couldn't check your browser connection. Reopen Settings to try again.",
-        }),
+        });
+      },
     );
     const unsubscribe = companion.onStatusChanged((next) => {
+      receivedUpdate = true;
       if (alive) setStatus(next);
     });
     return () => {
@@ -109,6 +116,7 @@ export function useBrowserConnection(
   return {
     companion,
     status,
+    statusReadFailed,
     setStatus,
     feedback,
     setFeedback,

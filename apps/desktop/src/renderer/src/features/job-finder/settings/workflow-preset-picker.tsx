@@ -29,7 +29,7 @@ export function WorkflowPresetPicker(props: WorkflowPresetPickerProps) {
       aria-labelledby={`workflow-presets-heading-${surface}`}
       className={cn(
         surface === "onboarding"
-          ? "grid gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/45 p-4"
+          ? "grid gap-3"
           : "grid gap-3 border-b border-(--border) pb-4",
         props.className,
       )}

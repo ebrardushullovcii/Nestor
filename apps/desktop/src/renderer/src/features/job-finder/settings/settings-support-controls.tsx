@@ -59,7 +59,7 @@ export function SettingsSupportControls() {
           pending={isPending}
           size="sm"
           type="button"
-          variant="secondary"
+          variant="soft"
         >
           {isPending ? "Preparing report" : "Export diagnostics"}
         </Button>

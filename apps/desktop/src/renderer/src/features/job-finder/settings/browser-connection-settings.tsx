@@ -1,9 +1,12 @@
+import { useCallback, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
+import { ProfilePickerRow } from "./settings-browser-profile-picker";
 import {
+  type Feedback,
   FeedbackLine,
   PairedBrowserRow,
   PairingCard,
-  Pill,
+  BrowserConnectionStatus,
 } from "./settings-external-browser-parts";
 
 import type { BrowserCompanionBridge } from "@nestor/contracts";
@@ -22,12 +25,13 @@ type BrowserConnectionProps = {
 
 export function BrowserConnectionSettings(props: BrowserConnectionProps) {
   const { connection, profiles } = props;
-  const { status, feedback } = connection;
+  const { status, statusReadFailed, feedback } = connection;
   const { detected, selectedProfile, chooseProfile } = profiles;
   return (
     <div className="grid min-w-0">
       <ProfilePickerRow
-        loading={status === null}
+        loading={status === null && !statusReadFailed}
+        failed={status === null && statusReadFailed}
         onChoose={(key) => void chooseProfile(key)}
         profiles={detected}
         selected={selectedProfile}
@@ -50,29 +54,15 @@ function BrowserConnectionControls({
   const { companion, launch, busy } = connection;
   const { pinned, paired, pinnedOnline, pairing, selectedProfile } = profiles;
   const { copied, startPairing, cancelPairing, copyCode } = pairingActions;
-  const statusPill = pinned ? (
-    pinnedOnline ? (
-      <Pill tone="positive">Connected · {pinned.name}</Pill>
-    ) : (
-      <Pill tone="warning">Pinned browser closed</Pill>
-    )
-  ) : paired.length > 0 ? (
-    busy?.startsWith("pin:") ? (
-      <Pill tone="neutral">Selecting browser…</Pill>
-    ) : (
-      <Pill tone="warning">Connected · choose a browser below</Pill>
-    )
-  ) : (
-    <Pill tone="neutral">Not connected yet</Pill>
-  );
+  const status = describeConnection(connection, profiles);
   const pinnedOffline = Boolean(pinned) && !pinnedOnline;
 
   return (
     <>
-      {/* Status pills share the row with 32px compact buttons, so they
-                take the same 32px tier (K2) instead of sitting ~26px tall. */}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 [&>[data-external-browser-status]]:h-8">
-        {statusPill}
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-2">
+        <BrowserConnectionStatus tone={status.tone}>
+          {status.text}
+        </BrowserConnectionStatus>
         {pinnedOffline && pinned ? (
           <Button
             disabled={busy !== null}
@@ -88,7 +78,7 @@ function BrowserConnectionControls({
               )
             }
             size="compact"
-            variant="outline"
+            variant="soft"
           >
             Open pinned browser
           </Button>
@@ -98,7 +88,7 @@ function BrowserConnectionControls({
             disabled={busy !== null}
             onClick={() => void startPairing()}
             size="compact"
-            variant={paired.length > 0 ? "outline" : "primary"}
+            variant={paired.length > 0 ? "soft" : "primary"}
           >
             Connect selected browser
           </Button>
@@ -139,25 +129,60 @@ function BrowserConnectionControls({
   );
 }
 
+function describeConnection(
+  connection: BrowserConnection,
+  { pinned, paired, pinnedOnline, pairing }: BrowserProfileSelection,
+): NonNullable<Feedback> {
+  if (connection.status === null)
+    return connection.statusReadFailed
+      ? { tone: "warning", text: "Connection status unavailable" }
+      : { tone: "neutral", text: "Checking connection…" };
+  if (pinned)
+    return pinnedOnline
+      ? { tone: "positive", text: `Connected · ${pinned.name}` }
+      : { tone: "warning", text: "Pinned browser offline" };
+  if (connection.busy?.startsWith("pin:"))
+    return { tone: "neutral", text: "Selecting browser…" };
+  if (pairing) return { tone: "neutral", text: "Waiting for your browser…" };
+  if (paired.some((browser) => browser.connected))
+    return { tone: "warning", text: "Choose a connected browser below" };
+  if (paired.length > 0)
+    return { tone: "neutral", text: "Paired browsers are offline" };
+  return { tone: "neutral", text: "Not connected yet" };
+}
+
 function ConnectedBrowserList({
   connection,
   profiles,
   pairedActions,
 }: BrowserConnectionProps) {
   const { companion, launch, busy } = connection;
-  const { paired, pinned, pin } = profiles;
+  const { paired, pinned, pinnedOnline, pin } = profiles;
   const { copiedExtensionsUrl, copyExtensionsUrl, testBrowser, unpair, tests } =
     pairedActions;
+  const [menuContainer, setMenuContainer] = useState<HTMLElement>();
+  const attachList = useCallback((list: HTMLUListElement | null) => {
+    setMenuContainer(
+      list?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ??
+        undefined,
+    );
+  }, []);
   if (paired.length === 0) return null;
   return (
-    <ul aria-label="Connected browsers" className="grid min-w-0 gap-2">
+    <ul
+      aria-label="Connected browsers"
+      className="grid min-w-0 divide-y divide-(--surface-panel-border)"
+      ref={attachList}
+    >
       {paired.map((browser) => (
         <PairedBrowserRow
           browser={browser}
           copiedExtensionsUrl={copiedExtensionsUrl}
           disabled={busy !== null}
           isPinned={browser.id === pinned?.id}
+          isInUse={browser.id === pinned?.id && pinnedOnline}
           key={browser.id}
+          menuContainer={menuContainer}
           onCopyExtensionsUrl={() => void copyExtensionsUrl()}
           onOpenExtensions={() =>
             void launch(
@@ -189,5 +214,3 @@ function ConnectedBrowserList({
     </ul>
   );
 }
-
-import { ProfilePickerRow } from "./settings-browser-profile-picker";

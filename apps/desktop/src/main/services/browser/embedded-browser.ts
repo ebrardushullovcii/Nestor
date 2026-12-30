@@ -2935,6 +2935,7 @@ export class EmbeddedBrowser {
           this.requestAttention(
             {
               kind: "error",
+              pageUnavailable: true,
               title: "This page couldn’t load",
               detail:
                 "Check your connection or try reloading. You can enter another website above.",
@@ -2949,6 +2950,7 @@ export class EmbeddedBrowser {
         this.requestAttention(
           {
             kind: "error",
+            pageUnavailable: true,
             title: "This browser tab stopped",
             detail:
               "Reload the page to continue. Your saved sign-ins are still kept.",

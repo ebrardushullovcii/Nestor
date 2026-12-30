@@ -167,7 +167,7 @@ export function CompanionUpdateBanner() {
           onClick={() => void openExtensions(outdated.id)}
           size="toolbar"
           type="button"
-          variant="outline"
+          variant="soft"
         >
           Open extensions
         </Button>

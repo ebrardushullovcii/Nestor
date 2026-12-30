@@ -13,7 +13,7 @@ import {
 } from "../shared/job-finder-shortcuts";
 import { useModalFocusTrap } from "../shared/use-modal-focus-trap";
 
-export const JOB_FINDER_SHORTCUTS_DIALOG_LABEL = "Keyboard shortcuts";
+const JOB_FINDER_SHORTCUTS_DIALOG_LABEL = "Keyboard shortcuts";
 
 /**
  * The keyboard-shortcut reference used to live inside the sidebar More menu,

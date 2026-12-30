@@ -23,6 +23,8 @@ import {
 } from "./browser-peek-types";
 import {
   browserStatus,
+  type BrowserCommand,
+  type BrowserTab,
   useBrowserState,
   useBrowserBridgeSubscription,
 } from "./browser-peek-state";
@@ -53,6 +55,29 @@ import {
 } from "./use-browser-cookie-import";
 import { useBrowserPeekFocus } from "./use-browser-peek-focus";
 
+async function closeBrowserWithToast(
+  command: BrowserCommand,
+  tabs: readonly BrowserTab[],
+  showToast: ReturnType<typeof useToast>["showToast"],
+) {
+  const hadOpenPages = tabs.some((tab) => tab.url !== "about:blank");
+  const closed = await command({ type: "close" });
+  if (!closed) return;
+  showToast({
+    id: "browser-closed",
+    title: `${JOB_FINDER_BROWSER_LABEL} closed`,
+    description: hadOpenPages
+      ? "Tabs closed. Your sign-ins and saved passwords stay on this device. Use Hide next time to keep a form open."
+      : "Your sign-ins and saved passwords stay on this device. Select Browser to return.",
+    scope: "app",
+    duration: 9_000,
+    action: {
+      label: REOPEN_JOB_FINDER_BROWSER_ACTION,
+      onClick: () => void command({ type: "open" }),
+    },
+  });
+}
+
 function useBrowserPeek(props: BrowserPeekProps) {
   const bridge = window.nestor?.browser;
   const { showToast } = useToast();
@@ -76,6 +101,7 @@ function useBrowserPeek(props: BrowserPeekProps) {
   const active = state.tabs.find((tab) => tab.id === state.activeTabId);
   const shown = state.presentation !== "minimized" && state.phase !== "closed";
   const blank = !active || active.url === "about:blank";
+  const pageUnavailable = !blank && state.attention?.pageUnavailable === true;
   const imports = useBrowserCookieImport({
     bridge,
     blank,
@@ -108,6 +134,7 @@ function useBrowserPeek(props: BrowserPeekProps) {
     bridge,
     shown,
     blank,
+    pageUnavailable,
     firstLoad: loading.firstLoad,
     state,
     isTopmost,
@@ -132,33 +159,20 @@ function useBrowserPeek(props: BrowserPeekProps) {
     setImportPanel: imports.setImportPanel,
     setImportSourcesError: imports.setImportSourcesError,
   });
-  async function closeBrowser() {
-    setMenuOpen(false);
-    const hadOpenPages = state.tabs.some((tab) => tab.url !== "about:blank");
-    const closed = await command({ type: "close" });
-    if (!closed) return;
-    showToast({
-      id: "browser-closed",
-      title: `${JOB_FINDER_BROWSER_LABEL} closed`,
-      description: hadOpenPages
-        ? "Tabs closed. Your sign-ins and saved passwords stay on this device. Use Hide next time to keep a form open."
-        : "Your sign-ins and saved passwords stay on this device. Select Browser to return.",
-      scope: "app",
-      duration: 9_000,
-      action: {
-        label: REOPEN_JOB_FINDER_BROWSER_ACTION,
-        onClick: () => void command({ type: "open" }),
-      },
-    });
-  }
-
   function togglePasswords() {
     setMenuOpen(false);
     imports.setImportPanel(null);
     setPasswordPanel((open) => !open);
   }
   return {
-    visibility: { shown, blank, activity, isTopmost, minimize },
+    visibility: {
+      shown,
+      blank,
+      pageUnavailable,
+      activity,
+      isTopmost,
+      minimize,
+    },
     refs,
     bridge,
     state,
@@ -166,8 +180,13 @@ function useBrowserPeek(props: BrowserPeekProps) {
     active,
     toolbar: {
       addressBar,
-      menu: { open: menuOpen, setOpen: setMenuOpen, ref: refs.menuRef },
-      closeBrowser,
+      menu: {
+        // Capture the native page before the menu takes ownership and hides it.
+        open: menuOpen && (blank || pageUnavailable || cover.pageHidden),
+        setOpen: setMenuOpen,
+        containerRef: refs.dialogRef,
+      },
+      closeBrowser: () => closeBrowserWithToast(command, state.tabs, showToast),
       togglePasswords,
     },
     notices: {
@@ -212,7 +231,8 @@ export function BrowserPeek(props: BrowserPeekProps) {
     notices,
     page,
   } = useBrowserPeek(props);
-  const { shown, blank, activity, isTopmost, minimize } = visibility;
+  const { shown, blank, pageUnavailable, activity, isTopmost, minimize } =
+    visibility;
   const { busy, needsYou } = activity;
   return (
     <>
@@ -292,6 +312,7 @@ export function BrowserPeek(props: BrowserPeekProps) {
                 viewportRef={refs.viewportRef}
                 active={active}
                 blank={blank}
+                pageUnavailable={pageUnavailable}
                 focusAddress={() => refs.addressRef.current?.focus()}
               />
             </div>

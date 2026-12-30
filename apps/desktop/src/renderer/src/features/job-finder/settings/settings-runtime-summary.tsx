@@ -1,6 +1,5 @@
 import type { DesktopBrowserState, JobFinderSettings } from "@nestor/contracts";
-import { StatusBadge } from "../shared/status-badge";
-import type { BadgeTone } from "../shared/job-finder-types";
+import { cn } from "@renderer/lib/cn";
 import { SettingsRow } from "@renderer/components/settings-row";
 
 interface SettingsRuntimeSummaryProps {
@@ -9,14 +8,27 @@ interface SettingsRuntimeSummaryProps {
   settings: JobFinderSettings;
 }
 
+const STATUS_COLOR = {
+  idle: "bg-foreground-muted",
+  ready: "bg-(--success-text)",
+  active: "bg-(--info-text)",
+  waiting: "bg-(--warning-text)",
+};
+
 function describeBrowser(browser: DesktopBrowserState | null): {
   status: string;
-  tone: BadgeTone;
+  tone: keyof typeof STATUS_COLOR;
   detail: string;
 } {
   switch (browser?.phase) {
     case "ready":
-      return { status: "Ready", tone: "positive", detail: "Open and idle." };
+      return browser.presentation === "minimized"
+        ? {
+            status: "Hidden",
+            tone: "idle",
+            detail: "Ready to open from Browser.",
+          }
+        : { status: "Ready", tone: "ready", detail: "Open and idle." };
     case "working":
       return {
         status: "Working",
@@ -26,23 +38,38 @@ function describeBrowser(browser: DesktopBrowserState | null): {
     case "needs_you":
       return {
         status: "Needs you",
-        tone: "warning",
+        tone: "waiting",
         detail: "A page is waiting for you in the browser.",
       };
     case "pausing":
+      return {
+        status: "Pausing",
+        tone: "active",
+        detail: "Browser work is pausing.",
+      };
     case "paused":
       return {
         status: "Paused",
-        tone: "muted",
+        tone: "idle",
         detail: "Browser work is paused until you resume it.",
       };
-    default:
-      // Closed, closing, or not read yet: the browser opens when a search or
-      // an application needs it.
+    case "closing":
+      return {
+        status: "Closing",
+        tone: "active",
+        detail: "The browser is closing.",
+      };
+    case "closed":
       return {
         status: "Not open",
-        tone: "muted",
+        tone: "idle",
         detail: "It opens when a search or an application needs it.",
+      };
+    default:
+      return {
+        status: "Checking…",
+        tone: "idle",
+        detail: "Waiting for the browser’s current state.",
       };
   }
 }
@@ -77,9 +104,16 @@ export function SettingsRuntimeSummary({
     <>
       <SettingsRow
         control={
-          <StatusBadge tone={browserStatus.tone}>
+          <span className="inline-flex items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 rounded-full",
+                STATUS_COLOR[browserStatus.tone],
+              )}
+            />
             {browserStatus.status}
-          </StatusBadge>
+          </span>
         }
         description={browserStatus.detail}
         label="Built-in browser"

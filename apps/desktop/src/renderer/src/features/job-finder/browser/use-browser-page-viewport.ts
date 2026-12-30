@@ -53,6 +53,7 @@ export function useBrowserViewport({
   bridge,
   shown,
   blank,
+  pageUnavailable,
   firstLoad,
   state,
   isTopmost,
@@ -63,6 +64,7 @@ export function useBrowserViewport({
   bridge: BrowserBridge | undefined;
   shown: boolean;
   blank: boolean;
+  pageUnavailable: boolean;
   firstLoad: boolean;
   state: DesktopBrowserState;
   isTopmost: () => boolean;
@@ -92,7 +94,12 @@ export function useBrowserViewport({
           width: Math.max(0, rect.right - Math.max(0, rect.x)),
           height: Math.max(0, rect.bottom - Math.max(0, rect.y)),
           visible:
-            isTopmost() && !animating && !blank && !pageHidden && !firstLoad,
+            isTopmost() &&
+            !animating &&
+            !blank &&
+            !pageUnavailable &&
+            !pageHidden &&
+            !firstLoad,
         })
         .catch(() => undefined);
     };
@@ -119,6 +126,7 @@ export function useBrowserViewport({
     bridge,
     shown,
     blank,
+    pageUnavailable,
     pageHidden,
     firstLoad,
     state.presentation,
@@ -131,7 +139,8 @@ export function useBrowserViewport({
       setSnapshot(null);
       return;
     }
-    if (blank) {
+    if (blank || pageUnavailable) {
+      setSnapshot(null);
       setPageHidden(true);
       return;
     }
@@ -149,5 +158,5 @@ export function useBrowserViewport({
     return () => {
       cancelled = true;
     };
-  }, [bridge, shown, blank, overlayRequested]);
+  }, [bridge, shown, blank, pageUnavailable, overlayRequested]);
 }

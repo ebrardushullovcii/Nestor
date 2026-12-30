@@ -152,7 +152,7 @@ function TextSizeRow({ size }: { size: ReturnType<typeof useTextSize> }) {
             size="sm"
             title={`Smaller text (${zoomModifier()} −)`}
             type="button"
-            variant="outline"
+            variant="soft"
           >
             −
           </Button>
@@ -163,7 +163,7 @@ function TextSizeRow({ size }: { size: ReturnType<typeof useTextSize> }) {
             size="sm"
             title={`Reset text size (${zoomModifier()} 0)`}
             type="button"
-            variant="outline"
+            variant="soft"
           >
             {textScalePercent}%
           </Button>
@@ -174,7 +174,7 @@ function TextSizeRow({ size }: { size: ReturnType<typeof useTextSize> }) {
             size="sm"
             title={`Larger text (${zoomModifier()} +)`}
             type="button"
-            variant="outline"
+            variant="soft"
           >
             +
           </Button>

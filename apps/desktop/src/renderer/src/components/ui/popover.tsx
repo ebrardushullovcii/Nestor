@@ -39,6 +39,7 @@ export interface PopoverPlacement {
 function Popover({
   children,
   className,
+  container,
   label,
   open,
   placement,
@@ -47,6 +48,8 @@ function Popover({
   ...props
 }: Omit<React.ComponentProps<"div">, "role"> & {
   label: string;
+  /** Mount inside the active dialog when its contents include this surface. */
+  container?: HTMLElement | undefined;
   open: boolean;
   placement: PopoverPlacement;
   role?: "dialog" | "group" | "listbox" | "menu";
@@ -79,7 +82,7 @@ function Popover({
     >
       {children}
     </div>,
-    document.body,
+    container ?? document.body,
   );
 }
 

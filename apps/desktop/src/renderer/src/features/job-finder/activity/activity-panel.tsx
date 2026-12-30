@@ -6,7 +6,8 @@ import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { describeRedactions } from "../shared/handoff-text";
-import { StatusBadge } from "../shared/status-badge";
+import { cn } from "@renderer/lib/cn";
+import type { BadgeTone } from "../shared/job-finder-types";
 import { readActivityFeedNow } from "./use-activity-feed";
 import { useDeviceOffline } from "../shared/use-device-offline";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
@@ -17,6 +18,15 @@ import {
   toActivityItems,
   type ActivityItem,
 } from "./activity-items";
+
+const STATUS_DOT_CLASS = {
+  active: "bg-(--info-text)",
+  critical: "bg-destructive",
+  muted: "bg-foreground-muted",
+  neutral: "bg-foreground-muted",
+  positive: "bg-(--success-text)",
+  warning: "bg-(--warning-text)",
+} satisfies Record<BadgeTone, string>;
 
 const CLEARED_ACTIVITY_STORAGE_KEY = "nestor.job-finder.cleared-activity.v2";
 
@@ -87,9 +97,16 @@ function ActivityRow(props: {
           <strong className="min-w-0 flex-1 break-words font-semibold text-foreground">
             {item.title}
           </strong>
-          <StatusBadge className="shrink-0 whitespace-nowrap" tone={item.tone}>
+          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-(length:--text-small) text-foreground-soft">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 rounded-full",
+                STATUS_DOT_CLASS[item.tone],
+              )}
+            />
             {item.badge}
-          </StatusBadge>
+          </span>
         </span>
         <span
           className="line-clamp-3 wrap-anywhere text-(length:--text-small) text-foreground-soft"
@@ -148,7 +165,7 @@ function MoveRow(props: { move: ActivityMove }) {
             pending={undoing}
             size="compact"
             type="button"
-            variant="secondary"
+            variant="ghost"
           >
             Undo
           </Button>
@@ -172,7 +189,7 @@ function MoveRow(props: { move: ActivityMove }) {
 
 /**
  * The panel while its first read is on the way: the "Running now" heading
- * and two rows shaped like `ActivityRow` (title and pill, then the detail
+ * and two rows shaped like `ActivityRow` (title and status, then the detail
  * line), so the rows that arrive take the same places.
  */
 function ActivityPanelSkeleton() {
@@ -223,7 +240,7 @@ export function ActivityPanel(props: {
           onClick={readActivityFeedNow}
           size="compact"
           type="button"
-          variant="secondary"
+          variant="soft"
         >
           Try again
         </Button>

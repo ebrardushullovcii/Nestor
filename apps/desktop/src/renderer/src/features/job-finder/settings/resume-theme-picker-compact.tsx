@@ -37,7 +37,7 @@ export function ResumeThemePickerCompact(props: {
     >
       <section className="surface-panel-shell relative min-w-0 overflow-hidden rounded-(--radius-field) border border-(--surface-panel-border)">
         <div className="grid min-w-0 content-start gap-3 p-3">
-          <div className="grid min-w-0 gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/55 px-3 py-2.5">
+          <div className="grid min-w-0 gap-3 px-3 py-3">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <p className="label-mono-xs">Choose a template</p>
               <Badge variant="section">{themes.length} options</Badge>
@@ -108,7 +108,7 @@ function CompactVariantCard(props: {
           onClick={() => onChange(theme.id)}
           size="compact"
           type="button"
-          variant="secondary"
+          variant="soft"
         >
           {selected ? "Selected template" : "Use this template"}
         </Button>

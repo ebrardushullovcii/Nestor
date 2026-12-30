@@ -10,18 +10,17 @@ import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 
 import { cn } from "@renderer/lib/cn";
+import { ActionMenu } from "../shared/action-menu";
 import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
 
 export type Tone = "positive" | "warning" | "neutral" | "danger";
 export type Feedback = { tone: Tone; text: string } | null;
 
-const TONE_CLASS: Record<Tone, string> = {
-  positive:
-    "border-(--success-border) bg-(--success-surface) text-(--success-text)",
-  warning:
-    "border-(--surface-panel-border) bg-(--surface-panel) text-foreground",
-  neutral: "border-(--surface-panel-border) bg-secondary text-foreground-soft",
-  danger: "border-destructive/40 bg-(--danger-surface) text-destructive",
+const STATUS_DOT_CLASS: Record<Tone, string> = {
+  positive: "bg-(--success-text)",
+  warning: "bg-(--warning-text)",
+  neutral: "bg-foreground-muted",
+  danger: "bg-destructive",
 };
 const FEEDBACK_TEXT_CLASS: Record<Tone, string> = {
   positive: "text-(--success-text)",
@@ -73,22 +72,20 @@ function modeOptions(connected: boolean): ModeOption[] {
   ];
 }
 
-export function Pill(props: { tone: Tone; children: ReactNode }) {
+export function BrowserConnectionStatus(props: {
+  tone: Tone;
+  children: ReactNode;
+}) {
   return (
     <span
-      className={cn(
-        "inline-flex w-fit items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-(length:--text-small) font-medium",
-        TONE_CLASS[props.tone],
-      )}
+      className="inline-flex min-w-0 items-center gap-1.5 text-(length:--text-small) font-medium text-foreground-soft"
       data-external-browser-status={props.tone}
     >
       <span
         aria-hidden="true"
         className={cn(
-          "rounded-full",
-          props.tone === "warning"
-            ? "size-1.5 bg-(--warning-text)"
-            : "size-2 bg-current",
+          "size-1.5 shrink-0 rounded-full",
+          STATUS_DOT_CLASS[props.tone],
         )}
       />
       {props.children}
@@ -131,7 +128,7 @@ export function PairingCard(props: {
   const expires = expiryText(props.pairing.expiresAt);
   return (
     <div
-      className="grid min-w-0 gap-3 rounded-(--radius-field) border border-(--surface-panel-border) bg-background/30 p-3"
+      className="grid min-w-0 gap-3 rounded-(--radius-field) bg-(--surface-well) p-3"
       data-testid="external-browser-pairing"
     >
       <ol className="grid list-decimal gap-1 pl-5 text-(length:--text-small) leading-5 text-foreground-soft">
@@ -155,7 +152,7 @@ export function PairingCard(props: {
         >
           {props.pairing.code}
         </output>
-        <Button onClick={props.onCopy} size="compact" variant="secondary">
+        <Button onClick={props.onCopy} size="compact" variant="soft">
           {props.copied ? "Copied" : "Copy code"}
         </Button>
         {expires ? (
@@ -169,7 +166,7 @@ export function PairingCard(props: {
           disabled={props.disabled}
           onClick={props.onOpenExtensions}
           size="compact"
-          variant="outline"
+          variant="soft"
         >
           Open extensions page
         </Button>
@@ -177,7 +174,7 @@ export function PairingCard(props: {
           disabled={props.disabled}
           onClick={props.onRevealFolder}
           size="compact"
-          variant="outline"
+          variant="soft"
         >
           Open extension folder
         </Button>
@@ -198,6 +195,8 @@ export function PairingCard(props: {
 export function PairedBrowserRow(props: {
   browser: CompanionPairedBrowser;
   isPinned: boolean;
+  isInUse: boolean;
+  menuContainer: HTMLElement | undefined;
   disabled: boolean;
   testing: boolean;
   testFeedback: Feedback;
@@ -214,36 +213,30 @@ export function PairedBrowserRow(props: {
     browser.updateRequired || !browser.protocolCompatible,
   );
   return (
-    <li className="grid min-w-0 gap-1.5 rounded-(--radius-small) border border-(--surface-panel-border) px-3 py-2">
+    <li className="grid min-w-0 gap-1.5 py-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="min-w-0 truncate text-(length:--text-body) font-medium text-foreground">
           {browser.name}
         </span>
-        <span aria-hidden="true" className="text-foreground-muted">
-          ·
-        </span>
-        <span
-          className={cn(
-            "inline-flex items-center gap-1.5 text-(length:--text-small)",
-            browser.connected
-              ? "text-(--success-text)"
-              : "text-foreground-soft",
-          )}
-        >
+        <span className="inline-flex items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
           <span
             aria-hidden="true"
             className={cn(
               "size-1.5 rounded-full",
-              browser.connected ? "bg-(--success-text)" : "bg-foreground-muted",
+              STATUS_DOT_CLASS[browser.connected ? "positive" : "neutral"],
             )}
           />
-          {browser.connected ? "Open" : "Closed"}
+          {browser.connected ? "Connected" : "Offline"}
         </span>
         {props.isPinned ? (
-          browser.connected ? (
-            <Pill tone="positive">In use</Pill>
+          props.isInUse ? (
+            <BrowserConnectionStatus tone="positive">
+              In use
+            </BrowserConnectionStatus>
           ) : (
-            <Pill tone="neutral">Selected</Pill>
+            <BrowserConnectionStatus tone="neutral">
+              Selected
+            </BrowserConnectionStatus>
           )
         ) : null}
         <span className="ml-auto flex flex-wrap gap-1.5">
@@ -253,7 +246,7 @@ export function PairedBrowserRow(props: {
               disabled={props.disabled}
               onClick={props.onPin}
               size="xs"
-              variant="outline"
+              variant="ghost"
             >
               Use this browser
             </Button>
@@ -263,19 +256,23 @@ export function PairedBrowserRow(props: {
             disabled={props.testing}
             onClick={props.onTest}
             size="xs"
-            variant="outline"
+            variant="ghost"
           >
             Test
           </Button>
-          <Button
-            aria-label={`Disconnect ${browser.name}`}
-            disabled={props.disabled}
-            onClick={props.onUnpair}
-            size="xs"
-            variant="ghost"
-          >
-            Disconnect
-          </Button>
+          <ActionMenu
+            actions={[
+              {
+                label: `Disconnect ${browser.name}`,
+                disabled: props.disabled,
+                destructive: true,
+                onSelect: props.onUnpair,
+              },
+            ]}
+            container={props.menuContainer}
+            label={`More actions for ${browser.name}`}
+            width={288}
+          />
         </span>
       </div>
       {needsUpdate ? (
@@ -347,7 +344,7 @@ export function ModePicker(props: {
         })}
       </div>
       <p
-        className="rounded-(--radius-small) border border-(--surface-panel-border) bg-secondary/40 px-2.5 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft"
+        className="rounded-(--radius-small) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
         data-testid="external-browser-tradeoff-note"
       >
         Using your own browser keeps your existing sign-ins and avoids retries
