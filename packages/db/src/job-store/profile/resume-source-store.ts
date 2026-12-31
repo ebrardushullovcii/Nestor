@@ -3,7 +3,6 @@ import {
   type ResumeSourceDocument,
   type StoredProfile,
 } from "@nestor/contracts";
-
 import { profileDataDirectory } from "../documents/profile-folder";
 import { rebaseProfileResumeSource } from "../documents/rebase-profile-rows";
 import { rebaseProfileResumeSourcePath } from "../documents/rebase-resume-source";

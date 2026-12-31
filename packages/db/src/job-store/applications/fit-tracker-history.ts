@@ -1,5 +1,4 @@
 import { normalizeEmployerKey } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import { sanitizeTrackerEventForFit } from "./fit-evidence";

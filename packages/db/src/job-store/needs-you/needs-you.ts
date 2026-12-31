@@ -11,7 +11,6 @@ import {
   validateAnswer,
 } from "./questions/question-format";
 import { splitLegacyApplicationAccess } from "./cards/access-migration";
-
 import type { AnswerChangeState } from "./answers/answer-change-state";
 import { createCorrectedAnswers } from "./answers/corrected-answers";
 import { createTaskReads } from "./cards/task-reads";

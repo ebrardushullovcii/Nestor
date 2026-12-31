@@ -1,7 +1,5 @@
 import { createRowUndo } from "../shared/row-undo";
-
 import type { JobStore } from "../shared/store";
-
 import { createTrackerNotices } from "./notices";
 import { createTrackerRows } from "./rows";
 import { createTrackerSchedule } from "./schedule";

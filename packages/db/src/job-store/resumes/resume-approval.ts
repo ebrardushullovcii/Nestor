@@ -1,6 +1,5 @@
 import { type JobStage } from "@nestor/contracts";
 import { rebaseResumePdfPath } from "../documents/rebase-path";
-
 import type { ResumeContext } from "./resume-context";
 import type { ResumeStore } from "./resume-store-types";
 import { iso } from "./resume-row";

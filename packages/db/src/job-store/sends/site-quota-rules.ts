@@ -7,7 +7,6 @@ import {
   type SiteQuotaScope,
 } from "@nestor/contracts";
 import type { StatementSync } from "node:sqlite";
-
 import { toIso } from "./employer-pacing-rules";
 
 export const DEFAULT_SITE_QUOTA_COOLDOWN_HOURS = 24;

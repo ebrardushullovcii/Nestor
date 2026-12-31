@@ -7,8 +7,7 @@ import {
 } from "../postings/source-posting-dates";
 import { normalizeUrl } from "../postings/urls";
 import { isEmployerOrAtsListingUrl } from "../postings/apply-targets";
-
-import type { SavedListingRecord } from "./found-job-snapshot";
+import type { SavedListingRecord } from "./own-listing-fields";
 
 export const REPOST_MIN_ADVANCE_MS = 7 * 24 * 60 * 60 * 1000;
 

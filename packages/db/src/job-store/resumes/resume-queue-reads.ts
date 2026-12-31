@@ -7,7 +7,6 @@ import {
   shortlistStatusJoins,
 } from "../status/shortlist-status";
 import { JOB_HAS_OPEN_OR_CLOSED_APPLICATION } from "../status/status";
-
 import type { ResumeContext } from "./resume-context";
 import type { ResumeRow, ResumeStore } from "./resume-store-types";
 import { iso, readResumePostingResult, resumeStatusDetail } from "./resume-row";

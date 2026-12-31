@@ -1,6 +1,5 @@
 import { normalizeEmployerKey } from "@nestor/contracts";
 import { traceSafe } from "@nestor/core/run-trace";
-
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import { prepareFitEvidenceText, finishFitEvidenceText } from "./fit-evidence";

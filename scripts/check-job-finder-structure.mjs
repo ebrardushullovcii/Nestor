@@ -71,7 +71,15 @@ const PLACES = [
       "job-store.test.ts",
       "stored-json.test.ts",
     ],
-    subfolders: [],
+    // The two biggest records, by what the person or the check is doing.
+    subfolders: [
+      "needs-you/answers",
+      "needs-you/cards",
+      "needs-you/employers",
+      "needs-you/questions",
+      "needs-you/workbench",
+      "tracker/replies",
+    ],
     withTests: true,
     // Its tests save with one folder and read with another.
     testsReachAnywhere: true,

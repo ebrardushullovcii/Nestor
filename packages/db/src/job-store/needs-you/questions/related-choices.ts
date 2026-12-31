@@ -1,7 +1,6 @@
 import { strictEmployerKey } from "../employers/employer-needs-you";
 import type { JobStore } from "../../shared/store";
 import { inputOf, toTask, type Task } from "../cards/task";
-
 import { type Link, perApplicationTask } from "../cards/card-queries";
 
 export type ChoiceLink = Pick<

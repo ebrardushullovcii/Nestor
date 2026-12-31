@@ -13,7 +13,6 @@ import {
   DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
   HAS_APPLY_READY_RESUME,
 } from "../resumes/resumes";
-
 import type { ApplicationContext } from "./application-context";
 import { readResumePostingResult } from "../resumes/resume-row";
 import type { queueBlockers } from "./application-queue-blockers";

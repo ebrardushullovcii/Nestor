@@ -13,7 +13,6 @@ import {
   type NeedsYouBulkDeps,
   STANDING_FACTS,
 } from "../workbench/workbench-context";
-
 import type { Journal } from "../workbench/journal";
 export function createProfileAnswers(context: {
   store: JobStore;

@@ -1,9 +1,7 @@
 import { JobFilterSchema, ResumeDraftSchema } from "@nestor/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApplicationStore } from "../applications/application-store";
-
 import { createHomeStore } from "../overview/home";
-
 import { createNeedsYouStore } from "../needs-you/needs-you";
 import { createPreferencesStore } from "./preferences-store";
 import { createProfileStore } from "./profile-store";

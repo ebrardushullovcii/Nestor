@@ -1,6 +1,5 @@
 import { normalizeEmployerKey, type SiteQuotaScope } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
-
 import {
   normalizeHttpOrigin,
   normalizeSiteQuotaScopeInput,

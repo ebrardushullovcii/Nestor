@@ -10,7 +10,6 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-
 import { readPersonalWorkspaceState } from "../../personal-workspace-reader";
 import { createApplicationStore } from "../applications/application-store";
 import { rebaseStoredDocumentPaths } from "./document-paths";

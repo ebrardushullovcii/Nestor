@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-
 import { createTrackerStore } from "./tracker";
 import { openJobStore } from "../open-job-store";
 

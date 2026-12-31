@@ -4,7 +4,6 @@ import { siteQuotaReads } from "./site-quota-reads";
 import { siteQuotaPauses } from "./site-quota-pauses";
 import { MAX_SITE_QUOTA_COOLDOWN_HOURS } from "@nestor/contracts";
 import type { StatementSync } from "node:sqlite";
-
 import type { JobStore } from "../shared/store";
 
 export { MAX_SITE_QUOTA_COOLDOWN_HOURS };

@@ -1,5 +1,4 @@
 import { URL as NodeURL } from "node:url";
-
 import { hasPostingIdentifierSegment } from "./unique-posting-target";
 
 const NON_POSTING_ERROR_SEGMENTS = new Set([

@@ -7,7 +7,6 @@ import {
   type ForgetFormAnswersInput,
   type FormAnswerScope,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../../shared/store";
 import { type Task } from "../cards/task";
 import { validateAnswer } from "../questions/question-format";

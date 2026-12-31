@@ -3,13 +3,11 @@ import {
   withApplicationSnapshot,
   type JournaledValue,
 } from "./application-detail-journal";
-
 import type { Statements } from "../shared/statements";
 import { normalizeUrl } from "../postings/urls";
 import { roleRangeEnd } from "../postings/employer-names";
 import { extractAuthoritativeSendUrl } from "../postings/recorded-urls";
 import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
-
 import {
   parseCanonicalJobId,
   effectiveSubmittedLedgerOutcomes,

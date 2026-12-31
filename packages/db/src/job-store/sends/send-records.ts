@@ -1,10 +1,7 @@
 import { isOwnSendReportKey } from "@nestor/contracts";
-
 import { STANDING_SEND_OF_ROW } from "./send-identity";
-
 import type { Statements } from "../shared/statements";
 import type { JobStore } from "../shared/store";
-
 import { fitAsOf, scorerVersionOf } from "./send-record-fit";
 import { readArtifacts, readPress, readLedger } from "./send-record-inputs";
 import { preparedBy, describeResume } from "./send-record-resume";

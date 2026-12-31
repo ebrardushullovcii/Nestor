@@ -131,7 +131,7 @@ type FactsRecheckApplication = {
   openQuestions: FactsRecheckQuestion[];
 };
 
-export type FactsRecheckReview = {
+type FactsRecheckReview = {
   revision: number;
   /** Every form this review settles, including those with nothing new. */
   considered: number[];

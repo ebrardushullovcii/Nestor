@@ -1,5 +1,4 @@
 import type { JobSelection } from "@nestor/contracts";
-
 import { prepareReview } from "./saved-job-review";
 import type { Statements } from "../shared/statements";
 import { toFilterSql } from "./job-list-filter";

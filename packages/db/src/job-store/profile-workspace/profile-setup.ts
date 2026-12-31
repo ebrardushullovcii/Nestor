@@ -1,5 +1,4 @@
 import { ProfileSetupStateSchema } from "@nestor/contracts";
-
 import { notifyProfile } from "../profile/notices";
 import type { JobStore } from "../shared/store";
 

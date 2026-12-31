@@ -5,7 +5,7 @@ import {
   sameNavigationUrl,
   isEmployerOrAtsListingUrl,
 } from "../postings/apply-targets";
-import type { SavedListingRecord } from "./found-job-snapshot";
+import type { SavedListingRecord } from "./own-listing-fields";
 
 export function refreshFoundDetails(input: {
   preserveOwnFacts: boolean;

@@ -13,7 +13,6 @@ import {
   type PatchSettingsInput,
   type SettingsValues,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import {
   readApplyingPermissions,

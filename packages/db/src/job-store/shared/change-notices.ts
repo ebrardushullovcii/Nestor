@@ -1,6 +1,5 @@
 import type { JobChange } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
-
 import type { Statements } from "./statements";
 import type { JobStore } from "./store";
 

@@ -1,7 +1,5 @@
 import { jobStageValues } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
-
 import type { Collection, Row } from "./send-guard-tables";
 export interface SendGuardCacheOptions {
   /** Maximum cached validated records per collection. */
@@ -108,9 +106,9 @@ export function sendGuardCache(
 }
 export type SendGuardCache = ReturnType<typeof sendGuardCache>;
 
-export const DEFAULT_MAX_VALIDATED_ENTRIES_PER_COLLECTION = 4_096;
+const DEFAULT_MAX_VALIDATED_ENTRIES_PER_COLLECTION = 4_096;
 
-export const DEFAULT_MAX_VALIDATED_BYTES_PER_COLLECTION = 16 * 1024 * 1024;
+const DEFAULT_MAX_VALIDATED_BYTES_PER_COLLECTION = 16 * 1024 * 1024;
 
 export function deepFreeze<T>(value: T): T {
   if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
@@ -157,7 +155,7 @@ function isResetChange(change: {
   );
 }
 
-export function normalizeBudget(
+function normalizeBudget(
   value: number | undefined,
   fallback: number,
 ): number {
@@ -167,19 +165,19 @@ export function normalizeBudget(
 
 export type ValidatedRow = Row<Collection>;
 
-export type ValidatedEntry = {
+type ValidatedEntry = {
   raw: string;
   value: ValidatedRow;
   canonical?: string;
   bytes: number;
 };
 
-export type CollectionCache = {
+type CollectionCache = {
   entries: Map<string, ValidatedEntry>;
   bytes: number;
 };
 
-export type ValidatedCaches = Record<Collection, CollectionCache>;
+type ValidatedCaches = Record<Collection, CollectionCache>;
 
 export function clearCache(cache: CollectionCache): void {
   cache.entries.clear();
@@ -192,7 +190,7 @@ function clearAllCaches(caches: ValidatedCaches): void {
   }
 }
 
-export function subscribeResetCache(
+function subscribeResetCache(
   store: JobStore,
   cacheRef: WeakRef<ValidatedCaches>,
 ): void {

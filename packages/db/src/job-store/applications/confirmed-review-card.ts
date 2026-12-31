@@ -3,9 +3,7 @@ import {
   type ApplicationReviewCard,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-
 import { originOfUrl, matchesUploadInvalidation } from "./upload-invalidation";
-
 import type {
   ConfirmedProgress,
   ExistingApplicationDetails,

@@ -12,12 +12,9 @@ import {
 } from "@nestor/contracts";
 import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
 import { profileDataDirectory } from "../documents/profile-folder";
-
 import { recordSendAtConfirmation } from "../sends/send-records";
 import type { JobStore } from "../shared/store";
-
 import { extractAuthoritativeSendUrl } from "../postings/recorded-urls";
-
 import { getResumeArtifactFromStore } from "./resume-artifact-reads";
 import {
   persistSubmittedResumeAssetFromStore,

@@ -20,13 +20,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, test } from "vitest";
-
 import { createPreferencesStore } from "../profile/preferences-store";
 import { createProfileStore } from "../profile/profile-store";
 import { createResumeStore } from "../resumes/resumes";
 import { resetJobStore } from "./reset";
 import type { JobStore } from "../shared/store";
-
 import { createSavedAnswersStore } from "../needs-you/answers/saved-answers";
 import { openJobStore } from "../open-job-store";
 

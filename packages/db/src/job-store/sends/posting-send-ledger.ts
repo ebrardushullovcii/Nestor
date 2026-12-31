@@ -1,12 +1,8 @@
 import { withApplicationSnapshot } from "./application-detail-journal";
-
 import type { Statements } from "../shared/statements";
 import type { JobStore } from "../shared/store";
-
 import { isSpecificApplyUrl, normalizeUrl } from "../postings/urls";
-
 import { compactOutcomeSummaries } from "./posting-outcome-evidence";
-
 import type {
   PriorPostingSendMatch,
   IndexedAppEntry,

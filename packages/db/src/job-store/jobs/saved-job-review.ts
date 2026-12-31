@@ -13,23 +13,20 @@ import {
   type ReviewState,
   caches,
   DROP_TEMP_TRIGGERS_DDL,
-  VERIFY_CANDIDATES_SQL,
-  SCAN_UNINDEXED_SQL,
 } from "./review-index-state";
-import {
-  type BloomQuery,
-  buildBloomQuery,
-  slotMatchesBloom,
-} from "./review-index-bits";
 import {
   resetIndex,
   readFoundCount,
   ensureTracking,
-  ensureFunctions,
   syncState,
   indexNextSlice,
   scheduleWarmup,
 } from "./review-index-lifecycle";
+import { parseTerms, isSupersetQuery } from "./review-terms";
+import {
+  verifyReviewCandidates,
+  selectReviewCandidates,
+} from "./review-candidates";
 
 // Literal substrings, even for C++, C#, .NET, quotes and SQL wildcards.
 // Inspect decoded explanation strings, never JSON keys or fingerprints.
@@ -61,73 +58,6 @@ function patterns(text: string) {
 }
 const matchIds = Symbol("savedJobMatches");
 
-function asciiLower(text: string): string {
-  return text.replace(/[A-Z]+/g, (part) => part.toLowerCase());
-}
-
-function parseTerms(text: string): {
-  terms: string[];
-  termsLower: string[];
-  key: string;
-} {
-  const raw = text.trim().split(/\s+/u);
-  const seen = new Set<string>();
-  const terms: string[] = [];
-  const termsLower: string[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const term = raw[i]!;
-    if (!term) continue;
-    const lowered = asciiLower(term);
-    if (seen.has(lowered)) continue;
-    seen.add(lowered);
-    terms.push(term);
-    termsLower.push(lowered);
-  }
-  const key = JSON.stringify([...termsLower].sort());
-  return { terms, termsLower, key };
-}
-
-/**
- * Compiles a literal substring matcher with exact SQLite LIKE case semantics:
- * ASCII A-Z folds to a-z; all non-ASCII code units and regex metacharacters
- * match literally.
- */
-function termToExactRegex(term: string): RegExp {
-  let pattern = "";
-  for (let i = 0; i < term.length; i++) {
-    const ch = term[i]!;
-    const code = term.charCodeAt(i);
-    if (code >= 65 && code <= 90) {
-      pattern += `[${ch}${String.fromCharCode(code + 32)}]`;
-    } else if (code >= 97 && code <= 122) {
-      pattern += `[${String.fromCharCode(code - 32)}${ch}]`;
-    } else if (/[.*+?^${}()|[\]\\]/.test(ch)) {
-      pattern += `\\${ch}`;
-    } else {
-      pattern += ch;
-    }
-  }
-  return new RegExp(pattern);
-}
-
-function isSupersetQuery(
-  prevTermsLower: readonly string[],
-  curTermsLower: readonly string[],
-): boolean {
-  for (let i = 0; i < prevTermsLower.length; i++) {
-    const prev = prevTermsLower[i]!;
-    let covered = false;
-    for (let j = 0; j < curTermsLower.length; j++) {
-      if (curTermsLower[j]!.includes(prev)) {
-        covered = true;
-        break;
-      }
-    }
-    if (!covered) return false;
-  }
-  return true;
-}
-
 function findSmallestSuperset(
   state: ReviewState,
   curTermsLower: readonly string[],
@@ -155,22 +85,6 @@ function recordRecent(
   if (existingIdx !== -1) state.recent.splice(existingIdx, 1);
   state.recent.push({ key, termsLower, ids, version: state.indexVersion });
   if (state.recent.length > RECENT_CACHE_LIMIT) state.recent.shift();
-}
-
-function runWithRegexes<T>(
-  state: ReviewState,
-  regexes: RegExp[],
-  fn: () => T,
-): T {
-  ensureFunctions(state);
-  state.activeRegexes = regexes;
-  state.pendingIndices = [];
-  try {
-    return fn();
-  } finally {
-    state.activeRegexes = null;
-    state.pendingIndices = [];
-  }
 }
 
 export function registerReviewCache(sql: Statements, db: DatabaseSync): void {
@@ -371,111 +285,4 @@ function cacheReviewMatches(input: {
   }
 
   return { payload };
-}
-
-function verifyReviewCandidates(input: {
-  indexedCandidates: number[];
-  bloomQuery: BloomQuery;
-  unindexedCandidates: number[];
-  superset: RecentEntry | null;
-  state: ReviewState;
-  terms: string[];
-  sql: Statements;
-}) {
-  const {
-    indexedCandidates,
-    bloomQuery,
-    unindexedCandidates,
-    superset,
-    state,
-    terms,
-    sql,
-  } = input;
-  let matchedIds: number[];
-  const needsRegexes =
-    (indexedCandidates.length > 0 && !bloomQuery.allExact1CharAscii) ||
-    unindexedCandidates.length > 0 ||
-    (!superset && !state.buildDone);
-
-  if (!needsRegexes) {
-    matchedIds = indexedCandidates;
-  } else {
-    const regexes = terms.map(termToExactRegex);
-    matchedIds = runWithRegexes(state, regexes, () => {
-      let out: number[] = [];
-      if (indexedCandidates.length > 0) {
-        if (bloomQuery.allExact1CharAscii) {
-          out = indexedCandidates;
-        } else {
-          const verifyList =
-            unindexedCandidates.length > 0
-              ? indexedCandidates.concat(unindexedCandidates)
-              : indexedCandidates;
-          const { ids } = sql(VERIFY_CANDIDATES_SQL).get(
-            JSON.stringify(verifyList),
-          ) as { ids: string };
-          out = JSON.parse(ids) as number[];
-        }
-      } else if (unindexedCandidates.length > 0) {
-        const { ids } = sql(VERIFY_CANDIDATES_SQL).get(
-          JSON.stringify(unindexedCandidates),
-        ) as { ids: string };
-        out = JSON.parse(ids) as number[];
-      }
-      if (
-        indexedCandidates.length > 0 &&
-        bloomQuery.allExact1CharAscii &&
-        unindexedCandidates.length > 0
-      ) {
-        const { ids } = sql(VERIFY_CANDIDATES_SQL).get(
-          JSON.stringify(unindexedCandidates),
-        ) as { ids: string };
-        const extra = JSON.parse(ids) as number[];
-        for (let i = 0; i < extra.length; i++) out.push(extra[i]!);
-      }
-      if (!superset && !state.buildDone) {
-        const { ids } = sql(SCAN_UNINDEXED_SQL).get(state.builtThroughId) as {
-          ids: string;
-        };
-        const extra = JSON.parse(ids) as number[];
-        if (out.length === 0) out = extra;
-        else for (let i = 0; i < extra.length; i++) out.push(extra[i]!);
-      }
-      return out;
-    });
-  }
-
-  return { matchedIds };
-}
-
-function selectReviewCandidates(
-  terms: string[],
-  superset: RecentEntry | null,
-  state: ReviewState,
-) {
-  const bloomQuery = buildBloomQuery(terms);
-  const indexedCandidates: number[] = [];
-  const unindexedCandidates: number[] = [];
-
-  if (superset) {
-    for (let i = 0; i < superset.ids.length; i++) {
-      const id = superset.ids[i]!;
-      if (state.buildDone || id <= state.builtThroughId) {
-        const slot = state.jobToSlot.get(id);
-        if (slot !== undefined && slotMatchesBloom(state, slot, bloomQuery)) {
-          indexedCandidates.push(id);
-        }
-      } else {
-        unindexedCandidates.push(id);
-      }
-    }
-  } else {
-    for (let slot = 0; slot < state.count; slot++) {
-      if (slotMatchesBloom(state, slot, bloomQuery)) {
-        indexedCandidates.push(state.slotToJob[slot]!);
-      }
-    }
-  }
-
-  return { indexedCandidates, unindexedCandidates, bloomQuery };
 }

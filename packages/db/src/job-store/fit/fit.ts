@@ -1,5 +1,4 @@
 import { JobFitSchema, type JobFitSummary } from "@nestor/contracts";
-
 import type { Statements } from "../shared/statements";
 import {
   READY_FOR_FIT,

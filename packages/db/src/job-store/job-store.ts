@@ -61,7 +61,7 @@ export { approveOriginalResumesForTests, seedTrackerDemo } from "./test-seeds";
 
 export { createProfileEditDraftStore } from "./profile/profile-edit-draft";
 export { createSendGuards, type SendGuards } from "./applications/send-guards";
-export { submissionOutcomeOrder } from "../application-authority-repository";
+export { submissionOutcomeOrder } from "../application-authority/lineage";
 export {
   selectEffectiveSendOutcomes,
   type SendKeyPointerForSelection,

@@ -4,7 +4,6 @@ import {
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 import { HAS_APPLY_READY_RESUME } from "../resumes/resumes";
-
 import type { ApplicationContext } from "./application-context";
 import type { queueBlockers } from "./application-queue-blockers";
 export function queueApplications(

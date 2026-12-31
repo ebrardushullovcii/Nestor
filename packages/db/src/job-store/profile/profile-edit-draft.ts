@@ -2,7 +2,6 @@ import {
   ProfileEditsDraftSchema,
   type ProfileEditsDraft,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 export const PROFILE_EDIT_DRAFT_SCHEMA = `CREATE TABLE IF NOT EXISTS profile_edit_draft(id INTEGER PRIMARY KEY CHECK(id=1),token TEXT NOT NULL,value TEXT NOT NULL);`;
 /** An unresolved edit is a detail-only draft, never canonical Profile data. */

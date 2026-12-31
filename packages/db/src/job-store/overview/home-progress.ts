@@ -1,3 +1,4 @@
+import { DAY_MS } from "../shared/day";
 import {
   HOME_RECENT_DAYS,
   JobFilterSchema,
@@ -16,8 +17,6 @@ import {
 import type { JobStore } from "../shared/store";
 
 type Sql = JobStore["sql"];
-export const DAY_MS = 86_400_000;
-
 // Times can come back as REAL, so each day is cast to a whole number.
 function perDay(sql: Sql, query: string, since: number, offset: number) {
   const counts = new Map<number, number>();

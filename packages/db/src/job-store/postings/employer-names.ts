@@ -1,5 +1,4 @@
 import { UNSTATED } from "./locations";
-
 import { normalizeText } from "./normalize-text";
 import { hasUniquePostingTarget } from "./urls";
 

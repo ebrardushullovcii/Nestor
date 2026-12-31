@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Statements } from "../shared/statements";
-
 import { type StoredFit, text, parseObject } from "./send-record-data";
 
 function readFit(raw: string | null): StoredFit | null {

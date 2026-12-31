@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { createPriorRoleDecisions } from "./prior-role-decisions";
 import { type PriorDecisionTarget } from "./prior-decisions-for-questions";
 import { openJobStore } from "../../open-job-store";

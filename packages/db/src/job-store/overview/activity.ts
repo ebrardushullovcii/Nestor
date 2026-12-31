@@ -1,10 +1,7 @@
 import type { ActivityFeed } from "@nestor/contracts";
 import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
-
 import { createActivityControlStore } from "../shared/activity-control";
-
 import type { JobStore } from "../shared/store";
-
 import {
   LIMIT,
   readActivitySearches,

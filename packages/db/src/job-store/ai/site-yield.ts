@@ -6,7 +6,8 @@ import {
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
 import type { JobStore } from "../shared/store";
-import { normalizeCost, DAY_MS } from "./ai-usage-totals";
+import { normalizeCost } from "./ai-usage-totals";
+import { DAY_MS } from "../shared/day";
 
 type SiteYieldRow = {
   siteId: number;

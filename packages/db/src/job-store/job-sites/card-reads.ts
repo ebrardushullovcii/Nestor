@@ -4,7 +4,7 @@ import {
   type ListingCard,
 } from "@nestor/contracts";
 import type { JobStore } from "../shared/store";
-import type { heavyCardCacheFor} from "./heavy-cards";
+import type { heavyCardCacheFor } from "./heavy-cards";
 import { deleteHeavyCard } from "./heavy-cards";
 
 type CardOutcome =

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { createApplicationStore } from "../applications/application-store";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 import { createHomeStore } from "../overview/home";

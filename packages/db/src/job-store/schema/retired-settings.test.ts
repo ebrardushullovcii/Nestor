@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-
 import { createJobFinderRepository } from "../job-store";
 import { openJobStore } from "../open-job-store";
 

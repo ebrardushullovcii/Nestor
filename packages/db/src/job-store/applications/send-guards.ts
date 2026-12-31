@@ -1,12 +1,10 @@
 import { sendGuardCache, type SendGuardCacheOptions } from "./send-guard-cache";
 import { sendGuardStateStore } from "./send-guard-state";
 import { resolvedSubmissionProjection } from "./resolved-submission-projection";
-
 import { createApplicationAnswerSnapshotRepositoryMethods } from "../../application-answer-snapshot-repository";
 import type { ApplicationAnswerSnapshotRepository } from "../../application-answer-snapshot-repository-types";
 import { createApplicationAuthorityRepositoryMethods } from "../../application-authority-repository";
 import type { ApplicationAuthorityRepository } from "../../application-authority-repository-types";
-
 import type { JobStore } from "../shared/store";
 
 export type SendGuards = ApplicationAuthorityRepository &

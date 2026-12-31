@@ -1,10 +1,8 @@
 import type { StatementSync } from "node:sqlite";
 import type { FoundJob, ListingCard } from "@nestor/contracts";
-
 import type { Statements } from "../shared/statements";
 import { normalizeUrl } from "../postings/urls";
 import { sameEmployer } from "../postings/employer-names";
-
 import {
   type StoredListing,
   storedListing,

@@ -3,10 +3,8 @@ import type {
   JobStage,
   SaveFoundJobsResult,
 } from "@nestor/contracts";
-
 import type { Statements } from "../shared/statements";
 import { sanitizeApplyUrl } from "../postings/urls";
-
 import { syncPostingFactsCache, postingFacts } from "./posting-facts";
 import { savedBoardCarriesNumber } from "./posting-matches";
 import { keysOf, type KeyMatch } from "./posting-keys";
@@ -17,7 +15,6 @@ import {
   recordFoundSighting,
   advanceFoundFactsCache,
 } from "./found-job-sightings";
-
 import { refreshMatchedListing } from "./found-job-refresh";
 import { toWorkModeMask } from "./job-list-filter";
 

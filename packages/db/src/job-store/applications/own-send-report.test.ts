@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-
 import {
   ApplyExecutionResultSchema,
   ResumeRenderProfileSchema,
@@ -13,7 +12,6 @@ import {
   ownSendReportKey,
 } from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
-
 import { createApplicationStore } from "./application-store";
 import { approveOriginalResumesForTests } from "../job-store";
 import { OWN_SEND_REPORT_UNDONE_SUMMARY } from "./own-send-report";

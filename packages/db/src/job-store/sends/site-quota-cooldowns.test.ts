@@ -5,7 +5,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createApplicationStore } from "../applications/application-store";
 import { createDailyRunStore } from "../daily-run/daily-run";
-
 import { createResumeStore } from "../resumes/resumes";
 import { openJobStore } from "../open-job-store";
 

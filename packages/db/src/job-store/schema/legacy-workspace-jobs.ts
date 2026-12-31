@@ -4,7 +4,6 @@ import {
   type JobStage,
   type SavedJob,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { ms, type LegacyWorkspace } from "./legacy-workspace-source";
 

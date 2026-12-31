@@ -1,5 +1,4 @@
 import type { SeenListingCard } from "@nestor/contracts";
-
 import type { Statements } from "../shared/statements";
 import { normalizeUrl } from "../postings/urls";
 

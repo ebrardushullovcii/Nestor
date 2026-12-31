@@ -1,5 +1,4 @@
 import type { ApplicationModelWait } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 
 type Wait = { attempt: number; wait: ApplicationModelWait };

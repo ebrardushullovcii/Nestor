@@ -18,7 +18,6 @@ import {
   CAN_QUEUE_BULK_APPLICATION,
   HAS_APPLY_READY_RESUME,
 } from "../resumes/resumes";
-
 import type { ApplicationContext } from "./application-context";
 export function applicationQueue(
   context: Pick<ApplicationContext, "store" | "sql" | "changed">,

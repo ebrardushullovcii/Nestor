@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-
 import { createApplicationStore } from "../applications/application-store";
 import { findSentJobsByRecordedUrl } from "../jobs/found-job-identity";
 import { approveOriginalResumesForTests, resetJobStore } from "../job-store";

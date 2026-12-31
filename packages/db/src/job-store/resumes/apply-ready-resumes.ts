@@ -10,7 +10,6 @@ import {
   APPLICATION_STATUS_VIEW,
   applicationStatusFrom,
 } from "../status/status";
-
 import type { ResumeContext } from "./resume-context";
 import type { ResumeStore } from "./resume-store-types";
 export function applyReadyResumes(

@@ -1,6 +1,5 @@
-import { type SendGuardReadScope } from "../../application-authority-repository";
-
 import type { Collection } from "./send-guard-tables";
+import type { SendGuardReadScope } from "../../application-authority/send-guard-scope";
 export function buildWhereClause(
   key: Collection,
   columns: readonly string[],

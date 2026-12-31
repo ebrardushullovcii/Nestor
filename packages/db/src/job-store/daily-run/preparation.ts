@@ -3,7 +3,6 @@ import type {
   DailyPreparationReason,
   DailyRunReport,
 } from "@nestor/contracts";
-
 import { DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE } from "../resumes/resumes";
 import type { JobStore } from "../shared/store";
 import { resumeStatusDetail } from "../resumes/resume-row";

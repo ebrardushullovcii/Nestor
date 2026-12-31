@@ -6,7 +6,6 @@ import {
   type SiteQuotaResetKind,
   type SiteQuotaScope,
 } from "@nestor/contracts";
-
 import {
   DEFAULT_SITE_QUOTA_COOLDOWN_HOURS,
   normalizeHttpOrigin,

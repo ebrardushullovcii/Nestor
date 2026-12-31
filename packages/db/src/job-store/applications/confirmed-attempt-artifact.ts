@@ -2,9 +2,7 @@ import {
   type ApplicationResumeArtifact,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-
 import { isExecutionSubmitted } from "./resume-artifact-reads";
-
 import type {
   ConfirmedDetailSql,
   ExistingApplicationDetails,

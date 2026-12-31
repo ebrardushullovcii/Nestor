@@ -1,5 +1,4 @@
 import type { SQLInputValue } from "node:sqlite";
-
 import type { JobStore } from "../../shared/store";
 import { withdrawFactsRecheck } from "../answers/answer-recheck-writes";
 

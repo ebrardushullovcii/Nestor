@@ -1,6 +1,5 @@
 import type { Statements } from "../shared/statements";
 import { normalizeUrl } from "../postings/urls";
-
 import type { SamePostingMergeReport } from "../shared/store";
 import {
   clearNonPostingLinks,

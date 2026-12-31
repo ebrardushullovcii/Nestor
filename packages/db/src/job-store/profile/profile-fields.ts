@@ -1,5 +1,4 @@
 import { ProfileFieldsSchema } from "@nestor/contracts";
-
 import { scalarSchema, type ScalarTable } from "./profile-values";
 
 export const profileFields = Object.keys(ProfileFieldsSchema.shape);

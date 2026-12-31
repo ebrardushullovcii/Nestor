@@ -11,7 +11,6 @@ import {
 } from "@nestor/core/run-trace";
 import { applicationJournalSlot } from "../sends/application-detail-journal";
 import { isOwnApplicationAttemptLineage } from "../sends/application-send-review";
-
 import type { Statements } from "../shared/statements";
 import type { JobStore } from "../shared/store";
 import { extractRecordedApplicationUrls } from "../postings/recorded-urls";

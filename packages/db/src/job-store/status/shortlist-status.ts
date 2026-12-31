@@ -10,7 +10,6 @@ import {
   type ShortlistStatus,
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
-
 import { APPLICATION_AWAITS_AI, APPLICATION_REASON_SQL } from "./status";
 import { STOPPED_WITHOUT_RECORDED_REASON } from "./application-row-sql";
 import {

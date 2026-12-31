@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-
 import {
   ReplyCheckFindingSchema,
   SubmissionArmedMarkerSchema,
@@ -17,7 +16,6 @@ import {
   ownSendReportKey,
 } from "@nestor/contracts";
 import { afterEach, expect, it, vi } from "vitest";
-
 import { createApplicationStore } from "../applications/application-store";
 import {
   approveOriginalResumesForTests,

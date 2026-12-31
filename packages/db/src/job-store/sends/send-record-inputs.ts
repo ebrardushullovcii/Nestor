@@ -3,7 +3,6 @@ import {
   effectiveLedgerOutcomes,
   effectiveSubmittedLedgerOutcomes,
 } from "./effective-ledger-outcomes";
-
 import {
   type Receipt,
   type Press,

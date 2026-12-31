@@ -5,7 +5,6 @@ import {
   type JobStage,
 } from "@nestor/contracts";
 import { invalidateEmployerFits } from "../fit/employer-fits";
-
 import type { ApplicationContext } from "./application-context";
 export function applicationWorkOutcomes(
   context: Pick<

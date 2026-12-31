@@ -2,7 +2,6 @@ import type { ParsedQuestionRequest } from "./request-context";
 import { type Task, effectiveTaskCountryScope, toTask } from "../cards/task";
 import { sameFormat, compatibleYesNoFormat } from "./question-format";
 import { applicationAccessKey } from "../cards/access-migration";
-
 import type {
   QuestionRequestContext,
   QuestionRequestRun,

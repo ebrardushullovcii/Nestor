@@ -15,7 +15,6 @@ import {
   type ResumeRenderProfile,
   type StoredProfile,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { notifyProfile } from "./notices";
 import { reconcilePreferredLinkIds } from "./preferred-links";

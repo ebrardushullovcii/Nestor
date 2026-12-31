@@ -6,7 +6,6 @@ import {
   type ProfileRecordPage,
   type ProfileRecordQuery,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { column } from "./profile-values";
 import { RECORD_FIELDS, recordTable, type RecordFields } from "./record-tables";

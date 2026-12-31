@@ -1,5 +1,4 @@
 import type { SQLInputValue } from "node:sqlite";
-
 import {
   ResumeDocumentBundleSchema,
   ResumeImportFieldCandidateSchema,
@@ -8,7 +7,6 @@ import {
   type ResumeImportFieldCandidate,
   type ResumeImportRun,
 } from "@nestor/contracts";
-
 import type { JobFinderRepository } from "../../repository-types";
 import { notifyProfileActivity } from "../profile/notices";
 import type { JobStore } from "../shared/store";

@@ -12,7 +12,6 @@ import {
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { activeEmployerTasks } from "../needs-you/cards/selection";
 import { applicationSendReviews } from "../sends/application-send-review";
-
 import { toIso } from "../shared/to-iso";
 import { normalizeUrl } from "../postings/urls";
 import { type Row, COLUMNS } from "./application-rows";
@@ -21,7 +20,6 @@ import {
   finishFitEvidenceText,
   compactRedactedEvidence,
 } from "./fit-evidence";
-
 import type { ApplicationContext } from "./application-context";
 import { normalizeHttpOrigin } from "../sends/site-quota-rules";
 export function applicationHistoryReads(

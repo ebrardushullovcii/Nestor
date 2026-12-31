@@ -21,7 +21,6 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import { expect, it, onTestFinished } from "vitest";
-
 import { createActivityStore } from "../overview/activity";
 import { createApplicationStore } from "../applications/application-store";
 import { buildEmployerNeedsYouSummaryForJob } from "../needs-you/employers/employer-needs-you-summary";
@@ -31,7 +30,6 @@ import {
   readOpenEmployerNeedsYouRows,
 } from "../needs-you/employers/employer-needs-you-rows";
 import { createHomeStore } from "../overview/home";
-
 import { createNeedsYouStore } from "../needs-you/needs-you";
 import { readNeedsYouWorkload } from "../needs-you/cards/workload";
 import { createResumeStore } from "../resumes/resumes";

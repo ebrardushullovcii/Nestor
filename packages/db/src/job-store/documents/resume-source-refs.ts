@@ -1,5 +1,4 @@
 import type { ResumeDraft } from "@nestor/contracts";
-
 import type { Statements } from "../shared/statements";
 import {
   isPlainRecord,

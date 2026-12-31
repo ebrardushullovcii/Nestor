@@ -3,7 +3,8 @@ import {
   type AiUsageSummary,
 } from "@nestor/contracts";
 import type { JobStore } from "../shared/store";
-import { queryCombinedWindowTotals, DAY_MS } from "./ai-usage-totals";
+import { queryCombinedWindowTotals } from "./ai-usage-totals";
+import { DAY_MS } from "../shared/day";
 import {
   buildStageBreakdown,
   queryWindowBreakdowns,

@@ -8,7 +8,6 @@ import {
   compactStoredResumeDraftJson,
 } from "../documents/resume-source-refs";
 import type { JobStore } from "../shared/store";
-
 import type {
   ResumeRow,
   StageStamp,
@@ -135,6 +134,6 @@ export function resumeContext(store: JobStore) {
 }
 export type ResumeContext = ReturnType<typeof resumeContext>;
 
-export const providerWaits = new WeakMap<JobStore, Set<number>>();
+const providerWaits = new WeakMap<JobStore, Set<number>>();
 
-export const activeWriteLeases = new WeakMap<JobStore, Map<number, string>>();
+const activeWriteLeases = new WeakMap<JobStore, Map<number, string>>();

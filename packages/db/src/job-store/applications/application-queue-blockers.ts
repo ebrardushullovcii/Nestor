@@ -7,7 +7,6 @@ import type { SQLInputValue } from "node:sqlite";
 import { buildEmployerNeedsYouSummaryForJob } from "../needs-you/employers/employer-needs-you-summary";
 import { readEmployerRowsHoldingApply } from "../needs-you/employers/employer-needs-you-rows";
 import { HAS_APPLY_READY_RESUME } from "../resumes/resumes";
-
 import type { ApplicationContext } from "./application-context";
 import {
   findMatchingSiteQuotaCooldown,

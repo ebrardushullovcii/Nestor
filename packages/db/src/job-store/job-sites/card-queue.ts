@@ -1,7 +1,6 @@
 import type { ListingCard } from "@nestor/contracts";
 import type { JobStore } from "../shared/store";
-import type {
-  heavyCardCacheFor} from "./heavy-cards";
+import type { heavyCardCacheFor } from "./heavy-cards";
 import {
   MAX_HEAVY_CARD_CACHE_BYTES,
   isOffloadableFeedCard,

@@ -5,7 +5,6 @@ import {
   type NeedsYouPage,
   type NeedsYouListQuery,
 } from "@nestor/contracts";
-
 import { fixedPlan } from "../../shared/statements";
 import { liveApplicationWaitsOnItem } from "../../status/status";
 import type { JobStore } from "../../shared/store";

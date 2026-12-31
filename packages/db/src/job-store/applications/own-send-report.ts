@@ -5,11 +5,8 @@ import {
   type SubmissionOutcomeRecord,
   type UndoOwnSendReportResult,
 } from "@nestor/contracts";
-
 import { isOwnApplicationAttemptLineage } from "../sends/application-send-review";
-
 import { STANDING_SEND_OF_ROW } from "../sends/send-identity";
-
 import type { JobStore } from "../shared/store";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 import { columnsOf, restoreRow, holds, type Cells } from "./own-send-snapshot";

@@ -6,7 +6,6 @@ import {
   type ApplicationReviewCard,
   type ApplyExecutionResult,
 } from "@nestor/contracts";
-
 import type { ApplicationContext } from "./application-context";
 export function attemptResumeFiles(
   context: Pick<

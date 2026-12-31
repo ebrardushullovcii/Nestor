@@ -1,11 +1,9 @@
 import { CandidateProfileSchema } from "@nestor/contracts";
 import type { JobFinderRepository } from "../../repository-types";
-
 import type { ProfileStore } from "../profile/profile-store";
 import type { PreferencesStore } from "../profile/preferences-store";
 import type { SQLInputValue } from "node:sqlite";
 import type { JobStore } from "../shared/store";
-
 import {
   createSavedAnswersStore,
   readSavedApplicationAnswers,

@@ -1,7 +1,6 @@
 import { resumeLevelValues, type ResumeLevel } from "@nestor/contracts";
 import path from "node:path";
 import type { Statements } from "../shared/statements";
-
 import {
   type SentRow,
   type Artifact,

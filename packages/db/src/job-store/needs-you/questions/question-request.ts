@@ -6,7 +6,6 @@ import {
 } from "@nestor/contracts";
 import { recordObservedUrlsForJob } from "../../postings/observed-apply-urls";
 import { stripSelectPlaceholderSuffix } from "./question-format";
-
 import type {
   QuestionRequestContext,
   QuestionRequestOptions,

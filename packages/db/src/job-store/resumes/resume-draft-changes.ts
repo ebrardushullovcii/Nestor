@@ -4,7 +4,6 @@ import {
   compactStoredPreviousJson,
   compactStoredResumeDraftJson,
 } from "../documents/resume-source-refs";
-
 import type { ResumeContext } from "./resume-context";
 import type { ResumeRow, ResumeStore } from "./resume-store-types";
 import { ResumeChangedError } from "./resume-change-errors";

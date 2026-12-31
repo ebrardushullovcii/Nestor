@@ -1,5 +1,4 @@
 import { normalizeEmployerKey as normalizeContractEmployerKey } from "@nestor/contracts";
-
 import { isSpecificApplyUrl, normalizeUrl } from "../../postings/urls";
 import { sameFormEmployer } from "../../postings/employer-names";
 

@@ -24,7 +24,7 @@ Each line names the symbol or file to check before changing the behavior. If the
 
 ### Resume export and approval
 
-- Approval checks the saved resume's `updatedAt` before recording approval and moving a shortlisted job to `resume`; an edit or level change clears approval (`resumes/resume-service.ts`, `job-store/resumes/resumes.ts`).
+- Approval checks the saved resume's `updatedAt` before recording approval and moving a shortlisted job to `resume`; an edit or level change clears approval (`resumes/resume-service.ts`, `job-store/resumes/resume-draft-changes.ts`).
 - Download PDF uses the native Save dialog and neither approves nor saves unsaved typing (`ResumePdfExportInputSchema`, `routes/resumes.ts`).
 - Apply takes a ready resume, approved or not; approval is the person's marker and the model is told it as a fact. `ApplicationResumeArtifact` records the attached file's path, SHA-256, level and `approvedAt` (null when unapproved). Apply checks the file's SHA-256 before browser preparation, then rechecks it at upload (`applications/application-service.ts`, `applications/resume-artifacts.ts`).
 - The approved answer-snapshot digest excludes lifecycle timestamps and the Profile revision so unrelated Profile writes cannot stale unchanged answers (`serializeApprovedApplicationAnswerSnapshotForDigest`).
@@ -35,7 +35,7 @@ Each line names the symbol or file to check before changing the behavior. If the
 - Page actions use the current observed refs and reject a changed page signature; raw selectors are not a substitute (`page-tools.ts`).
 - Apply and source-debug prefer the site's referenced draft instruction, then its referenced validated instruction (`resolveActiveSourceInstructionArtifact`); search prefers the referenced validated instruction, then the draft (`job-search/engine.ts`).
 - A source check that fails verification keeps the referenced validated instruction and saves its new guidance as a draft (`preserveExistingValidatedInstruction` in `workspace-source-debug-workflow.ts`).
-- `newest` sorts by `found_at`, `posted` by `posted_at` then `found_at`, and `recent` by `stage_at`; every order ends in `id` (`job-store/jobs/job-list.ts`).
+- `newest` sorts by `found_at`, `posted` by `posted_at` then `found_at`, and `recent` by `stage_at`; every order ends in `id` (`job-store/jobs/job-list-sql.ts`).
 - Hidden jobs stay out of Find jobs ranking; triage moves and Undo operate on stored stages (`job-store/jobs/job-moves.ts`).
 
 ### Persistence and revisions

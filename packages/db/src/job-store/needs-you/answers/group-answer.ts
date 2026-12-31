@@ -6,7 +6,6 @@ import {
   type NeedsYouTriageCommandOutput,
   type WaitingQuestion,
 } from "@nestor/contracts";
-
 import type { Task } from "../cards/task";
 import { readNeedsYouDraft } from "../cards/draft";
 import type { Journal } from "../workbench/journal";

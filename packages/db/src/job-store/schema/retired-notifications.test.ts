@@ -6,7 +6,6 @@ import { expect, it } from "vitest";
 import { createActivityStore } from "../overview/activity";
 import { createApplicationStore } from "../applications/application-store";
 import { createHomeStore } from "../overview/home";
-
 import { openJobStore } from "../open-job-store";
 
 it("keeps stored notifications from retired resume gates out of current reads after reopening", () => {

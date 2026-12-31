@@ -2,7 +2,6 @@ import {
   ApplicationCrmStageDefinitionSchema,
   type ApplicationCrmStageDefinition,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { notifySettings } from "./notices";
 

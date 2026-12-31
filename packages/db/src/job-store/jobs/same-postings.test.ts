@@ -1,8 +1,6 @@
 import type { FoundJob } from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
-
 import { createApplicationStore } from "../applications/application-store";
-
 import { approveOriginalResumesForTests } from "../job-store";
 import type { JobStore } from "../shared/store";
 import { normalizeUrl } from "../postings/urls";

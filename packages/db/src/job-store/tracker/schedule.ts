@@ -16,7 +16,7 @@ import {
   toStoredTrackerEvent as toEvent,
   type StoredEventRow as EventRecord,
 } from "./replies/stored-events";
-import { DAY_MS } from "./filter-sql";
+import { DAY_MS } from "../shared/day";
 
 /**
  * An active application (alias `t`) at the interview, assessment or offer

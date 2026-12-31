@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-
 import { compactStoredResumeDraftJson } from "../documents/resume-source-refs";
 import type { JobStore } from "../shared/store";
 import { ms, type LegacyWorkspace } from "./legacy-workspace-source";

@@ -15,7 +15,6 @@ import {
   compareListingSnapshot,
   rebindFoundListing,
 } from "./found-job-snapshot";
-
 import { buildFoundFactsPatch, refreshFoundDetails } from "./found-job-details";
 
 export function refreshMatchedListing(input: {

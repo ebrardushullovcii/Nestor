@@ -26,7 +26,6 @@ import type {
   JobSearchState,
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
-
 import type { Statements } from "./statements";
 
 export interface JobStore {

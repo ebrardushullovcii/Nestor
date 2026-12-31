@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
-
 import { createNeedsYouStore } from "../needs-you";
 import type { JobStore } from "../../shared/store";
 import { openJobStore } from "../../open-job-store";

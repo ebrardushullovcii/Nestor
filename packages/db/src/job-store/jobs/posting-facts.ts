@@ -18,7 +18,6 @@ import {
   companyUrlTokens,
   matchesCompanyUrlParsed,
 } from "../postings/apply-targets";
-
 import { sentJobIdsForUrl, sentPages } from "../sends/sent-postings";
 import {
   isNonPostingApplyParsed,

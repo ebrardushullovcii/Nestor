@@ -7,7 +7,6 @@ import {
 } from "../../profile-copilot-message-flags";
 import { createProfileStore } from "../profile/profile-store";
 import { createPreferencesStore } from "../profile/preferences-store";
-
 import type { JobStore } from "../shared/store";
 import { rebaseProfileHistoryPaths } from "../documents/rebase-profile-rows";
 import {

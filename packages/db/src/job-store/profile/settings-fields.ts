@@ -9,7 +9,6 @@ import {
   SettingsFieldsSchema,
   SpeedCustomLimitsSchema,
 } from "@nestor/contracts";
-
 import { scalarSchema, type ScalarTable } from "./profile-values";
 
 export const settingFields = Object.keys(SettingsFieldsSchema.shape);

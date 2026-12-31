@@ -3,7 +3,7 @@ import { toIso } from "../../shared/to-iso";
 import { parseTimestamp } from "./reply-times";
 
 /** What the last reply checks learned that helps the next one start. */
-export interface ReplyCheckMemory {
+interface ReplyCheckMemory {
   /** Webmail root that last opened signed in (never a message or search URL). */
   mailboxUrl: string | null;
   /** When the last completed check of every sent application started. */

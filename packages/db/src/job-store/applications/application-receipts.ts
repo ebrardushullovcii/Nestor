@@ -2,13 +2,11 @@ import {
   SubmissionOutcomeRecordSchema,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-
 import {
   applicationSendReviews,
   REVIEWABLE_APPLICATION,
   isOwnApplicationAttemptLineage,
 } from "../sends/application-send-review";
-
 import { STANDING_SEND_OF_ROW } from "../sends/send-identity";
 import { toIso } from "../shared/to-iso";
 import { employerMailAfterSend } from "../status/application-row-sql";

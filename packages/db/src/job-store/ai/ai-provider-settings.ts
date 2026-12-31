@@ -6,7 +6,6 @@ import {
   type AiStageOverrides,
   type UpdateAiProviderSettingsInput,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 
 export const AI_PROVIDER_SETTINGS_SCHEMA = `

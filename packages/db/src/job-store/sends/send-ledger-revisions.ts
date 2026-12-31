@@ -1,5 +1,4 @@
 import type { Statements } from "../shared/statements";
-
 import type { EffectiveLedgerOutcome } from "./send-outcome-types";
 
 /**

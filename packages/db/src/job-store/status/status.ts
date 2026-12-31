@@ -15,7 +15,6 @@ import {
   type ApplicationReason,
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
-
 import {
   applicationSendReviewsAt,
   ledgerConfirmsSend,

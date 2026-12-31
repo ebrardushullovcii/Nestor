@@ -1,8 +1,5 @@
-import { type SendGuardReadScope } from "../../application-authority-repository";
 import type { SendGuardState } from "../../application-authority-repository-types";
-
 import type { JobStore } from "../shared/store";
-
 import {
   TABLES,
   scopeException,
@@ -16,6 +13,7 @@ import {
   entryBytes,
 } from "./send-guard-cache";
 import { buildWhereClause } from "./send-guard-where";
+import type { SendGuardReadScope } from "../../application-authority/send-guard-scope";
 
 export function sendGuardLoader(store: JobStore, cache: SendGuardCache) {
   const { sql } = store;

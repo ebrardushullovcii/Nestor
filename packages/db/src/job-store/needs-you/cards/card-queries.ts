@@ -13,7 +13,6 @@ import {
 import type { JobStore } from "../../shared/store";
 import { effectiveTaskCountryScope, type Task } from "./task";
 import { namedEmployersInPrompt } from "../employers/employer-prompts";
-
 import {
   STANDING_FACTS,
   type NeedsYouBulkDeps,

@@ -1,13 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
 import type { FoundJob } from "@nestor/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { readSameUrlSendLedgerMatches } from "../applications/application-store";
 import { sentPages } from "./sent-postings";
-
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
 

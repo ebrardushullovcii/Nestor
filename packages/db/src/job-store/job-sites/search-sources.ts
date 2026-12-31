@@ -1,5 +1,4 @@
 import type { JobSearchStatus } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { heavyCardCacheFor } from "./heavy-cards";
 import { createSourceNavigation } from "./source-navigation";

@@ -4,7 +4,6 @@ import {
   type ApplicationAttemptProgress,
   type ApplicationResumeArtifact,
 } from "@nestor/contracts";
-
 import type { ApplicationContext } from "./application-context";
 import { rebaseResumeArtifactPaths } from "./resume-artifact-reads";
 export function attemptProgress(

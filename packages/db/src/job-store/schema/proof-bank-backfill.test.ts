@@ -9,7 +9,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-
 import { createProfileStore } from "../job-store";
 import {
   backfillProofBankProvenance,

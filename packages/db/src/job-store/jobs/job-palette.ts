@@ -9,7 +9,6 @@ import {
   literalTermsParam,
   type ParsedJobTextQuery,
 } from "./job-text-query";
-import { FRESH_AT } from "./job-list";
 import {
   type PaletteCandidateRow,
   isAsciiString,
@@ -17,6 +16,7 @@ import {
   searchPaletteStagesViaFts,
   searchPaletteStagesByLiteral,
 } from "./job-palette-query";
+import { FRESH_AT } from "./job-list-sql";
 
 const PALETTE_STAGES: readonly JobStage[] = [
   "found",

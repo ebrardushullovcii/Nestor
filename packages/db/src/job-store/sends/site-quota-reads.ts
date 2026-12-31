@@ -3,7 +3,6 @@ import {
   normalizeEmployerKey,
   type SiteQuotaCooldown,
 } from "@nestor/contracts";
-
 import {
   normalizeHttpOrigin,
   SITE_QUOTA_COOLDOWN_SELECT,

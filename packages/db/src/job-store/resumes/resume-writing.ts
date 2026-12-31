@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { compactStoredResumeDraftJson } from "../documents/resume-source-refs";
-
 import type { ResumeContext } from "./resume-context";
 import type { ResumeStore } from "./resume-store-types";
 import { VERIFIED_LISTING_JSON, hasVerifiedListingMarker } from "./resume-row";

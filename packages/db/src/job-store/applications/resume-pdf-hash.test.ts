@@ -1,5 +1,4 @@
 import { afterEach, expect, it } from "vitest";
-
 import { createResumeStore } from "../resumes/resumes";
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";

@@ -5,11 +5,8 @@ import {
   type SubmissionOutcomeRecord,
   type UndoOwnSendReportResult,
 } from "@nestor/contracts";
-import type {
-  applicationSendReviews} from "../sends/application-send-review";
-import {
-  isOwnApplicationAttemptLineage,
-} from "../sends/application-send-review";
+import type { applicationSendReviews } from "../sends/application-send-review";
+import { isOwnApplicationAttemptLineage } from "../sends/application-send-review";
 import {
   beginOwnSendReport,
   readOwnSendReport,

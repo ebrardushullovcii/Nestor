@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { querySameUrlSendLedgerMatches } from "../sends/posting-send-ledger";
 import { createApplicationStore } from "../applications/application-store";
 import { approveOriginalResumesForTests, resetJobStore } from "../job-store";
@@ -23,7 +22,6 @@ import {
   sameApplyPosting,
 } from "../postings/apply-targets";
 import { savedPostingFacts } from "./posting-facts";
-
 import { openJobStore } from "../open-job-store";
 import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
 import { hasPostingIdentifierSegment } from "../postings/unique-posting-target";

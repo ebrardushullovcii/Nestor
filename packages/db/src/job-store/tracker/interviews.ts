@@ -2,7 +2,6 @@ import {
   CLOSED_TRACKER_STATUSES,
   type LiveInterviewEntry,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 

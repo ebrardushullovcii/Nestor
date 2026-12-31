@@ -5,7 +5,6 @@ import {
 } from "@nestor/contracts";
 import { type Task } from "../cards/task";
 import { sameFormat, compatibleYesNoQuestion } from "./question-format";
-
 import type {
   QuestionRequestContext,
   QuestionRequestOptions,

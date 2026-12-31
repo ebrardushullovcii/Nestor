@@ -7,7 +7,6 @@ import {
   type JobSiteYieldMetricsQuery,
   type JobSiteYieldMetricsResponse,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { queryWindowTotals } from "./ai-usage-totals";
 import {

@@ -3,13 +3,11 @@ import {
   ApplyExecutionResultSchema,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-
 import { mergeMonotonicUsage } from "./submission-usage";
 import {
   originOfUrl,
   filterInvalidatedCardAttachments,
 } from "./upload-invalidation";
-
 import type {
   ConfirmedDetailSql,
   ConfirmedProgress,

@@ -1,6 +1,5 @@
 import type { SQLInputValue } from "node:sqlite";
 import { ProfileEditConflictError } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 
 type FieldValue = string | number | boolean | null | undefined;
@@ -141,7 +140,7 @@ CREATE INDEX IF NOT EXISTS profile_items_page ON profile_items(scope,owner,field
 CREATE INDEX IF NOT EXISTS profile_items_value ON profile_items(scope,field,value,owner);`;
 /** Stable rows, including repeated values. Adding one fact does not rewrite its siblings. */
 /** Which saved list of short texts: whose it is and what it is called. */
-export interface ItemList {
+interface ItemList {
   scope: string;
   owner: string;
   field: string;

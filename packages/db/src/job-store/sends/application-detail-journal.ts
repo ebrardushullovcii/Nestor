@@ -1,5 +1,4 @@
 import type { DatabaseSync } from "node:sqlite";
-
 import type { Statements } from "../shared/statements";
 import type { JobStore } from "../shared/store";
 

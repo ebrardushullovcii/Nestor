@@ -1,7 +1,6 @@
 import { type JobStage } from "@nestor/contracts";
 import { syncListingCardRecordFingerprint } from "../jobs/listing-card-evidence";
 import { FIT_LOCKED_JOB } from "../fit/fit-rules";
-
 import type { ResumeContext } from "./resume-context";
 import type { ResumeStore } from "./resume-store-types";
 export function resumeListing(

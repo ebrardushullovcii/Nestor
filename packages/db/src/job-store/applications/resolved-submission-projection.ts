@@ -1,13 +1,10 @@
 import { APPLICATION_NOT_SENT_BY_PERSON } from "@nestor/contracts";
-
 import type { SendGuardState } from "../../application-authority-repository-types";
 import { finalizeConfirmedSubmissionProjection } from "./confirmed-submission-details";
 import { isOwnApplicationAttemptLineage } from "../sends/application-send-review";
-
 import type { JobStore } from "../shared/store";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 import { confirmedSendTimestampMs } from "../sends/send-outcome-selection";
-
 import type { SubmissionOutcomeRecord } from "@nestor/contracts";
 export function resolvedSubmissionProjection(store: JobStore) {
   const { sql } = store;

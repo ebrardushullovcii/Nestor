@@ -6,7 +6,6 @@ import {
   compatibleYesNoFormat,
   compatibleYesNoQuestion,
 } from "./question-format";
-
 import type {
   QuestionRequestContext,
   QuestionRequestRun,

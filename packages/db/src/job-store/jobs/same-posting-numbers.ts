@@ -18,7 +18,6 @@ import {
   savedRequisitionsConflict,
 } from "./posting-matches";
 import type { SamePostingMergeReport } from "../shared/store";
-
 import {
   jobReferences,
   mergePair,

@@ -1,6 +1,5 @@
 import { normalizeEmployerKey, type JobStage } from "@nestor/contracts";
 import { traceEvent } from "@nestor/core/run-trace";
-
 import type { JobStore } from "../shared/store";
 import {
   ACTIVE_OR_OPEN_APPLICATION,

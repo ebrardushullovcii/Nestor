@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-
 import { createProfileWorkspace } from "../profile-workspace/profile-workspace";
 import type { JobStore } from "../shared/store";
 import { importApplications } from "./legacy-workspace-applications";

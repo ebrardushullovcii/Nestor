@@ -1,6 +1,5 @@
 import { resumePdfUsage } from "./resume-pdf-usage";
 import { rebaseResumePdfPath } from "../documents/rebase-path";
-
 import type { ResumeContext } from "./resume-context";
 import type { ResumeStore } from "./resume-store-types";
 export function resumePdfFiles(

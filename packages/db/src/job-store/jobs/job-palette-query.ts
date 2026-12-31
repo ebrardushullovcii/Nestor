@@ -1,7 +1,7 @@
 import type { JobStage, PaletteJobMatch } from "@nestor/contracts";
 import type { Statements } from "../shared/statements";
 import { LITERAL_JOB_TEXT_CLAUSE } from "./job-text-query";
-import { FRESH_AT } from "./job-list";
+import { FRESH_AT } from "./job-list-sql";
 
 export type PaletteCandidateRow = {
   id: number;

@@ -8,11 +8,9 @@ import { resumeDraftChanges } from "./resume-draft-changes";
 import { resumeLevelChanges } from "./resume-level-changes";
 import { resumeListing } from "./resume-listing";
 import { resumeApproval } from "./resume-approval";
-
 import { profileDataDirectory } from "../documents/profile-folder";
 import { rebaseApplicationResumeArtifacts } from "../documents/rebase-application-rows";
 import { rebaseResumePdfPath } from "../documents/rebase-path";
-
 import type { JobStore } from "../shared/store";
 import type { ResumeStore } from "./resume-store-types";
 

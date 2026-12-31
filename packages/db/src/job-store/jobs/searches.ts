@@ -5,7 +5,6 @@ import {
   type JobSearchState,
 } from "@nestor/contracts";
 import { randomUUID } from "node:crypto";
-
 import type { Statements } from "../shared/statements";
 import { toIso } from "../shared/to-iso";
 import type { JobSearches } from "../shared/store";

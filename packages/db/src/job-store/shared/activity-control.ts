@@ -2,7 +2,6 @@ import {
   JobFinderActivityControlSchema,
   type JobFinderActivityControl,
 } from "@nestor/contracts";
-
 import type { JobStore } from "./store";
 
 /** Whether background work is paused; no row means it runs. */

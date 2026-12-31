@@ -11,7 +11,6 @@ import {
   compatibleYesNoQuestion,
   validateAnswer,
 } from "./question-format";
-
 import type { QuestionRequestContext } from "./request-context";
 export function usePreviousQuestionAnswer(
   value: ParsedQuestionRequest,

@@ -4,7 +4,6 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import { invalidateEmployerFits } from "../fit/employer-fits";
-
 import type { ApplicationContext } from "./application-context";
 import { FAILED_APPLICATION_FALLBACK_ERROR } from "./application-work-outcomes";
 export function submissionRecord(

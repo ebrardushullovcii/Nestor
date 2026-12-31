@@ -1,6 +1,5 @@
 import type { MutableFitHistory } from "./fit-company-history-context";
 import { normalizeEmployerKey } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import { extractRecordedApplicationUrls } from "../postings/recorded-urls";

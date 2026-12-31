@@ -1,5 +1,4 @@
 import { jobStageValues } from "@nestor/contracts";
-
 import { markProofBankProvenanceBackfilled } from "./proof-bank-backfill";
 import { JOB_STORE_SCHEMA } from "./schema";
 import { createProfileStore } from "../profile/profile-store";

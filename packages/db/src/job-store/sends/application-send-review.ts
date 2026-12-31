@@ -3,7 +3,6 @@ import {
   type ApplicationRow,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-
 import type { Statements } from "../shared/statements";
 import {
   SEND_REVIEW_STATES_SQL,

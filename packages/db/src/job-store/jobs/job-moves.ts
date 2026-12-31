@@ -1,5 +1,4 @@
 import type { JobSelection, JobStage, TriageStage } from "@nestor/contracts";
-
 import type { Statements } from "../shared/statements";
 import { toFilterSql } from "./job-list-filter";
 

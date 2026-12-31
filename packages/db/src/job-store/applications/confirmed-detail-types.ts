@@ -1,5 +1,4 @@
 import type { JobStore } from "../shared/store";
-
 import type { loadCumulativeProgressUsage } from "./submission-usage";
 
 export type ConfirmedDetailSql = JobStore["sql"];

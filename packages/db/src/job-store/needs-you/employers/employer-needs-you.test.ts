@@ -3,7 +3,6 @@
  * many employers share. Synthetic employers only.
  */
 import { describe, expect, it } from "vitest";
-
 import {
   samePostingForEmployers,
   strictEmployerKey,

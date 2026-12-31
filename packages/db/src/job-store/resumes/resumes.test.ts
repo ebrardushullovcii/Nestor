@@ -11,7 +11,6 @@ import os from "node:os";
 import path from "node:path";
 import type { ResumeDraft } from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
-
 import { invalidateProfileResumes } from "../profile/profile-effects";
 import {
   compactStoredResumeDraftJson,

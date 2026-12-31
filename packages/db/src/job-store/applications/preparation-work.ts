@@ -4,9 +4,7 @@ import {
   ApplicationReviewCardSchema,
   ApplyExecutionResultSchema,
 } from "@nestor/contracts";
-
 import { recordObservedApplicationTargets } from "../postings/observed-apply-urls";
-
 import type { ApplicationContext } from "./application-context";
 import type { ApplicationWork } from "./attempt-resume-files";
 import { rebaseResumeArtifactPaths } from "./resume-artifact-reads";

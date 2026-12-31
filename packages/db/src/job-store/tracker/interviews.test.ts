@@ -1,6 +1,5 @@
 import { expect, it, onTestFinished } from "vitest";
 import { readInterviews } from "./interviews";
-
 import { openJobStore } from "../open-job-store";
 
 type Round = { due: number | null; done?: boolean; status?: string };

@@ -4,7 +4,6 @@ import {
   type ProfileCopilotMessage,
   type ProfileRevision,
 } from "@nestor/contracts";
-
 import { profileDataDirectory } from "../documents/profile-folder";
 import { rebaseProfileRevisionJson } from "../documents/rebase-profile-rows";
 import { notifyProfileActivity } from "../profile/notices";

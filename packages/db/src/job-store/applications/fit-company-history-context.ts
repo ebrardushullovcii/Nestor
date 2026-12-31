@@ -41,7 +41,6 @@ export type MutableFitHistory = {
 };
 import { type FitCompanyApplicationHistory } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-
 import { normalizeUrl } from "../postings/urls";
 import { compactFitEvidenceText } from "./fit-evidence";
 import {

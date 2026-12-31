@@ -1,6 +1,5 @@
 import { tableHasRows } from "./open-database";
 import type { DatabaseSync } from "node:sqlite";
-
 import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
 
 // Most saved URL keys are ordinary posting links. Only parse possible

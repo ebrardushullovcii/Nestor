@@ -211,5 +211,3 @@ export function queryWindowTotals(
   ).get(...params) as WindowTotalsRow | undefined;
   return toWindowTotals(row);
 }
-
-export const DAY_MS = 86_400_000;

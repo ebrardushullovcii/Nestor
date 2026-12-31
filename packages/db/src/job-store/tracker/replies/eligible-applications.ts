@@ -22,7 +22,7 @@ import {
   toStoredTrackerEvent,
 } from "./stored-events";
 
-export interface ReplyCheckEligibleApplication {
+interface ReplyCheckEligibleApplication {
   jobId: number;
   company: string;
   title: string;

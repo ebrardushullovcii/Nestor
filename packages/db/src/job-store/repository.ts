@@ -6,10 +6,8 @@ import {
   type SourceDebugRunRecord,
   type SourceDebugWorkerAttempt,
 } from "@nestor/contracts";
-
 import type { JobFinderRepository } from "../repository-types";
 import { createActivityControlStore } from "./shared/activity-control";
-
 import { createProfileWorkspace } from "./profile-workspace/profile-workspace";
 import { createSiteInstructionsStore } from "./job-sites/site-instructions";
 import type { JobStore } from "./shared/store";

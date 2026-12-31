@@ -4,7 +4,6 @@ import {
 } from "@nestor/contracts";
 import { isOwnApplicationAttemptLineage } from "../sends/application-send-review";
 import { invalidateEmployerFits } from "../fit/employer-fits";
-
 import type { ApplicationContext } from "./application-context";
 import { FAILED_APPLICATION_FALLBACK_ERROR } from "./application-work-outcomes";
 export function submissionStart(

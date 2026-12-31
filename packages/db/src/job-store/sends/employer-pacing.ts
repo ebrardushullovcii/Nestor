@@ -1,5 +1,4 @@
 import { normalizeEmployerKey } from "@nestor/contracts";
-
 import { EMPLOYER_PACING_WINDOW_MS, toIso } from "./employer-pacing-rules";
 import type { PacingContext } from "./pacing-context";
 export function employerPacing(

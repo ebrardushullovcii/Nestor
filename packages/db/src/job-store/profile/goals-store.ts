@@ -8,7 +8,6 @@ import {
   type JobSearchPreferences,
   type PatchGoalsInput,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { notifyProfile } from "./notices";
 import {

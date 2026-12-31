@@ -1,5 +1,4 @@
 import type { ProfileRecordCollection } from "@nestor/contracts";
-
 import { column } from "./profile-values";
 
 export interface RecordFields {

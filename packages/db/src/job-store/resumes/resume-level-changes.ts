@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { type JobStage } from "@nestor/contracts";
 import { rebaseResumePdfPath } from "../documents/rebase-path";
 import { compactDraftObjectForStorage } from "../documents/draft-source-refs";
-
 import type { ResumeContext } from "./resume-context";
 import type { PreviousResume, ResumeStore } from "./resume-store-types";
 import { VERIFIED_LISTING_JSON, hasVerifiedListingMarker } from "./resume-row";

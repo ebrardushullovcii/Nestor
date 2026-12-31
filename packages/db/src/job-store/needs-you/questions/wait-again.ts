@@ -1,5 +1,4 @@
 import type { RequestNeedsYouInput } from "@nestor/contracts";
-
 import type { JobStore } from "../../shared/store";
 import type { Task } from "../cards/task";
 

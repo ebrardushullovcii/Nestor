@@ -1,5 +1,4 @@
 import { normalizePublicLinkUrl } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 import { createProfileItems } from "./profile-values";
 

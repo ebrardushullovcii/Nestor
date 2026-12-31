@@ -1,5 +1,4 @@
 import { DatabaseSync } from "node:sqlite";
-
 import type { AddedColumn } from "./added-columns";
 
 /** Closes `db` when `work` throws, so a failed open never leaks a handle. */

@@ -12,20 +12,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-
 import { createApplicationStore } from "./applications/application-store";
 import { createDailyRunStore } from "./daily-run/daily-run";
 import { createResumeStore } from "./resumes/resumes";
 import { createJobSitesStore } from "./job-sites/job-sites";
-
-import { belowFloorSql, jobCountSql, jobPageSql } from "./jobs/job-list";
-
 import type { JobStore } from "./shared/store";
 import { normalizeUrl } from "./postings/urls";
 import { openJobStore } from "./open-job-store";
 import { toTextMatch } from "./jobs/job-text-query";
 import { toWorkModeMask } from "./jobs/job-list-filter";
 import { getJob } from "./jobs/job-detail";
+import { belowFloorSql, jobCountSql, jobPageSql } from "./jobs/job-list-sql";
 
 function found(n: number, overrides: Partial<FoundJob> = {}): FoundJob {
   return {

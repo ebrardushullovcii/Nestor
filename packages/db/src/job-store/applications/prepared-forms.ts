@@ -2,7 +2,6 @@ import {
   PreparedApplicationFormSchema,
   type PreparedApplicationForm,
 } from "@nestor/contracts";
-
 import type { JobStore } from "../shared/store";
 
 /**

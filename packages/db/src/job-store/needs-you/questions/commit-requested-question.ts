@@ -4,7 +4,6 @@ import {
   type RequestNeedsYouResult,
 } from "@nestor/contracts";
 import { toTask } from "../cards/task";
-
 import type {
   QuestionRequestContext,
   QuestionRequestRun,

@@ -3,7 +3,6 @@ import {
   type FitCompanyApplicationHistory,
   type FitCompanyRecordedOutcome,
 } from "@nestor/contracts";
-
 import { readCachedFitCompanyApplicationHistory } from "../fit/fit-company-history-cache";
 import type { JobStore } from "../shared/store";
 import { fitCompanyHistoryContext } from "./fit-company-history-context";

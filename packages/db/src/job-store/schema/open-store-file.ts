@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-
 import { migrateHideOwners } from "../fit/fit";
 import { registerFitCountsCache } from "../fit/fit-counts";
 import { registerReviewCache } from "../jobs/saved-job-review";
@@ -11,7 +10,6 @@ import { registerApplicationJournal } from "../sends/application-detail-journal"
 import { createStatements, type Statements } from "../shared/statements";
 import { registerShortlistReads } from "../status/shortlist-status";
 import { registerApplicationStatus } from "../status/status";
-
 import {
   addMissingColumns,
   closingOnFailure,

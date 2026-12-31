@@ -19,7 +19,6 @@ import {
 } from "../postings/apply-targets";
 import { requisitionConflicts } from "./posting-matches";
 import type { SamePostingMergeReport } from "../shared/store";
-
 import {
   progress,
   jobReferences,

@@ -1,3 +1,4 @@
+import { forgetPossibleMatches } from "./finding-events";
 import type {
   ReplyCheckAmbiguous,
   ReplyCheckOutcome,
@@ -15,7 +16,6 @@ import {
 import {
   type ApplyReplyFindingsResult,
   type ReplyStoreDeps,
-  forgetPossibleMatches,
   applyReplyFindings,
 } from "./apply-findings";
 

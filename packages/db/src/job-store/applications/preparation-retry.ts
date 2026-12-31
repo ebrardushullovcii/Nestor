@@ -3,7 +3,6 @@ import {
   normalizeEmployerKey,
   type ApplicationApplyMode,
 } from "@nestor/contracts";
-
 import type { ApplicationContext } from "./application-context";
 import { normalizeHttpOrigin } from "../sends/site-quota-rules";
 export function preparationRetry(

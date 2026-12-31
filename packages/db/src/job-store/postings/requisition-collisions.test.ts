@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FoundJob } from "@nestor/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
 

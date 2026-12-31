@@ -1,8 +1,6 @@
 import type { JobStore } from "../shared/store";
 import { profileDataDirectory } from "./profile-folder";
-
 import { createRebasePathBatchContext } from "./file-checks";
-
 import {
   rebasedResumeStores,
   rebasedArtifactStores,
