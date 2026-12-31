@@ -94,6 +94,9 @@ async function main() {
       },
       { cleanupOnFinish: true },
     );
+    // Electron reports a closed page a moment after it was asked to close.
+    for (let wait = 0; wait < 40 && host.getState().tabs.length > 1; wait += 1)
+      await new Promise((resolve) => setTimeout(resolve, 50));
     assert.ok(
       finishedSourceTabs.every(
         (id) => !host.getState().tabs.some((tab) => tab.id === id),
