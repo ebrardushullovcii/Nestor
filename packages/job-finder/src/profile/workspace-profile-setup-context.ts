@@ -213,6 +213,23 @@ export function createWorkspaceProfileSetupContextHelpers(ctx: ProfileContext) {
     object,
     ReturnType<typeof normalizeSearchPreferences>
   >();
+  function readNormalizedPreferences(
+    rawSearchPreferences: Awaited<
+      ReturnType<ProfileContext["repository"]["getSearchPreferences"]>
+    >,
+  ) {
+    let searchPreferences = Object.isFrozen(rawSearchPreferences)
+      ? normalizedPreferences.get(rawSearchPreferences)
+      : undefined;
+    if (!searchPreferences) {
+      searchPreferences = normalizeSearchPreferences(rawSearchPreferences);
+      if (Object.isFrozen(rawSearchPreferences)) {
+        freezeDisplayValue(searchPreferences);
+        normalizedPreferences.set(rawSearchPreferences, searchPreferences);
+      }
+    }
+    return searchPreferences;
+  }
   async function getCurrentSetupStateContext(borrowValidated = false) {
     const [persistedProfile, rawSearchPreferences, persistedState] =
       await Promise.all([
@@ -229,33 +246,11 @@ export function createWorkspaceProfileSetupContextHelpers(ctx: ProfileContext) {
       ctx.repository,
       persistedProfile,
     );
-    let searchPreferences = Object.isFrozen(rawSearchPreferences)
-      ? normalizedPreferences.get(rawSearchPreferences)
-      : undefined;
-    if (!searchPreferences) {
-      searchPreferences = normalizeSearchPreferences(rawSearchPreferences);
-      if (Object.isFrozen(rawSearchPreferences)) {
-        freezeDisplayValue(searchPreferences);
-        normalizedPreferences.set(rawSearchPreferences, searchPreferences);
-      }
-    }
-    // A visual scan is live while its import's foreground runs here, or
-    // while its deferred branch does; only then is it not cut off.
-    const importActive = isResumeImportActiveInProcess(ctx);
-    const visionActive =
-      importActive ||
-      (persistedLatestResumeImportRun !== null &&
-        ctx.activeResumeVisionRunIds.has(persistedLatestResumeImportRun.id));
-    const latestResumeImportRun = persistedLatestResumeImportRun
-      ? recoverInterruptedTextImportRun({
-          run: recoverInterruptedDeferredVisionRun({
-            run: persistedLatestResumeImportRun,
-            isActiveInCurrentProcess: visionActive,
-          }),
-          isImportActiveInCurrentProcess: importActive,
-          isVisionActiveInCurrentProcess: visionActive,
-        })
-      : null;
+    const searchPreferences = readNormalizedPreferences(rawSearchPreferences);
+    const latestResumeImportRun = recoverCurrentImportRun(
+      ctx,
+      persistedLatestResumeImportRun,
+    );
     const profile = clearSettledVisionDeferredWarnings({
       profile: persistedProfile,
       run: latestResumeImportRun,
@@ -330,4 +325,30 @@ export function createWorkspaceProfileSetupContextHelpers(ctx: ProfileContext) {
     buildBundleFromStoredResume,
     getCurrentSetupStateContext,
   };
+}
+
+function recoverCurrentImportRun(
+  ctx: ProfileContext,
+  persistedLatestResumeImportRun: Awaited<
+    ReturnType<typeof readCurrentResumeImportRun>
+  >,
+) {
+  // A visual scan is live while its import's foreground runs here, or
+  // while its deferred branch does; only then is it not cut off.
+  const importActive = isResumeImportActiveInProcess(ctx);
+  const visionActive =
+    importActive ||
+    (persistedLatestResumeImportRun !== null &&
+      ctx.activeResumeVisionRunIds.has(persistedLatestResumeImportRun.id));
+  const latestResumeImportRun = persistedLatestResumeImportRun
+    ? recoverInterruptedTextImportRun({
+        run: recoverInterruptedDeferredVisionRun({
+          run: persistedLatestResumeImportRun,
+          isActiveInCurrentProcess: visionActive,
+        }),
+        isImportActiveInCurrentProcess: importActive,
+        isVisionActiveInCurrentProcess: visionActive,
+      })
+    : null;
+  return latestResumeImportRun;
 }
