@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import type { AgentDiscoveryOptions } from "../runtime-types";
+import type { AgentDiscoveryOptions } from "../shared/runtime-types";
 
 // These query params vary per warm page instance and do not change the reusable
 // page surface we compare against for warm-session reuse.

@@ -3,12 +3,12 @@ import type { JobPosting } from "@nestor/contracts";
 import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,
-} from "../runtime-types";
+} from "../shared/runtime-types";
 import {
   matchesAnyPhrase,
   meetsCompensationMinimum,
   normalizeText,
-} from "../catalog-runtime-utils";
+} from "./catalog-runtime-utils";
 
 export function filterCatalogDiscoveryJobs(
   jobs: readonly JobPosting[],
@@ -21,7 +21,7 @@ export function filterCatalogDiscoveryJobs(
         kind: "veto",
         value: "easy_apply only",
         where:
-          "packages/browser-runtime/src/catalog-browser-session-runtime.ts",
+          "packages/browser-runtime/src/catalog/catalog-browser-session-runtime.ts",
       });
       return false;
     }
@@ -59,7 +59,7 @@ export function filterCatalogDiscoveryJobs(
         kind: "veto",
         value: "title/location phrase match",
         where:
-          "packages/browser-runtime/src/catalog-browser-session-runtime.ts",
+          "packages/browser-runtime/src/catalog/catalog-browser-session-runtime.ts",
       });
     return (
       matchesRole &&
@@ -82,7 +82,7 @@ export function filterCatalogAgentDiscoveryJobs(
           kind: "veto",
           value: "easy_apply only",
           where:
-            "packages/browser-runtime/src/catalog-browser-session-runtime.ts",
+            "packages/browser-runtime/src/catalog/catalog-browser-session-runtime.ts",
         });
         return false;
       }
@@ -101,13 +101,13 @@ export function filterCatalogAgentDiscoveryJobs(
           kind: "veto",
           value: "title/location phrase match",
           where:
-            "packages/browser-runtime/src/catalog-browser-session-runtime.ts",
+            "packages/browser-runtime/src/catalog/catalog-browser-session-runtime.ts",
         });
       return matchesRole && matchesLocation;
     }),
     0,
     options.targetJobCount,
-    "packages/browser-runtime/src/catalog-browser-session-runtime.ts:102",
+    "packages/browser-runtime/src/catalog/catalog-browser-session-runtime.ts:102",
   );
 }
 

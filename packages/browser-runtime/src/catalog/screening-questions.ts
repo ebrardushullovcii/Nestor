@@ -1,5 +1,5 @@
 import type { ApplicationAttemptQuestion } from "@nestor/contracts";
-import type { ExecuteApplicationFlowInput } from "../runtime-types";
+import type { ExecuteApplicationFlowInput } from "../shared/runtime-types";
 
 function buildProfileAnswerQuestion(input: {
   id: string;

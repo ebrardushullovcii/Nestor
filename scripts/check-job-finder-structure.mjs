@@ -15,6 +15,8 @@ import {
   sourceFiles,
 } from "./feature-structure.mjs";
 import {
+  BROWSER_RUNTIME_AREAS,
+  DESKTOP_BROWSER_AREAS,
   JOB_FINDER_AREA_PARTS,
   JOB_FINDER_AREAS,
   JOB_FINDER_CORE_AREAS,
@@ -27,7 +29,7 @@ import {
  * exported that no one uses. The same rules as Live Assistant's.
  */
 const FEATURES = "apps/desktop/src/renderer/src/features/";
-/** The screens, the package behind them, and the saved data. */
+/** The screens, the package behind them, the saved data and the browser. */
 const PLACES = [
   {
     root: `${FEATURES}job-finder/`,
@@ -85,6 +87,48 @@ const PLACES = [
     testsReachAnywhere: true,
     // Its stores' types are inferred, so TypeScript must be able to name
     // every type inside them from another package.
+    typesMayStandAlone: true,
+  },
+  {
+    root: "packages/browser-runtime/src/",
+    areas: BROWSER_RUNTIME_AREAS,
+    home: "packages/browser-runtime/src/",
+    // The package's two entry points.
+    rootFiles: ["index.ts", "apply-page-mechanics.ts"],
+    subfolders: [
+      "attachments/attach-file",
+      "attachments/upload-ledger",
+      "companion/dual-host",
+      "companion/network",
+      "companion/page",
+      "companion/picker",
+      "companion/runtime",
+      "companion/tab",
+      "controls/choose-option",
+      "controls/closed-shadow",
+      "controls/picker-state",
+      "controls/present-control",
+      "page/page-trace",
+      "requests/mutation-response",
+      "requests/page-press",
+      "runtime/application-flow",
+      "sending/submission-hands",
+    ],
+    withTests: true,
+    typesMayStandAlone: true,
+  },
+  {
+    root: "apps/desktop/src/main/services/browser/",
+    areas: DESKTOP_BROWSER_AREAS,
+    home: "apps/desktop/src/main/services/browser/",
+    // The browser window, how it is loaded, and Job Finder's use of it.
+    rootFiles: [
+      "embedded-browser.ts",
+      "embedded-browser-runtime.ts",
+      "load-embedded-browser.ts",
+    ],
+    subfolders: ["companion/relay", "embedded/waiting-memory"],
+    withTests: true,
     typesMayStandAlone: true,
   },
 ];

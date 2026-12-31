@@ -3,7 +3,7 @@ import type {
   BrowserGenerateAccountInput,
   BrowserResolveAccountInput,
 } from "@nestor/contracts";
-import { browserDisplayUrl } from "../browser-navigation";
+import { browserDisplayUrl } from "../embedded/browser-navigation";
 import type {
   ClaimAutomationPage,
   ClaimedAutomationTabs,

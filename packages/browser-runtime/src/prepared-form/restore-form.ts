@@ -1,10 +1,10 @@
 import type { BrowserContext, Page } from "playwright";
 import { createHash } from "node:crypto";
-import { allowPrepareOnlyRunNavigation } from "../playwright-application-flow";
+import { allowPrepareOnlyRunNavigation } from "../prepare-only/playwright-application-flow";
 import {
   PAGE_CONNECTION_IDLE_MS,
   withNavigationLiveness,
-} from "../browser-navigation";
+} from "../page/browser-navigation";
 import type {
   ApplicationPageState,
   PreparedFormSnapshot,

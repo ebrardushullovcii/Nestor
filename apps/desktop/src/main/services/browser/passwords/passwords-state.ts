@@ -1,6 +1,6 @@
 import type { WebContents, WebFrameMain } from "electron";
 import type { BrowserPasswordPrompt } from "@nestor/contracts";
-import type { PasswordVault } from "../password-vault";
+import type { PasswordVault } from "./password-vault";
 
 export interface PasswordPage {
   id: string;

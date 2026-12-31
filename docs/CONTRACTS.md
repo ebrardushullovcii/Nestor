@@ -55,7 +55,7 @@ Each line names the symbol or file to check before changing the behavior. If the
 - Preparation records filled fields and attachment activity in `externalWrites` with `verified: false`; this is not proof of a server save or submission (`toExternalWrites` in `agent-application-preparation.ts`).
 - Access blockers become typed sign-in, CAPTCHA or MFA tasks; continuation re-observes the retained application page (`accessKind`, `checkApplicationAccess` in `applications/application-service.ts`).
 - Open form questions and remembered answers belong to Needs you; answering queues only waiting attempts whose remaining tasks are resolved, without granting send authority (`job-store/needs-you/needs-you.ts`).
-- Visual observations are evidence-only: `visual.ts` rejects selectors and directives. Apply visual diagnostics require explicit capture and analysis callbacks (`buildApplyVisualDiagnostics` in `playwright-browser-runtime.ts`).
+- Visual observations are evidence-only: `visual.ts` rejects selectors and directives. Apply visual diagnostics require explicit capture and analysis callbacks (`buildApplyVisualDiagnostics` in `packages/browser-runtime/src/page/apply-visual-diagnostics.ts`).
 
 ### AI providers and Live Assistant
 

@@ -6,9 +6,9 @@ import {
 import {
   collectCustomComboboxStates,
   type CustomComboboxState,
-} from "../custom-combobox-state";
+} from "../controls/custom-combobox-state";
 import type { Page } from "playwright";
-import { controlSnapshot } from "../page-control-refs";
+import { controlSnapshot } from "../page/page-control-refs";
 import {
   APPLY_ACTION_SELECTOR,
   APPLY_LINK_SELECTOR,

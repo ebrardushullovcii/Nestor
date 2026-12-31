@@ -9,7 +9,7 @@ import {
   type ApplicationAttemptExternalWriteEvidence,
   type ApplicationAttemptQuestion,
 } from "@nestor/contracts";
-import type { ExecuteApplicationFlowInput } from "../runtime-types";
+import type { ExecuteApplicationFlowInput } from "../shared/runtime-types";
 
 export async function loadVerifiedResumeBytes(
   resumeArtifact: ExecuteApplicationFlowInput["resumeArtifact"],

@@ -146,3 +146,82 @@ export const JOB_STORE_AREAS = {
     "tracker",
   ],
 };
+
+/**
+ * Driving a web page (`packages/browser-runtime/src`), from the page's plain
+ * facts at the top to the two browsers that use everything below them.
+ */
+export const BROWSER_RUNTIME_AREAS = {
+  // What every folder builds on.
+  shared: [],
+  pacing: [],
+  // Reading a page, its requests, its controls and its file fields.
+  page: ["pacing"],
+  "prepare-only": [],
+  requests: ["page", "prepare-only"],
+  controls: ["pacing", "page"],
+  attachments: ["controls", "page", "requests"],
+  // Working on an application's page.
+  "task-tabs": ["page"],
+  accounts: ["prepare-only", "task-tabs"],
+  "page-mechanics": [
+    "accounts",
+    "attachments",
+    "controls",
+    "pacing",
+    "page",
+    "prepare-only",
+    "requests",
+  ],
+  "apply-page": [
+    "accounts",
+    "attachments",
+    "page",
+    "page-mechanics",
+    "prepare-only",
+    "requests",
+    "task-tabs",
+  ],
+  "prepared-form": ["pacing", "page", "prepare-only"],
+  sending: [
+    "apply-page",
+    "controls",
+    "pacing",
+    "page",
+    "page-mechanics",
+    "requests",
+    "task-tabs",
+  ],
+  // The browsers: Nestor's own, the person's own, and a made-up one.
+  runtime: [
+    "accounts",
+    "apply-page",
+    "pacing",
+    "page",
+    "page-mechanics",
+    "prepare-only",
+    "prepared-form",
+    "sending",
+    "task-tabs",
+  ],
+  companion: [
+    "controls",
+    "page",
+    "page-mechanics",
+    "requests",
+    "runtime",
+    "sending",
+  ],
+  catalog: ["page"],
+};
+
+/** The app's browser window (`apps/desktop/src/main/services/browser`). */
+export const DESKTOP_BROWSER_AREAS = {
+  identity: [],
+  "cdp-bridge": [],
+  passwords: [],
+  embedded: ["cdp-bridge", "identity", "passwords"],
+  activity: ["embedded", "embedded-browser"],
+  "profile-import": ["embedded-browser", "passwords"],
+  companion: [],
+};

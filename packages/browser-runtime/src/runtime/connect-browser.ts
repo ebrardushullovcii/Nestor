@@ -20,7 +20,7 @@ import {
   attachBrowserLifecycle,
 } from "./session-state";
 import { terminateLaunchedChromeProcess } from "./chrome-process";
-import { configureTraceCapture } from "../page-trace/trace-bindings";
+import { configureTraceCapture } from "../page/page-trace/trace-bindings";
 
 async function connectBrowser(
   runtime: RuntimeState,

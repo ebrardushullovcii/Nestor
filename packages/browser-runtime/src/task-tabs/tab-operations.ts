@@ -7,8 +7,8 @@ import {
   setAuxiliaryVerificationTraceOmitted,
 } from "@nestor/core/run-trace";
 import type { Page } from "playwright";
-import { withNavigationLiveness } from "../browser-navigation";
-import { markPrivateTracePage } from "../page-trace/trace-privacy";
+import { withNavigationLiveness } from "../page/browser-navigation";
+import { markPrivateTracePage } from "../page/page-trace/trace-privacy";
 import { taskSendPage, owners } from "./task-pages";
 import { readMailboxSession } from "./mailbox-session";
 import { readProviderSessions } from "./provider-sessions";

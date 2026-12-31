@@ -1,8 +1,8 @@
-import { withNavigationLiveness } from "../browser-navigation";
-import { trackAccountFlowEntry } from "../account-flow-entry";
+import { withNavigationLiveness } from "../page/browser-navigation";
+import { trackAccountFlowEntry } from "../accounts/account-flow-entry";
 import type { BrowserContext, Page } from "playwright";
-import { ApplicationNavigationError } from "../application-navigation-error";
-import { allowPrepareOnlyRunNavigation } from "../playwright-application-flow";
+import { ApplicationNavigationError } from "../page/application-navigation-error";
+import { allowPrepareOnlyRunNavigation } from "../prepare-only/playwright-application-flow";
 
 import {
   areStructurallyEquivalentHttpUrls,

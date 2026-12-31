@@ -1,11 +1,11 @@
 import type { Page } from "playwright";
-import type { BrowserSessionRuntime } from "../runtime-types";
-import { describePreparedFormAttachments } from "../prepared-form-recovery";
+import type { BrowserSessionRuntime } from "../shared/runtime-types";
+import { describePreparedFormAttachments } from "../prepared-form/prepared-form-recovery";
 import {
   ensurePrepareOnlyMutationGuard,
   closePrepareOnlyAuthorizedFormActionWindow,
   closePrepareOnlyFinalActionWindow,
-} from "../playwright-application-flow";
+} from "../prepare-only/playwright-application-flow";
 import type { RuntimeState } from "./runtime-state";
 import {
   persistNativePreparedForm,

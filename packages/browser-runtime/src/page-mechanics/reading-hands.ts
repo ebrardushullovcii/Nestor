@@ -1,14 +1,14 @@
-import { screenshotPage } from "../page-image-input";
-import { readPressability } from "../element-state";
-import { waitForPageSettle } from "../wait-for-page-settle";
+import { screenshotPage } from "./page-image-input";
+import { readPressability } from "../page/element-state";
+import { waitForPageSettle } from "../page/wait-for-page-settle";
 import {
   trackAccountFlowEntry,
   readAccountFlowEntry,
-} from "../account-flow-entry";
+} from "../accounts/account-flow-entry";
 import type { ApplyRawPageHands, ApplyWriteResult } from "@nestor/contracts";
 import type { Page } from "playwright";
-import { readPageLinkedText } from "../page-linked-text";
-import { readVisibleText } from "../visible-page-text";
+import { readPageLinkedText } from "../page/page-linked-text";
+import { readVisibleText } from "../page/visible-page-text";
 import { describeWriteFailure } from "./write-failure";
 import { adoptApplyPopup } from "./task-popups";
 import { readRawApplyPage } from "./read-page";
@@ -18,8 +18,8 @@ import {
   linkLocator,
   clickableLocator,
 } from "./locators";
-import { evaluatePresent } from "../present-control/evaluate-present";
-import { inspectPresentClickTarget } from "../present-control/click-target";
+import { evaluatePresent } from "../controls/present-control/evaluate-present";
+import { inspectPresentClickTarget } from "../controls/present-control/click-target";
 
 /** Looking at the page, without changing it. */
 export function createReadingHands(

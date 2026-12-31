@@ -1,7 +1,7 @@
 import { whileActive } from "../while-active";
 import { setTimeout as delay } from "node:timers/promises";
 import { DiscoveryPageReadError } from "@nestor/contracts";
-import { visiblePageText } from "../../visible-page-text";
+import { visiblePageText } from "../../page/visible-page-text";
 import { CompanionTab } from "../companion-tab";
 import { trackPopups } from "../companion-popups";
 import { offlineDetail } from "./pinned-browser";

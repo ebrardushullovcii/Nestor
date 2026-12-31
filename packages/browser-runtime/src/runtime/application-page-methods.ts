@@ -1,12 +1,12 @@
-import { withNavigationLiveness } from "../browser-navigation";
-import type { BrowserSessionRuntime } from "../runtime-types";
+import { withNavigationLiveness } from "../page/browser-navigation";
+import type { BrowserSessionRuntime } from "../shared/runtime-types";
 import {
   ensurePrepareOnlyMutationGuard,
   closePrepareOnlyAuthorizedFormActionWindow,
   closePrepareOnlyFinalActionWindow,
   allowPrepareOnlyRunNavigation,
   openPrepareOnlyFinalActionWindow,
-} from "../playwright-application-flow";
+} from "../prepare-only/playwright-application-flow";
 
 import type { RuntimeState } from "./runtime-state";
 import { reserveEmbeddedApplicationTab } from "./embedded-tabs";

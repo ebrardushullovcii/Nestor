@@ -8,7 +8,7 @@ import { createDesktopBrowserRuntime } from "../../src/main/services/job-finder/
 import {
   importSignInsFromBrowser,
   listBrowserImportSources,
-} from "../../src/main/services/browser/browser-profile-import";
+} from "../../src/main/services/browser/profile-import/browser-profile-import";
 import { DatabaseSync } from "node:sqlite";
 import { createDeterministicJobFinderAiClient } from "@nestor/ai-providers";
 async function main() {

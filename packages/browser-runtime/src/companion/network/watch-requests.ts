@@ -7,7 +7,7 @@ import { traceSafe } from "@nestor/core/run-trace";
 import type { CompanionCdpEvent } from "../companion-transport";
 import type { NetworkState } from "./network-state";
 import { trackUploadEvent } from "./track-uploads";
-import { isSameFormSiteOrigin } from "../../page-press/form-site";
+import { isSameFormSiteOrigin } from "../../requests/page-press/form-site";
 
 export type Watch = {
   origin?: string;

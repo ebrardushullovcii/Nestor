@@ -1,9 +1,9 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 
-import { readRenderedPageHtml } from "../rendered-page-reader";
+import { readRenderedPageHtml } from "../page/rendered-page-reader";
 import type { Page } from "playwright";
-import type { BrowserSessionRuntime } from "../runtime-types";
-import { createPlaywrightApplyPageSession } from "../apply-page-mechanics";
+import type { BrowserSessionRuntime } from "../shared/runtime-types";
+
 import type { RuntimeState } from "./runtime-state";
 import { createSitePageMechanics } from "./discovery-bridges";
 import { navigatePageToTarget } from "./target-page";
@@ -13,7 +13,8 @@ import {
 } from "./embedded-tabs";
 import { usePage } from "./page-use";
 import { getContext } from "./connect-browser";
-import { markPrivateTracePage } from "../page-trace/trace-privacy";
+import { markPrivateTracePage } from "../page/page-trace/trace-privacy";
+import { createPlaywrightApplyPageSession } from "../apply-page/create-apply-page";
 
 /** Pages opened for one task and closed after it. */
 export function createTaskPageMethods(

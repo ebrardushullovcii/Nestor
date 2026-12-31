@@ -6,7 +6,7 @@ import {
 import {
   collectCustomComboboxStates,
   type CustomComboboxState,
-} from "../custom-combobox-state";
+} from "../controls/custom-combobox-state";
 import type { Frame, Page } from "playwright";
 import { readHeldItems, cleanObservedHeldItem } from "./held-items";
 

@@ -1,4 +1,4 @@
-import type { BrowserSessionRuntime } from "../../runtime-types";
+import type { BrowserSessionRuntime } from "../../shared/runtime-types";
 import type {
   CompanionTransport,
   CompanionPinnedState,

@@ -3,7 +3,7 @@ import type {
   ApplyInspectPickerOptions,
   ApplySelectOptionOptions,
 } from "@nestor/contracts";
-import { visiblePageText } from "../../visible-page-text";
+import { visiblePageText } from "../../page/visible-page-text";
 import { captureTab } from "../companion-snapshot";
 import {
   captureImage,

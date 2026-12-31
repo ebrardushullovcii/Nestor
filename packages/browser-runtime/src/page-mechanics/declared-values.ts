@@ -2,7 +2,7 @@ import type { Page } from "playwright";
 import {
   markPrepareOnlyPickerChoice,
   registerPrepareOnlyPreparedValue,
-} from "../playwright-application-flow";
+} from "../prepare-only/playwright-application-flow";
 import { controlLocator } from "./locators";
 
 export async function prepareOptionSelection(

@@ -4,13 +4,13 @@ import {
   type BrowserVisualSnapshotRequest,
   type JobSource,
 } from "@nestor/contracts";
-import { buildApplyVisualDiagnostics } from "../../apply-visual-diagnostics";
+import { buildApplyVisualDiagnostics } from "../../page/apply-visual-diagnostics";
 
-import { closePrepareOnlyAuthorizedFormActionWindow } from "../../playwright-application-flow";
+import { closePrepareOnlyAuthorizedFormActionWindow } from "../../prepare-only/playwright-application-flow";
 import type {
   BrowserApplicationExecutionOptions,
   ExecuteApplicationFlowInput,
-} from "../../runtime-types";
+} from "../../shared/runtime-types";
 import { handoffExecution, takeExecutionHandoff } from "../page-use";
 import {
   rebindPreparedApplicationPage,

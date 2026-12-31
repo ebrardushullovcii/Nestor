@@ -1,4 +1,4 @@
-import { withBrowserReadLiveness } from "../browser-read-liveness";
+import { withBrowserReadLiveness } from "../page/browser-read-liveness";
 import type { Page } from "playwright";
 import type { RuntimeState } from "./runtime-state";
 

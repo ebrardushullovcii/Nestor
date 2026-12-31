@@ -1,4 +1,4 @@
-import type { ExecuteApplicationFlowInput } from "../../runtime-types";
+import type { ExecuteApplicationFlowInput } from "../../shared/runtime-types";
 import { paused } from "../runtime/results";
 import type { Host, DualHostBrowserRuntime } from "./dual-host-options";
 import { sent, ownedBy, shouldAutoSwitchBlocker } from "./switch-rules";

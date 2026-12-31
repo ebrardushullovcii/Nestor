@@ -20,7 +20,7 @@ import {
   countSkippedPasswordImports,
   importPasswordCsv,
   savePasswordValues,
-} from "../services/browser/password-csv";
+} from "../services/browser/passwords/password-csv";
 
 export function registerBrowserPasswordRoutes(
   ipc: IpcMain,
@@ -119,7 +119,7 @@ export function registerBrowserPasswordRoutes(
             "Enable your operating system keychain and restart Nestor before importing passwords.",
           );
         const { readBrowserPasswords } =
-          await import("../services/browser/browser-profile-import");
+          await import("../services/browser/profile-import/browser-profile-import");
         const result = await readBrowserPasswords(sourceId);
         try {
           const saved = savePasswordValues(vault, result.values);

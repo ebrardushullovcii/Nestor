@@ -3,8 +3,8 @@ import type { Page } from "playwright";
 import {
   PAGE_CONNECTION_IDLE_MS,
   withNavigationLiveness,
-} from "../browser-navigation";
-import { markPrivateTracePage } from "../page-trace/trace-privacy";
+} from "../page/browser-navigation";
+import { markPrivateTracePage } from "../page/page-trace/trace-privacy";
 import { activeProbePages, owners } from "./task-pages";
 import {
   type BrowserContextLike,

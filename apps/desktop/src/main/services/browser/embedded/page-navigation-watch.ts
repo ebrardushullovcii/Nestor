@@ -1,5 +1,5 @@
-import { getSiteIconCache, refreshSiteIcon } from "../site-icon-cache";
-import { isBrowserNavigationAllowed } from "../browser-navigation";
+import { getSiteIconCache, refreshSiteIcon } from "./site-icon-cache";
+import { isBrowserNavigationAllowed } from "./browser-navigation";
 import type { BrowserState } from "./state";
 import { type BrowserPage } from "./state";
 import { requestAttention } from "./attention";

@@ -1,17 +1,17 @@
 import {
   isMainDocumentRequest,
   withNavigationLiveness,
-} from "../browser-navigation";
+} from "../page/browser-navigation";
 
-import type { ControlRequests } from "../control-requests";
-import type { ListsBefore } from "../listbox-relation";
-import { clickPresent } from "../present-control";
-import { controlResultState } from "../control-result-state";
+import type { ControlRequests } from "../controls/control-requests";
+import type { ListsBefore } from "../controls/listbox-relation";
+import { clickPresent } from "../controls/present-control";
+import { controlResultState } from "../controls/control-result-state";
 import type { ApplyWriteResult } from "@nestor/contracts";
 import type { Locator, Page, Request } from "playwright";
 import { describeWriteFailure } from "./write-failure";
-import { settleFieldLookup } from "../choose-option/settle-field-lookup";
-import { evaluatePresent } from "../present-control/evaluate-present";
+import { settleFieldLookup } from "../controls/choose-option/settle-field-lookup";
+import { evaluatePresent } from "../controls/present-control/evaluate-present";
 
 /**
  * Sets a toggle button (`aria-pressed`) that answers a question, such as a

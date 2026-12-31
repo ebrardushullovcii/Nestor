@@ -1,5 +1,5 @@
 import type { BrowserSessionState } from "@nestor/contracts";
-import { ApplicationNavigationError } from "../application-navigation-error";
+import { ApplicationNavigationError } from "../page/application-navigation-error";
 
 const NAVIGATION_CONNECTION_FAILURE_RE =
   /ERR_(?:CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_TIMED_OUT|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED)|\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b/iu;

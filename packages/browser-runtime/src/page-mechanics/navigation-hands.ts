@@ -1,13 +1,13 @@
-import { withNavigationLiveness } from "../browser-navigation";
+import { withNavigationLiveness } from "../page/browser-navigation";
 import type {
   ApplyNavigationResult,
   ApplyRawPageHands,
 } from "@nestor/contracts";
 import type { Page } from "playwright";
-import { allowPrepareOnlyRunNavigation } from "../playwright-application-flow";
+import { allowPrepareOnlyRunNavigation } from "../prepare-only/playwright-application-flow";
 import { describeWriteFailure } from "./write-failure";
 import { linkLocator } from "./locators";
-import { evaluatePresent } from "../present-control/evaluate-present";
+import { evaluatePresent } from "../controls/present-control/evaluate-present";
 
 /** Moving to another page. */
 export function createNavigationHands(

@@ -3,9 +3,9 @@ import type {
   PreparedApplicationForm,
   PreparedFormAttachment,
 } from "@nestor/contracts";
-import { ensurePrepareOnlyMutationGuard } from "../../playwright-application-flow";
-import { describePreparedFormAttachments } from "../../prepared-form-recovery";
-import type { ExecuteApplicationFlowInput } from "../../runtime-types";
+import { ensurePrepareOnlyMutationGuard } from "../../prepare-only/playwright-application-flow";
+import { describePreparedFormAttachments } from "../../prepared-form/prepared-form-recovery";
+import type { ExecuteApplicationFlowInput } from "../../shared/runtime-types";
 import type { RuntimeState } from "../runtime-state";
 import type { ApplicationFlowRun } from "./flow-run";
 import { capturePreparedForm } from "../../prepared-form/capture-form";

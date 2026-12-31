@@ -1,6 +1,6 @@
-import { withBrowserReadLiveness } from "../browser-read-liveness";
-import { withNavigationLiveness } from "../browser-navigation";
-import { redactAccountUrl } from "../account-flow-entry";
+import { withBrowserReadLiveness } from "../page/browser-read-liveness";
+import { withNavigationLiveness } from "../page/browser-navigation";
+import { redactAccountUrl } from "../accounts/account-flow-entry";
 import type {
   RawApplyOpenedTab,
   ApplyNavigationResult,
@@ -9,7 +9,7 @@ import type { Page } from "playwright";
 import {
   allowPrepareOnlyRunNavigation,
   hasPrepareOnlyPreparedValues,
-} from "../playwright-application-flow";
+} from "../prepare-only/playwright-application-flow";
 import { describeWriteFailure } from "./write-failure";
 import { isClaimedAccountWindow } from "../prepare-only/service-worker-sentinel";
 

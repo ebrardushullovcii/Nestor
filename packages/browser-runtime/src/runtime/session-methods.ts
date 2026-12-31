@@ -2,12 +2,12 @@ import {
   BrowserSessionStateSchema,
   type BrowserVisualSnapshotRequest,
 } from "@nestor/contracts";
-import type { BrowserSessionRuntime } from "../runtime-types";
+import type { BrowserSessionRuntime } from "../shared/runtime-types";
 import {
   createInconclusiveSourceAccessProbeResult,
   inspectSourceAccessPage,
   selectUniqueSourceAccessPage,
-} from "../source-access-probe";
+} from "../page/source-access-probe";
 import {
   type RuntimeState,
   pagesInUseByOtherRuns,

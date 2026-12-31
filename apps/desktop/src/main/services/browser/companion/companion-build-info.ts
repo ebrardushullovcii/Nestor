@@ -7,7 +7,7 @@ import {
   type CompanionPairedBrowser,
 } from "@nestor/contracts";
 
-export function readCompanionBuildInfoFile(
+function readCompanionBuildInfoFile(
   filePath: string,
 ): CompanionBuildInfo | null {
   try {

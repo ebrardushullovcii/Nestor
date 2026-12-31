@@ -14,9 +14,9 @@ import {
   type BrowserVisualSnapshotRequest,
 } from "@nestor/contracts";
 import type { RuntimeState } from "./runtime-state";
-import { pageTraceIsPrivate } from "../page-trace/trace-privacy";
-import { verificationInputMasks } from "../page-trace/verification-inputs";
-import { tracePage } from "../page-trace/capture-trace";
+import { pageTraceIsPrivate } from "../page/page-trace/trace-privacy";
+import { verificationInputMasks } from "../page/page-trace/verification-inputs";
+import { tracePage } from "../page/page-trace/capture-trace";
 
 function createVisualSnapshotId(): string {
   return `visual_snapshot_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;

@@ -5,8 +5,8 @@ import {
   type BrowserGeneratedLoginResult,
   type BrowserResolveAccountInput,
 } from "@nestor/contracts";
-import { passwordOrigin, passwordOriginsMatch } from "../password-origin";
-import { readPasswordForms } from "../password-form";
+import { passwordOrigin, passwordOriginsMatch } from "./password-origin";
+import { readPasswordForms } from "./password-form";
 import type { PasswordsState } from "./passwords-state";
 import { openVault, pageOf } from "./passwords-state";
 import { fillCredential } from "./fill-login";

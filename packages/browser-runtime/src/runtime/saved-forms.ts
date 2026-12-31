@@ -4,12 +4,12 @@ import type {
   ApplicationPageState,
   PreparedApplicationForm,
 } from "@nestor/contracts";
-import type { NativePreparedFormSyncInput } from "../runtime-types";
+import type { NativePreparedFormSyncInput } from "../shared/runtime-types";
 import {
   describePreparedFormAttachments,
   type PreparedFormSnapshot,
-} from "../prepared-form-recovery";
-import { ensurePrepareOnlyMutationGuard } from "../playwright-application-flow";
+} from "../prepared-form/prepared-form-recovery";
+import { ensurePrepareOnlyMutationGuard } from "../prepare-only/playwright-application-flow";
 import type { RuntimeState } from "./runtime-state";
 import { capturePreparedForm } from "../prepared-form/capture-form";
 

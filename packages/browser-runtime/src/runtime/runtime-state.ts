@@ -9,13 +9,13 @@ import {
   type BrowserSessionState,
 } from "@nestor/contracts";
 import { createSearchResultCache } from "./browser-agent";
-import type { PreparedFormSnapshot } from "../prepared-form-recovery";
+import type { PreparedFormSnapshot } from "../prepared-form/prepared-form-recovery";
 import {
   applicationPreparationConcurrency,
   createApplicationPreparationScheduler,
   type ApplicationPreparationLease,
-} from "../application-preparation-scheduler";
-import { createApplicationSitePacing } from "../application-site-pacing";
+} from "../pacing/application-preparation-scheduler";
+import { createApplicationSitePacing } from "../pacing/application-site-pacing";
 import type { BrowserAgentRuntimeOptions } from "./runtime-options";
 import type { RecoveryFile } from "../prepared-form/restore-form";
 

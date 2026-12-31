@@ -2,15 +2,18 @@ import type { RawApplyPage } from "@nestor/contracts";
 import {
   collectCustomComboboxStates,
   type CustomComboboxState,
-} from "../../custom-combobox-state";
-import { readFieldValidation, readPressability } from "../../element-state";
-import { createListboxReader } from "../../listbox-relation";
-import { pressableLabel } from "../../pressable-label";
-import { visiblePageText } from "../../visible-page-text";
+} from "../../controls/custom-combobox-state";
+import {
+  readFieldValidation,
+  readPressability,
+} from "../../page/element-state";
+import { createListboxReader } from "../../controls/listbox-relation";
+import { pressableLabel } from "../../page/pressable-label";
+import { visiblePageText } from "../../page/visible-page-text";
 import type { APPLY_PAGE_SELECTORS } from "../../page-mechanics/selectors";
 import { collectApplyDocumentSnapshot } from "../../page-mechanics/collect-document-snapshot";
 import { readApplySummaryRows } from "../../page-mechanics/summary-rows";
-import type { ApplicationFinalControlKind } from "../../submission-hands/submission-types";
+import type { ApplicationFinalControlKind } from "../../shared/submission-types";
 
 export interface NativeControl {
   binding: string;

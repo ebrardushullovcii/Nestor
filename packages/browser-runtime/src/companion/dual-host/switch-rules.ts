@@ -2,7 +2,7 @@ import {
   DiscoveryPageReadError,
   type ApplyExecutionResult,
 } from "@nestor/contracts";
-import { classifySourceAccess } from "../../source-access-probe";
+import { classifySourceAccess } from "../../page/source-access-probe";
 
 export function sent(result: ApplyExecutionResult) {
   // Older hosts can return the final action's outcome directly.

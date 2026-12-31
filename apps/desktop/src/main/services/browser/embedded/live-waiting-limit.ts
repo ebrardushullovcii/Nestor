@@ -1,4 +1,4 @@
-import { waitingFormsOverBudget } from "../waiting-form-memory";
+import { waitingFormsOverBudget } from "./waiting-form-memory";
 import type { BrowserState } from "./state";
 import { emit } from "./published-state";
 import { clearIdleAutomationCloseTimer } from "./idle-close";

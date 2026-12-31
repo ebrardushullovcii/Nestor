@@ -1,22 +1,23 @@
 import {
   trackAccountFlowEntry,
   readAccountFlowEntry,
-} from "../account-flow-entry";
+} from "../accounts/account-flow-entry";
 import type { Page } from "playwright";
 import type { JobSource, ApplyRawPageHands } from "@nestor/contracts";
-import { ensurePrepareOnlyMutationGuard } from "../playwright-application-flow";
-import { createPlaywrightApplyPageMechanics } from "../apply-page-mechanics";
-import { executeExactlyOneFinalAction as executeExactlyOneFinalActionOnPage } from "../application-submission-browser-hands";
+import { ensurePrepareOnlyMutationGuard } from "../prepare-only/playwright-application-flow";
+
+import { executeExactlyOneFinalAction as executeExactlyOneFinalActionOnPage } from "../sending/application-submission-browser-hands";
 import type { RuntimeState } from "./runtime-state";
 import { usePage } from "./page-use";
 import { getReadyPage, getPreparedApplicationPage } from "./ready-page";
 import type {
   ExecuteExactlyOneFinalActionInput,
   ObserveApplicationFormOptions,
-} from "../submission-hands/submission-types";
-import { observeApplicationForm as observeApplicationFormOnPage } from "../submission-hands/read-form";
-import { tracePage } from "../page-trace/capture-trace";
+} from "../shared/submission-types";
+import { observeApplicationForm as observeApplicationFormOnPage } from "../sending/submission-hands/read-form";
+import { tracePage } from "../page/page-trace/capture-trace";
 import { activeTaskPage } from "../task-tabs/task-pages";
+import { createPlaywrightApplyPageMechanics } from "../apply-page/create-apply-page";
 
 /** The person pressed this form's Send; a page it cannot read counts too. */
 export async function sendPressedOn(page: Page): Promise<boolean> {

@@ -2,7 +2,7 @@ import type {
   ApplyExecutionResult,
   ExternalBrowserPreference,
 } from "@nestor/contracts";
-import type { BrowserSessionRuntime } from "../../runtime-types";
+import type { BrowserSessionRuntime } from "../../shared/runtime-types";
 import type { CompanionBrowserRuntime } from "../runtime/companion-options";
 
 export type Host = "built_in" | "companion";

@@ -1,8 +1,8 @@
 import { app, dialog, session, type Session } from "electron";
 import path from "node:path";
-import { alignClientHintHeaders } from "../browser-identity";
-import type { SiteIconCache } from "../site-icon-cache";
-import { browserUserAgent } from "../browser-navigation";
+import { alignClientHintHeaders } from "../identity/browser-identity";
+import type { SiteIconCache } from "./site-icon-cache";
+import { browserUserAgent } from "./browser-navigation";
 import type { BrowserState } from "./state";
 import { requestAttention } from "./attention";
 import { passwords } from "./password-access";

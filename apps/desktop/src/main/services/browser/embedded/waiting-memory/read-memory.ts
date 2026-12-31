@@ -3,7 +3,7 @@ import type { WaitingFormMemory } from "@nestor/contracts";
 import {
   WAITING_FORM_BUDGET_PER_PAGE,
   measureWaitingFormMemory,
-} from "../../waiting-form-memory";
+} from "../waiting-form-memory";
 import type { BrowserState } from "../state";
 
 export function hasWaitingFormTabs(state: BrowserState): boolean {

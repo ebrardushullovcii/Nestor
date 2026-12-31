@@ -1,12 +1,11 @@
-import type {
-  ApplyExecutionResultSchema} from "@nestor/contracts";
+import type { ApplyExecutionResultSchema } from "@nestor/contracts";
 import {
   ApplyVisualCheckpointSchema,
   BrowserVisualEvidenceSummarySchema,
   BrowserVisualObservationSetSchema,
   type ApplyExecutionResult,
 } from "@nestor/contracts";
-import type { ExecuteApplicationFlowInput } from "../runtime-types";
+import type { ExecuteApplicationFlowInput } from "../shared/runtime-types";
 import { buildScreeningQuestions } from "./screening-questions";
 
 function buildApplyReplay(

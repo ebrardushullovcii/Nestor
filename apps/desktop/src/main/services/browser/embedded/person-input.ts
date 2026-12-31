@@ -1,5 +1,5 @@
 import { traceEvent } from "@nestor/core/run-trace";
-import { getEmbeddedBrowserFocusAction } from "../embedded-browser-focus-policy";
+import { getEmbeddedBrowserFocusAction } from "./embedded-browser-focus-policy";
 import type { BrowserState } from "./state";
 import { describeOperations, emit } from "./published-state";
 import { clearIdleAutomationCloseTimer } from "./idle-close";

@@ -4,7 +4,7 @@ import {
   BrowserPasswordCaptureSchema,
   type BrowserPasswordPrompt,
 } from "@nestor/contracts";
-import { passwordOrigin, passwordOriginsMatch } from "../password-origin";
+import { passwordOrigin, passwordOriginsMatch } from "./password-origin";
 import type { PasswordsState } from "./passwords-state";
 import { openVault, pageOf } from "./passwords-state";
 

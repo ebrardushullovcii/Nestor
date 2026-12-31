@@ -12,9 +12,9 @@ import {
   readVisibleFrameMetadata,
   safeFrameOriginOf,
   summarizeEmbeddedFrames,
-} from "../apply-embedded-frames";
-import { isVisibleFrame } from "../visible-page-text";
-import { controlSnapshot } from "../page-control-refs";
+} from "../page/apply-embedded-frames";
+import { isVisibleFrame } from "../page/visible-page-text";
+import { controlSnapshot } from "../page/page-control-refs";
 import {
   APPLY_ACTION_SELECTOR,
   APPLY_LINK_SELECTOR,

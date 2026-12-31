@@ -7,6 +7,8 @@
 const SCREENS = "apps/desktop/src/renderer/src/features/job-finder";
 const CORE = "packages/job-finder/src";
 const SAVED_DATA = "packages/db/src/job-store";
+const BROWSER = "packages/browser-runtime/src";
+const BROWSER_WINDOW = "apps/desktop/src/main/services/browser";
 const size = (max) => [
   "error",
   { max, skipBlankLines: true, skipComments: true },
@@ -38,6 +40,27 @@ export const jobFinderLintConfigs = [
     rules: {
       "max-lines": size(400),
       "max-lines-per-function": size(250),
+    },
+  },
+  {
+    // A create…Methods() groups what one browser can do. Code that runs inside
+    // a web page is sent there as one piece of text, so those functions stay
+    // whole; so do the shared data shapes and the browser window's one face.
+    files: [`${BROWSER}/**/*.ts`, `${BROWSER_WINDOW}/**/*.ts`],
+    ignores: [
+      "**/*.test.ts",
+      `${BROWSER}/controls/choose-option/read-whole-list.ts`,
+      `${BROWSER}/controls/custom-combobox-state.ts`,
+      `${BROWSER}/controls/listbox-relation.ts`,
+      `${BROWSER}/controls/present-control/read-click-target.ts`,
+      `${BROWSER}/page-mechanics/collect-document-snapshot.ts`,
+      `${BROWSER}/sending/person-submission-observer.ts`,
+      `${BROWSER}/shared/runtime-types.ts`,
+      `${BROWSER_WINDOW}/embedded-browser.ts`,
+    ],
+    rules: {
+      "max-lines": size(400),
+      "max-lines-per-function": size(300),
     },
   },
 ];

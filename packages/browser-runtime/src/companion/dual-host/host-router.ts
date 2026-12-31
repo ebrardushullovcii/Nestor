@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ExternalBrowserPreference, JobSource } from "@nestor/contracts";
-import type { ExecuteApplicationFlowInput } from "../../runtime-types";
+import type { ExecuteApplicationFlowInput } from "../../shared/runtime-types";
 import type { CompanionPinnedState } from "../companion-transport";
 import { offlineDetail } from "../runtime/pinned-browser";
 import type { Host, DualHostBrowserRuntimeOptions } from "./dual-host-options";

@@ -1,5 +1,5 @@
 import { APPLY_CONTROL_SELECTOR } from "@nestor/contracts";
-import { withListboxesReader } from "../listbox-relation";
+import { withListboxesReader } from "../controls/listbox-relation";
 import type { Frame, Page } from "playwright";
 
 export function cleanObservedHeldItem(item: string): string {

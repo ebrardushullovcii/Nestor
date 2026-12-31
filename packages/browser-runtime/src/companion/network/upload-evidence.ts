@@ -1,4 +1,4 @@
-import { uploadRequestGroup } from "../../upload-request-group";
+import { uploadRequestGroup } from "../../requests/upload-request-group";
 import type { NetworkState } from "./network-state";
 import {
   type CompanionSelectedFile,

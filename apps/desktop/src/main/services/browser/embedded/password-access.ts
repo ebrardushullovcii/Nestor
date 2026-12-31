@@ -1,6 +1,6 @@
 import { ipcMain } from "electron";
 import type { BrowserPasswordFieldTarget } from "@nestor/contracts";
-import { BrowserPasswords } from "../browser-passwords";
+import { BrowserPasswords } from "../passwords/browser-passwords";
 import type { BrowserState } from "./state";
 import { emit } from "./published-state";
 import { requestAttention } from "./attention";

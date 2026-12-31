@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { BrowserPasswordImportCounts } from "@nestor/contracts";
-import type { PasswordImportValue } from "../password-csv";
-import { passwordImportOrigin } from "../password-origin";
+import type { PasswordImportValue } from "../passwords/password-csv";
+import { passwordImportOrigin } from "../passwords/password-origin";
 import {
   type ImportEnvironment,
   defaultImportEnvironment,

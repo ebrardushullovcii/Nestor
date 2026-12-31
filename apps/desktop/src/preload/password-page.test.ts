@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { installPasswordPage } from "./password-page";
 import type { BrowserPasswordFill } from "@nestor/contracts";
-import { readPasswordForms } from "../main/services/browser/password-form";
+import { readPasswordForms } from "../main/services/browser/passwords/password-form";
 
 afterEach(() => {
   document.body.innerHTML = "";

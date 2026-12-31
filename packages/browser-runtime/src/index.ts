@@ -1,4 +1,4 @@
-export { readRenderedPageHtml } from "./rendered-page-reader";
+export { readRenderedPageHtml } from "./page/rendered-page-reader";
 export type {
   AgentDiscoveryOptions,
   ApplicationAttachmentArtifact,
@@ -11,30 +11,29 @@ export type {
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
   OpenBrowserSessionOptions,
-} from "./runtime-types";
+} from "./shared/runtime-types";
 export type {
   BrowserVisualSnapshotRef,
   BrowserVisualSnapshotRequest,
 } from "@nestor/contracts";
 
-export { createCatalogBrowserSessionRuntime } from "./catalog-browser-session-runtime";
+export { createCatalogBrowserSessionRuntime } from "./catalog/catalog-browser-session-runtime";
 
 export {
   applicationSiteKey,
   applicationPreparationConcurrency,
   createApplicationPreparationScheduler,
-} from "./application-preparation-scheduler";
+} from "./pacing/application-preparation-scheduler";
 
 export {
   ApplicationNavigationError,
-  isApplicationNavigationError,
-} from "./application-navigation-error";
+} from "./page/application-navigation-error";
 
-export { executeExactlyOneFinalAction } from "./application-submission-browser-hands";
+export { executeExactlyOneFinalAction } from "./sending/application-submission-browser-hands";
 export {
   APPLICATION_FINAL_CONTROL_SELECTOR,
   observeApplicationForm,
-} from "./submission-hands/read-form";
+} from "./sending/submission-hands/read-form";
 export {
   type ApplicationExternalActionFacts,
   type ApplicationFinalActionBlockReason,
@@ -45,9 +44,9 @@ export {
   type ApplicationSafePageUrl,
   type ExecuteExactlyOneFinalActionInput,
   type ObserveApplicationFormOptions,
-} from "./submission-hands/submission-types";
+} from "./shared/submission-types";
 
-export { createBrowserAgentRuntime } from "./playwright-browser-runtime";
+export { createBrowserAgentRuntime } from "./runtime/playwright-browser-runtime";
 export {
   type BrowserAgentRuntimeOptions,
   type JobPageExtractor,
@@ -57,7 +56,7 @@ export {
 export {
   ensurePrepareOnlyMutationGuard,
   getPrepareOnlyRequestPermit,
-} from "./playwright-application-flow";
+} from "./prepare-only/playwright-application-flow";
 export {
   buildPreparationResult,
   loadVerifiedResumeBytes,
@@ -67,12 +66,10 @@ export {
   classifySourceAccess,
   collectVisibleAccessSignals,
   type VisibleAccessSignals,
-} from "./source-access-probe";
+} from "./page/source-access-probe";
 
-export {
-  createPlaywrightApplyPageMechanics,
-  APPLY_CONTROL_SELECTOR,
-} from "./apply-page-mechanics";
+export { APPLY_CONTROL_SELECTOR } from "./apply-page-mechanics";
+export { createPlaywrightApplyPageMechanics } from "./apply-page/create-apply-page";
 export { readRawApplyPage } from "./page-mechanics/read-page";
 export { collectApplyDocumentSnapshot } from "./page-mechanics/collect-document-snapshot";
 export {
@@ -87,9 +84,9 @@ export {
   type RawPreparedFormCapture,
 } from "./prepared-form/capture-form";
 
-export { createHttpPageReader } from "./http-page-reader";
+export { createHttpPageReader } from "./page/http-page-reader";
 
-export { createHostQueue } from "./host-queue";
+export { createHostQueue } from "./pacing/host-queue";
 
 export type {
   CompanionTransport,

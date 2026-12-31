@@ -4,7 +4,7 @@ import type {
   ApplyInspectPickerOptions,
   ApplySelectOptionOptions,
 } from "@nestor/contracts";
-import { visiblePageText } from "../../visible-page-text";
+import { visiblePageText } from "../../page/visible-page-text";
 import { dispatchPointer, keyStroke } from "../companion-input";
 import { choosePickerOption } from "../companion-picker";
 import { captureBackgroundLink } from "../companion-background-link";

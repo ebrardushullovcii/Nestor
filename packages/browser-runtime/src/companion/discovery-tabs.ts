@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,
-} from "../runtime-types";
+} from "../shared/runtime-types";
 import {
   createCompanionCdpPage,
   type CompanionCdpPage,

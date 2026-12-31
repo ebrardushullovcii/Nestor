@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import { createHash } from "node:crypto";
-import { withBrowserReadLiveness } from "../browser-read-liveness";
+import { withBrowserReadLiveness } from "../page/browser-read-liveness";
 import {
   PreparedFormSnapshotSchema,
   type PreparedFormSnapshot,

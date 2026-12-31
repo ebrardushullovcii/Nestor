@@ -8,7 +8,7 @@ import {
   browserDisplayUrl,
   isSameBrowserNavigation,
   normalizeBrowserNavigation,
-} from "../browser-navigation";
+} from "./browser-navigation";
 import type { BrowserState } from "./state";
 import { isPausedForPerson, getState, emit } from "./published-state";
 import {

@@ -1,6 +1,6 @@
 import type { DiscoveryRunResult, JobSource } from "@nestor/contracts";
-import { DISCOVERY_BOT_CHECK_CHALLENGE_SELECTOR } from "../playwright-browser-runtime";
-import type { AgentDiscoveryOptions } from "../runtime-types";
+import { DISCOVERY_BOT_CHECK_CHALLENGE_SELECTOR } from "../runtime/playwright-browser-runtime";
+import type { AgentDiscoveryOptions } from "../shared/runtime-types";
 import type { CompanionCdpPage } from "./companion-cdp-page";
 
 import {

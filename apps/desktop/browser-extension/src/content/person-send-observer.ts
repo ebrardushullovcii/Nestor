@@ -1,5 +1,5 @@
 // Observes the person's own trusted press of a final application control in a held tab,
-// matching packages/browser-runtime/src/person-submission-observer.ts. Runs in the
+// matching packages/browser-runtime/src/sending/person-submission-observer.ts. Runs in the
 // extension's isolated world (invisible to page scripts) and reports synchronously in
 // capture phase so fast full-page POST navigations never unload before the press is sent.
 

@@ -8,7 +8,7 @@ import {
   runJobSearchAgent,
   type PageApiReadResult,
 } from "./browser-agent";
-import type { AgentDiscoveryOptions } from "../runtime-types";
+import type { AgentDiscoveryOptions } from "../shared/runtime-types";
 import type { JobPageExtractor } from "./runtime-options";
 import {
   createJobPageExtractorBridge,

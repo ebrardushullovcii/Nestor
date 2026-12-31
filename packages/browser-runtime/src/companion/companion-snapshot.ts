@@ -1,6 +1,6 @@
 import { isVerificationCodeControl } from "@nestor/contracts";
 
-import type { CustomComboboxState } from "../custom-combobox-state";
+import type { CustomComboboxState } from "../controls/custom-combobox-state";
 
 import type { CompanionTab } from "./companion-tab";
 import { APPLY_PAGE_SELECTORS } from "../page-mechanics/selectors";
@@ -8,7 +8,7 @@ import { APPLY_PAGE_SELECTORS } from "../page-mechanics/selectors";
 import { applyObservedControlEnrichment } from "../page-mechanics/observed-controls";
 import type { FrameWorld } from "./tab/tab-state";
 
-import { APPLICATION_FINAL_CONTROL_SELECTOR } from "../submission-hands/read-form";
+import { APPLICATION_FINAL_CONTROL_SELECTOR } from "../sending/submission-hands/read-form";
 import { type Snapshot, reader } from "./page/capture-document";
 
 async function captureFrame(tab: CompanionTab, world: FrameWorld) {

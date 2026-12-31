@@ -4,7 +4,7 @@ import {
   PAGE_MESSAGE_CONSOLE_PREFIX,
 } from "@nestor/browser-runtime/apply-page";
 import { randomUUID } from "node:crypto";
-import { parseSendObserverNotice, sendObserverSource } from "../send-observer";
+import { parseSendObserverNotice, sendObserverSource } from "./send-observer";
 import type { BrowserState } from "./state";
 import { type BrowserPage } from "./state";
 import {

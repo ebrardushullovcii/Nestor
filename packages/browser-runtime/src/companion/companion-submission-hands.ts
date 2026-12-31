@@ -19,7 +19,7 @@ import type {
   ApplicationFormObservation,
   ExecuteExactlyOneFinalActionInput,
   ObserveApplicationFormOptions,
-} from "../submission-hands/submission-types";
+} from "../shared/submission-types";
 import type { NativeControl } from "./page/capture-document";
 
 const targets = new WeakMap<CompanionTab, readonly ApplyFinalActionTarget[]>();

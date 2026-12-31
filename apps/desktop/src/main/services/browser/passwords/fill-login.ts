@@ -4,16 +4,11 @@ import {
   BrowserPasswordFormsSchema,
   type BrowserPasswordFieldTarget,
 } from "@nestor/contracts";
-import type { PasswordValue } from "../password-vault";
-import { passwordOriginsMatch } from "../password-origin";
-import { readPasswordForms } from "../password-form";
-import type {
-  PasswordsState} from "./passwords-state";
-import {
-  type PasswordPage,
-  openVault,
-  pageOf,
-} from "./passwords-state";
+import type { PasswordValue } from "./password-vault";
+import { passwordOriginsMatch } from "./password-origin";
+import { readPasswordForms } from "./password-form";
+import type { PasswordsState } from "./passwords-state";
+import { type PasswordPage, openVault, pageOf } from "./passwords-state";
 
 /** Whether this frame shows a sign-in form that belongs to the saved login. */
 async function frameTakesLogin(

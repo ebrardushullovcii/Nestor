@@ -1,4 +1,4 @@
-import { withNavigationLiveness } from "../browser-navigation";
+import { withNavigationLiveness } from "../page/browser-navigation";
 
 import { traceEvent } from "@nestor/core/run-trace";
 import type { Page } from "playwright";
@@ -16,9 +16,8 @@ import {
 import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,
-} from "../runtime-types";
-import { allowPrepareOnlyRunNavigation } from "../playwright-application-flow";
-import { createPlaywrightApplyPageMechanics } from "../apply-page-mechanics";
+} from "../shared/runtime-types";
+import { allowPrepareOnlyRunNavigation } from "../prepare-only/playwright-application-flow";
 
 import type { RuntimeState } from "./runtime-state";
 import {
@@ -48,6 +47,7 @@ import {
 } from "../task-tabs/task-pages";
 import { isHttpUrlLike, isWarmPageReusable } from "./reusable-page";
 import { buildQuerySummary } from "./discovery-text";
+import { createPlaywrightApplyPageMechanics } from "../apply-page/create-apply-page";
 
 /** Searching a job site. */
 export function createDiscoveryMethods(

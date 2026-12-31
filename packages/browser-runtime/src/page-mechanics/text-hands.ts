@@ -7,22 +7,22 @@ import {
   rememberVerificationSecret,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { withPageConnectionLiveness } from "../browser-navigation";
+import { withPageConnectionLiveness } from "../page/browser-navigation";
 
-import { watchControlRequests } from "../control-requests";
-import { controlResultState } from "../control-result-state";
+import { watchControlRequests } from "../controls/control-requests";
+import { controlResultState } from "../controls/control-result-state";
 import {
   inspectAndReplacePlainFieldText,
   replaceFieldText,
-} from "../replace-field-text";
-import { typeFieldKeys } from "../type-field-keys";
+} from "../controls/replace-field-text";
+import { typeFieldKeys } from "../controls/type-field-keys";
 import type { Page } from "playwright";
 import { describeWriteFailure } from "./write-failure";
 import { controlLocator } from "./locators";
 import { withFieldLookup } from "./page-writes";
-import { openListsBefore } from "../choose-option/open-list";
-import { evaluatePresent } from "../present-control/evaluate-present";
-import { setVerificationTracePage } from "../page-trace/trace-privacy";
+import { openListsBefore } from "../controls/choose-option/open-list";
+import { evaluatePresent } from "../controls/present-control/evaluate-present";
+import { setVerificationTracePage } from "../page/page-trace/trace-privacy";
 
 /** Typing into fields. */
 export function createTextHands(

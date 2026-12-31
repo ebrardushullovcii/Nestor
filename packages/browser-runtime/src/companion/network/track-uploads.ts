@@ -1,4 +1,4 @@
-import { mutationResponseSaysError } from "../../mutation-response";
+import { mutationResponseSaysError } from "../../requests/mutation-response";
 import type { CompanionCdpEvent } from "../companion-transport";
 import type { NetworkState } from "./network-state";
 import { type UploadCarrierRecord } from "./network-state";

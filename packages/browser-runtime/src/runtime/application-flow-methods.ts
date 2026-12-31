@@ -2,11 +2,11 @@ import type { ApplyExecutionResult } from "@nestor/contracts";
 import {
   applicationSiteKey,
   type ApplicationPreparationLease,
-} from "../application-preparation-scheduler";
+} from "../pacing/application-preparation-scheduler";
 import type {
   BrowserSessionRuntime,
   ExecuteEasyApplyInput,
-} from "../runtime-types";
+} from "../shared/runtime-types";
 import { executeApplicationFlow } from "./application-flow/execute-application-flow";
 import { buildUnsupportedApplyResult } from "./application-flow/failure-results";
 import { takeExecutionHandoff, usePage } from "./page-use";

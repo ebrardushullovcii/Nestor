@@ -5,7 +5,7 @@ import {
   type BrowserVisualSnapshotRequest,
   type JobSource,
 } from "@nestor/contracts";
-import type { AgentDiscoveryOptions } from "../runtime-types";
+import type { AgentDiscoveryOptions } from "../shared/runtime-types";
 
 import type { RuntimeState } from "./runtime-state";
 import { classifyBrowserNavigationFailure } from "./navigation-failure";

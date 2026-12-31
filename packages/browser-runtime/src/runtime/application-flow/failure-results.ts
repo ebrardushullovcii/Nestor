@@ -2,12 +2,12 @@ import {
   ApplyExecutionResultSchema,
   type ApplyExecutionResult,
 } from "@nestor/contracts";
-import { ApplicationNavigationError } from "../../application-navigation-error";
+import { ApplicationNavigationError } from "../../page/application-navigation-error";
 
 import type {
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
-} from "../../runtime-types";
+} from "../../shared/runtime-types";
 import { isTransientPreNavigationTargetError } from "../navigation-failure";
 import { isHttpUrlLike } from "../reusable-page";
 import { buildPreparationResult } from "../../prepare-only/preparation-result";

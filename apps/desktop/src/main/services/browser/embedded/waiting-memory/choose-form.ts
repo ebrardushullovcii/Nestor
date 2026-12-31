@@ -1,4 +1,4 @@
-import { waitingFormsOverBudget } from "../../waiting-form-memory";
+import { waitingFormsOverBudget } from "../waiting-form-memory";
 import type { WaitingFormMemory } from "@nestor/contracts";
 import type { BrowserState } from "../state";
 import { MAX_TOTAL_TABS, openTabCount } from "../tab-counts";

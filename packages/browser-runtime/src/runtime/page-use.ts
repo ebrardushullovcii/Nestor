@@ -1,5 +1,5 @@
 import type { Page } from "playwright";
-import type { ApplicationPreparationLease } from "../application-preparation-scheduler";
+import type { ApplicationPreparationLease } from "../pacing/application-preparation-scheduler";
 import type { RuntimeState } from "./runtime-state";
 
 export function takeExecutionHandoff(

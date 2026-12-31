@@ -1,5 +1,5 @@
 import type { Browser } from "playwright";
-import { BrowserCdpBridge } from "../browser-cdp-bridge";
+import { BrowserCdpBridge } from "../cdp-bridge/browser-cdp-bridge";
 import type { BrowserState } from "./state";
 import {
   clearIdleAutomationCloseTimer,

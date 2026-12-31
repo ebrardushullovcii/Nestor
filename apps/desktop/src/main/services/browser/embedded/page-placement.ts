@@ -5,8 +5,8 @@ import {
   isUsableViewRect,
   resolvePanelPageBounds,
   type ViewRect,
-} from "../embedded-browser-layout";
-import { snapshotIsPrivate } from "../browser-snapshot-privacy";
+} from "./embedded-browser-layout";
+import { snapshotIsPrivate } from "./browser-snapshot-privacy";
 import type { BrowserState } from "./state";
 import { type BrowserPage } from "./state";
 import { syncTabLifecycle, noteAutomationCommand } from "./tab-sleep";

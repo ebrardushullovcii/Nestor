@@ -1966,16 +1966,16 @@ async function loadWorkspaceModules() {
       "/packages/browser-runtime/src/page-mechanics/selectors.ts",
     );
     const customCombobox = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/custom-combobox-state.ts",
+      "/packages/browser-runtime/src/controls/custom-combobox-state.ts",
     );
     const listboxRelation = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/listbox-relation.ts",
+      "/packages/browser-runtime/src/controls/listbox-relation.ts",
     );
     const closedShadow = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/closed-shadow/read-controls.ts",
+      "/packages/browser-runtime/src/controls/closed-shadow/read-controls.ts",
     );
     const presentControl = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/present-control.ts",
+      "/packages/browser-runtime/src/controls/present-control.ts",
     );
     const pageHands = await vite.ssrLoadModule(
       "/packages/browser-agent/src/apply/page-hands.ts",
@@ -1993,7 +1993,7 @@ async function loadWorkspaceModules() {
       "/packages/ai-providers/src/model-request-transport.ts",
     );
     const mutationResponseBody = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/mutation-response-body.ts",
+      "/packages/browser-runtime/src/requests/mutation-response-body.ts",
     );
     return {
       vite,

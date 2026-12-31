@@ -4,11 +4,11 @@ import type {
   JobSource,
 } from "@nestor/contracts";
 import type { Page } from "playwright";
-import type { ApplicationPreparationLease } from "../../application-preparation-scheduler";
+import type { ApplicationPreparationLease } from "../../pacing/application-preparation-scheduler";
 import type {
   BrowserApplicationExecutionOptions,
   ExecuteApplicationFlowInput,
-} from "../../runtime-types";
+} from "../../shared/runtime-types";
 import type { RuntimeState } from "../runtime-state";
 
 /** One application being prepared: what was asked for and how far it got. */

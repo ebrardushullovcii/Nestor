@@ -1,8 +1,8 @@
 import type { ApplyExecutionResult } from "@nestor/contracts";
 import { withTraceScope } from "@nestor/core/run-trace";
 import type { Page } from "playwright";
-import { createPlaywrightApplyPageSession } from "../../apply-page-mechanics";
-import { guardApplicationPreparationSession } from "../../application-preparation-session";
+
+import { guardApplicationPreparationSession } from "../../prepared-form/application-preparation-session";
 import {
   MAX_PRE_NAVIGATION_TARGET_RETRIES,
   isTransientPreNavigationTargetError,
@@ -22,6 +22,7 @@ import {
   openApplicationPage,
   type WorkingPage,
 } from "./open-application-page";
+import { createPlaywrightApplyPageSession } from "../../apply-page/create-apply-page";
 
 interface StageTimes {
   browserStartedAtMs: number;

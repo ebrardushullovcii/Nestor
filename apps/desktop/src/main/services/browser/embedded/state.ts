@@ -1,5 +1,5 @@
-import { MAX_LIVE_WAITING_FORMS } from "../waiting-form-memory";
-import { AutomationPageStaggerQueue } from "../automation-page-stagger";
+import { MAX_LIVE_WAITING_FORMS } from "./waiting-form-memory";
+import { AutomationPageStaggerQueue } from "./automation-page-stagger";
 import type { BaseWindow, WebContentsView } from "electron";
 import { type BrowserWindow, type Session } from "electron";
 import type { Browser, Page } from "playwright";
@@ -8,13 +8,13 @@ import type {
   DesktopBrowserAttention,
   DesktopBrowserViewport,
 } from "@nestor/contracts";
-import { TabLifecycle } from "../tab-lifecycle";
-import { createAgentInputLedger } from "../agent-input-ledger";
-import type { BrowserCdpBridge } from "../browser-cdp-bridge";
+import { TabLifecycle } from "./tab-lifecycle";
+import { createAgentInputLedger } from "./agent-input-ledger";
+import type { BrowserCdpBridge } from "../cdp-bridge/browser-cdp-bridge";
 
-import type { ViewRect } from "../embedded-browser-layout";
-import type { BrowserPasswords } from "../browser-passwords";
-import type { IdleAutomationTeardown } from "../idle-automation-teardown";
+import type { ViewRect } from "./embedded-browser-layout";
+import type { BrowserPasswords } from "../passwords/browser-passwords";
+import type { IdleAutomationTeardown } from "./idle-automation-teardown";
 import type { BrowserCdpPage } from "../cdp-bridge/protocol";
 
 export interface BrowserPage extends BrowserCdpPage {

@@ -1,6 +1,6 @@
 import type { ApplyBlockedAttempt } from "@nestor/contracts";
 import type { Page } from "playwright";
-import { getBlockedPrepareOnlyAttempts } from "../playwright-application-flow";
+import { getBlockedPrepareOnlyAttempts } from "../prepare-only/playwright-application-flow";
 
 const attemptWeight = (attempt: ApplyBlockedAttempt): number =>
   attempt.kind.includes("submit")

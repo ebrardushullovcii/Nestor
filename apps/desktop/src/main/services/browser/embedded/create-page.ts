@@ -1,4 +1,4 @@
-import type { DeferredPagePhases } from "../automation-page-stagger";
+import type { DeferredPagePhases } from "./automation-page-stagger";
 import { randomUUID } from "node:crypto";
 import {
   WebContentsView,
@@ -7,7 +7,7 @@ import {
 import {
   isBrowserNavigationAllowed,
   normalizeBrowserNavigation,
-} from "../browser-navigation";
+} from "./browser-navigation";
 import type { BrowserState } from "./state";
 import { type BrowserPage } from "./state";
 import { scheduleCoalescedEmit, emit } from "./published-state";

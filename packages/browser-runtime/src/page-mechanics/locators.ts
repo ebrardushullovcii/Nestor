@@ -1,7 +1,10 @@
 import { APPLY_CONTROL_SELECTOR } from "@nestor/contracts";
 import type { Frame, Locator, Page } from "playwright";
-import { boundControlLocator, hasBoundControlRefs } from "../page-control-refs";
-import { openPrepareOnlyAuthorizedFormActionWindow } from "../playwright-application-flow";
+import {
+  boundControlLocator,
+  hasBoundControlRefs,
+} from "../page/page-control-refs";
+import { openPrepareOnlyAuthorizedFormActionWindow } from "../prepare-only/playwright-application-flow";
 import {
   APPLY_ACTION_SELECTOR,
   APPLY_LINK_SELECTOR,

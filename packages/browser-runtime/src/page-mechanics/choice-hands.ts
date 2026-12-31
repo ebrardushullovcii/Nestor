@@ -1,7 +1,7 @@
-import { executeUploadFileGesture } from "../upload-file-gesture";
-import { choosePageOption } from "../choose-page-option";
-import { setPresentToggle } from "../present-control";
-import { controlResultState } from "../control-result-state";
+import { executeUploadFileGesture } from "../attachments/upload-file-gesture";
+import { choosePageOption } from "../controls/choose-page-option";
+import { setPresentToggle } from "../controls/present-control";
+import { controlResultState } from "../controls/control-result-state";
 import type {
   ApplyRawPageHands,
   ApplyUploadFile,
@@ -20,8 +20,8 @@ import { pressToggleButton } from "./page-writes";
 import {
   inspectPagePicker,
   readPageOptions,
-} from "../choose-option/inspect-picker";
-import { setClosedShadowToggle } from "../closed-shadow/press-controls";
+} from "../controls/choose-option/inspect-picker";
+import { setClosedShadowToggle } from "../controls/closed-shadow/press-controls";
 
 /** Choosing options, ticking boxes and attaching files. */
 export function createChoiceHands(

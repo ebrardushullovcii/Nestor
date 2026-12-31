@@ -1,11 +1,11 @@
-import { pointerPage } from "../page-image-input";
-import { watchPagePress } from "../page-press-facts";
-import { withPageConnectionLiveness } from "../browser-navigation";
+import { pointerPage } from "./page-image-input";
+import { watchPagePress } from "../requests/page-press-facts";
+import { withPageConnectionLiveness } from "../page/browser-navigation";
 import {
   watchControlRequests,
   type ControlRequests,
-} from "../control-requests";
-import { controlResultState } from "../control-result-state";
+} from "../controls/control-requests";
+import { controlResultState } from "../controls/control-result-state";
 import type { ApplyRawPageHands, ApplyWriteResult } from "@nestor/contracts";
 import type { Page } from "playwright";
 
@@ -13,7 +13,7 @@ import {
   closePrepareOnlyAuthorizedFormActionWindow,
   openPrepareOnlyAuthorizedFormActionWindow,
   waitForPrepareOnlyAuthorizedFormAction,
-} from "../playwright-application-flow";
+} from "../prepare-only/playwright-application-flow";
 import { describeWriteFailure } from "./write-failure";
 import {
   controlLocator,
@@ -22,12 +22,12 @@ import {
   clickableLocator,
 } from "./locators";
 import { clickAndSettle, withFieldLookup } from "./page-writes";
-import { openListsBefore } from "../choose-option/open-list";
+import { openListsBefore } from "../controls/choose-option/open-list";
 import {
   evaluatePresent,
   presentControl,
-} from "../present-control/evaluate-present";
-import { clickClosedShadowControl } from "../closed-shadow/press-controls";
+} from "../controls/present-control/evaluate-present";
+import { clickClosedShadowControl } from "../controls/closed-shadow/press-controls";
 
 /** Pressing buttons, links and keys. */
 export function createPressHands(

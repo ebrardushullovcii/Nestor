@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from "playwright";
 import type { ApplicationPageReopenProgress } from "@nestor/contracts";
 
-import { ensurePrepareOnlyMutationGuard } from "../playwright-application-flow";
+import { ensurePrepareOnlyMutationGuard } from "../prepare-only/playwright-application-flow";
 
 import {
   type RuntimeState,
@@ -12,8 +12,8 @@ import { takeExecutionHandoff } from "./page-use";
 import { getContext } from "./connect-browser";
 import { loadSavedForm, invalidateSavedForm } from "./saved-forms";
 import { markPreparedPage, readPreparedPageMark } from "./prepared-page-mark";
-import { bindTracePage } from "../page-trace/trace-bindings";
-import { traceFinalPage } from "../page-trace/capture-trace";
+import { bindTracePage } from "../page/page-trace/trace-bindings";
+import { traceFinalPage } from "../page/page-trace/capture-trace";
 import { closeTaskAuxiliaryTabs, taskSendPage } from "../task-tabs/task-pages";
 import { bringPageToFrontBestEffort } from "./reusable-page";
 import { restorePreparedForm } from "../prepared-form/restore-form";

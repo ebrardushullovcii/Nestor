@@ -10,12 +10,12 @@ import type {
   DesktopBrowserViewport,
   WaitingFormMemory,
 } from "@nestor/contracts";
-import type { BrowserPasswords } from "./browser-passwords";
-import type { SiteIconCache } from "./site-icon-cache";
+import type { BrowserPasswords } from "./passwords/browser-passwords";
+import type { SiteIconCache } from "./embedded/site-icon-cache";
 import {
   IDLE_AUTOMATION_CLOSE_MS,
   IdleAutomationTeardown,
-} from "./idle-automation-teardown";
+} from "./embedded/idle-automation-teardown";
 import { type ActivityHooks, BrowserState } from "./embedded/state";
 import { onStateChanged, getState } from "./embedded/published-state";
 import {

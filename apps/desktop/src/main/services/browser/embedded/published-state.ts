@@ -3,7 +3,7 @@ import {
   type DesktopBrowserState,
   type DesktopBrowserAttention,
 } from "@nestor/contracts";
-import { browserDisplayUrl } from "../browser-navigation";
+import { browserDisplayUrl } from "./browser-navigation";
 import type { BrowserState } from "./state";
 
 const BACKSTAGE_STATE_EMIT_COALESCE_MS = 100;

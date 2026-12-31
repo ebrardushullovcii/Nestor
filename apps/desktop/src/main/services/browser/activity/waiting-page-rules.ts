@@ -1,6 +1,6 @@
 import type { ExecuteApplicationFlowInput } from "@nestor/browser-runtime";
 import type { ApplyExecutionResult } from "@nestor/contracts";
-import { canReclaimWaitingForm } from "../waiting-form-memory";
+import { canReclaimWaitingForm } from "../embedded/waiting-form-memory";
 
 // An application attempt in these states leaves no page waiting on the person.
 export const WAITING_PAGE_ENDS = new Set<string>([
