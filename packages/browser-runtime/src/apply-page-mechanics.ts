@@ -21,3 +21,8 @@ export { collectApplyDocumentSnapshot } from "./page-mechanics/collect-document-
 export { readVisibleVerificationInputs } from "./page/page-trace/verification-inputs";
 
 export { personSubmissionObserverSource } from "./sending/person-submission-observer";
+
+export {
+  createPlaywrightApplyPageMechanics,
+  createPlaywrightApplyPageSession,
+} from "./apply-page/create-apply-page";
