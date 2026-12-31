@@ -7,7 +7,7 @@ import type {
   RawApplyUpload,
   RawApplyLink,
 } from "@nestor/contracts";
-import { APPLY_PAGE_SELECTORS } from "./selectors";
+import type { APPLY_PAGE_SELECTORS } from "./selectors";
 
 /** Pure DOM snapshot, also usable after the person detaches the automation connection. */
 export function collectApplyDocumentSnapshot(

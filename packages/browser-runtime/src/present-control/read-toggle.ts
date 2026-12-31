@@ -1,5 +1,7 @@
+/* eslint-disable @typescript-eslint/no-implied-eval --
+   The page readers here are fixed text from this package, compiled once. */
+import type { COMBINED_CONTROL_RESULT_STATE_ARG } from "../control-result-state";
 import {
-  COMBINED_CONTROL_RESULT_STATE_ARG,
   readBaseControlResultState,
   type CombinedControlResultBundle,
 } from "../control-result-state";
@@ -97,7 +99,7 @@ function readToggle(node: Element): ToggleFacts {
 
 // Lightweight combined browser evaluators (~4KB instead of ~65KB) for
 // setPresentToggle: avoids embedding 60KB of readClickTarget/combobox readers.
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
+
 export const readToggleAndTarget = (
   new Function(
     `return (node, arg) => {
@@ -136,7 +138,6 @@ export const readToggleAndTarget = (
       }
 )();
 
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
 export const scrollAndReadToggleAndTarget = (
   new Function(
     `return (node) => {
@@ -159,7 +160,6 @@ export const scrollAndReadToggleAndTarget = (
     | { stale: false; toggle: ToggleFacts; fastPosition: Point | null }
 )();
 
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
 export const readToggleAndControlState = (
   new Function(
     `return (node, arg) => {
@@ -180,7 +180,6 @@ export const readToggleAndControlState = (
       }
 )();
 
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
 export const activateAndReadToggleState = (
   new Function(
     `return async (node, arg) => {

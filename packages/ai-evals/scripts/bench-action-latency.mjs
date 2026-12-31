@@ -1785,6 +1785,15 @@ async function loadWorkspaceModules() {
     const applyMechanics = await vite.ssrLoadModule(
       "/packages/browser-runtime/src/apply-page-mechanics.ts",
     );
+    const readPage = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/page-mechanics/read-page.ts",
+    );
+    const documentSnapshot = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/page-mechanics/collect-document-snapshot.ts",
+    );
+    const pageSelectors = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/page-mechanics/selectors.ts",
+    );
     const customCombobox = await vite.ssrLoadModule(
       "/packages/browser-runtime/src/custom-combobox-state.ts",
     );
@@ -1818,14 +1827,14 @@ async function loadWorkspaceModules() {
     return {
       vite,
       mods: {
-        readRawApplyPage: applyMechanics.readRawApplyPage,
+        readRawApplyPage: readPage.readRawApplyPage,
         createPlaywrightApplyPageMechanics:
           applyMechanics.createPlaywrightApplyPageMechanics,
         collectApplyDocumentSnapshot:
-          applyMechanics.collectApplyDocumentSnapshot,
+          documentSnapshot.collectApplyDocumentSnapshot,
         APPLY_CONTROL_SELECTOR: applyMechanics.APPLY_CONTROL_SELECTOR,
-        APPLY_ACTION_SELECTOR: applyMechanics.APPLY_ACTION_SELECTOR,
-        APPLY_PAGE_SELECTORS: applyMechanics.APPLY_PAGE_SELECTORS,
+        APPLY_ACTION_SELECTOR: pageSelectors.APPLY_ACTION_SELECTOR,
+        APPLY_PAGE_SELECTORS: pageSelectors.APPLY_PAGE_SELECTORS,
         collectCustomComboboxStates: customCombobox.collectCustomComboboxStates,
         withListboxesReader: listboxRelation.withListboxesReader,
         readClosedShadowControls: closedShadow.readClosedShadowControls,

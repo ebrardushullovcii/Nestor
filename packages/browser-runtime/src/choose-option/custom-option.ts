@@ -133,7 +133,7 @@ export async function chooseCustomOption(
   const knownClosed = preOpen
     ? preOpen.ariaExpanded === "false" && !preOpen.wrapperExpanded
     : false;
-  return chooseFromList(
+  return chooseFromList({
     scope,
     locator,
     label,
@@ -144,5 +144,5 @@ export async function chooseCustomOption(
     signal,
     onProgress,
     knownClosed,
-  );
+  });
 }

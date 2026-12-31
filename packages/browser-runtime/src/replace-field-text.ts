@@ -1,3 +1,5 @@
+/* eslint-disable @typescript-eslint/no-implied-eval --
+   The page readers here are fixed text from this package, compiled once. */
 import type { Locator } from "playwright";
 import type { ApplyWriteResult } from "@nestor/contracts";
 
@@ -156,7 +158,6 @@ function hasOwnListboxNearby(element: Element): boolean {
 // write, microtask flush, and base control state capture into ONE lightweight
 // (~6KB) CDP eval. Only falls back to full combobox/listbox inspection when a
 // picker wrapper or own single-field listbox actually exists around this field.
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
 const inspectAndReplaceEvaluator = (
   new Function(
     `return async (element, arg) => {
@@ -217,7 +218,6 @@ const inspectAndReplaceEvaluator = (
 
 // Fixed in-package browser script combining text write, microtask flush, and
 // base control state capture into ONE lightweight CDP eval.
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
 const replaceAndReadEvaluator = (
   new Function(
     `return async (element, arg) => {

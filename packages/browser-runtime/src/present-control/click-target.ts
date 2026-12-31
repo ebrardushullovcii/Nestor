@@ -1,3 +1,5 @@
+/* eslint-disable @typescript-eslint/no-implied-eval --
+   The page readers here are fixed text from this package, compiled once. */
 import type { ElementHandle, Locator } from "playwright";
 import { readPressability } from "../element-state";
 import { presentControl } from "./evaluate-present";
@@ -9,7 +11,6 @@ import {
 
 // Fixed in-package browser reader combining pressability check and click target
 // inspection into one CDP evaluation.
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
 const readClickTargetWithPressability = (
   new Function(
     `return (target, offset) => {
@@ -29,7 +30,6 @@ const readClickTargetWithPressability = (
 // Fixed in-package browser helper combining instant scrollIntoView,
 // synchronous layout flush (avoiding rAF stalls on hidden Electron tabs),
 // and click-target inspection in one CDP evaluation.
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
 const scrollAndReadClickTarget = (
   new Function(
     `return (target, block) => {
