@@ -12,14 +12,17 @@
  */
 import { ELIGIBILITY_CONFLICT_CONFIRM_KEY_PREFIX } from "@nestor/contracts";
 
-import {
-  readApplyingPermissions,
-  withApplyingPermissionDefaults,
-  type ApplyingPermissionsFact,
-} from "../profile/preferences-store";
-import { createProfileStore } from "../profile/profile-store";
 import { HAS_APPLY_READY_RESUME } from "../status/shortlist-status";
 import type { JobStore } from "../shared/store";
+import {
+  type Facts,
+  currentRevision,
+  readFacts,
+  ensureFactsSnapshot,
+  type FactChange,
+  readFactsSnapshot,
+  diffSnapshot,
+} from "./answer-facts-snapshot";
 
 // A background facts refresh replaces the application's whole set of questions.
 // Leave its revision pending while the person has set a step aside or is editing
@@ -101,184 +104,6 @@ export function applicationsDueForRecheck(store: JobStore): Set<number> {
   );
 }
 
-type Facts = {
-  profile: unknown;
-  savedAnswers: unknown[];
-  permissions: ApplyingPermissionsFact;
-};
-
-function currentRevision(store: JobStore) {
-  return store
-    .sql(
-      "SELECT revision, changed_at FROM application_facts_revision WHERE id=1",
-    )
-    .get() as { revision: number; changed_at: number };
-}
-
-/**
- * Answers the person kept to one employer that Apply now offers every role
- * there (`earlierEmployerAnswers`): the model's employer question unless the
- * person narrowed or withdrew it, and any answer they widened to the
- * employer. Each says who asked, so the review judges it like Apply does.
- * The SQL repeats `employer-answer-edits` fragments, which import this module.
- */
-function keptEmployerAnswers(store: JobStore): unknown[] {
-  const rows = store
-    .sql(
-      `SELECT t.id, t.prompt, t.options_json, COALESCE(e.answer, t.answer) AS answer,
-         (SELECT json_group_array(json_object('employer', j.company, 'role', j.title))
-          FROM (SELECT DISTINCT j.company, j.title, a.id FROM application_needs_you n
-            JOIN applications a ON a.id=n.application_id JOIN jobs j ON j.id=a.job_id
-            WHERE n.task_id=t.id ORDER BY a.id) j) AS asked_by
-       FROM needs_you t LEFT JOIN employer_answer_edits e ON e.task_id=t.id
-       WHERE t.kind='question' AND t.input<>'file' AND t.answer_scope='employer'
-         AND t.answer IS NOT NULL AND t.resolved_at IS NOT NULL
-         AND ${NOT_ELIGIBILITY_CONFLICT_CONFIRM}
-         AND COALESCE(e.scope, CASE WHEN t.question_employer_key IS NOT NULL
-           THEN 'employer' ELSE 'role' END)='employer'
-       ORDER BY t.id`,
-    )
-    .all() as Array<{
-    prompt: string;
-    options_json: string;
-    answer: string;
-    asked_by: string;
-  }>;
-  return rows.flatMap((row) => {
-    const askedBy = JSON.parse(row.asked_by) as Array<{
-      employer: string;
-      role: string;
-    }>;
-    const employer = askedBy[0]?.employer;
-    if (!employer) return [];
-    const choices = JSON.parse(row.options_json) as string[];
-    return [
-      {
-        question: row.prompt,
-        answer: row.answer,
-        ...(choices.length ? { choices } : {}),
-        usedOn: `${employer} roles only`,
-        keptToEmployer: employer,
-        askedBy,
-      },
-    ];
-  });
-}
-
-function readFacts(store: JobStore): Facts {
-  return {
-    profile: createProfileStore(store).read(),
-    savedAnswers: [
-      ...store
-        .sql(
-          `SELECT prompt AS question, answer, country, site_origin, needs_confirmation,
-             fact_key, option_fallback_json
-           FROM form_answers ORDER BY id`,
-        )
-        .all()
-        .map((row) => ({
-          question: row.question,
-          answer: row.answer,
-          ...(row.country ? { country: row.country } : {}),
-          usedOn: row.site_origin ? row.site_origin : "every site",
-          ...(row.needs_confirmation ? { suggestionOnly: true } : {}),
-          // Present only when set, so earlier records of facts still compare.
-          ...(row.fact_key ? { factKey: row.fact_key } : {}),
-          // A rule such as "Albania when a list leaves out Kosovo" is a fact:
-          // adding or changing it must reach the forms waiting on that list.
-          ...(row.option_fallback_json
-            ? {
-                optionFallback: JSON.parse(
-                  String(row.option_fallback_json),
-                ) as unknown,
-              }
-            : {}),
-        })),
-      ...keptEmployerAnswers(store),
-    ],
-    permissions: readApplyingPermissions(store),
-  };
-}
-
-/**
- * Keeps the facts a form reads at this revision, so a later review can tell
- * its model exactly what changed since. Facts change only with the revision.
- */
-export function ensureFactsSnapshot(store: JobStore): void {
-  const { revision } = currentRevision(store);
-  const existing = store
-    .sql(
-      "SELECT permissions_json FROM application_facts_snapshot WHERE revision=?",
-    )
-    .get(revision) as { permissions_json: string | null } | undefined;
-  if (existing && existing.permissions_json !== null) return;
-  const facts = readFacts(store);
-  if (existing) {
-    store
-      .sql(
-        "UPDATE application_facts_snapshot SET permissions_json=? WHERE revision=?",
-      )
-      .run(JSON.stringify(facts.permissions), revision);
-    return;
-  }
-  store
-    .sql(
-      "INSERT INTO application_facts_snapshot(revision, profile_json, answers_json, permissions_json) VALUES (?,?,?,?)",
-    )
-    .run(
-      revision,
-      JSON.stringify(facts.profile),
-      JSON.stringify(facts.savedAnswers),
-      JSON.stringify(facts.permissions),
-    );
-}
-
-type FactChange = {
-  fact: string;
-  before?: unknown;
-  after?: unknown;
-  added?: unknown[];
-  removed?: unknown[];
-};
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** Every fact that differs, with its path; lists compare as sets of items. */
-function diffFacts(before: unknown, after: unknown, path = ""): FactChange[] {
-  if (isRecord(before) && isRecord(after)) {
-    return [...new Set([...Object.keys(before), ...Object.keys(after)])]
-      .sort()
-      .flatMap((key) =>
-        diffFacts(before[key], after[key], path ? `${path}.${key}` : key),
-      );
-  }
-  if (Array.isArray(before) && Array.isArray(after)) {
-    const key = (item: unknown) => JSON.stringify(item);
-    const had = new Set(before.map(key));
-    const has = new Set(after.map(key));
-    const added = after.filter((item) => !had.has(key(item)));
-    const removed = before.filter((item) => !has.has(key(item)));
-    return added.length || removed.length
-      ? [
-          {
-            fact: path,
-            ...(added.length ? { added } : {}),
-            ...(removed.length ? { removed } : {}),
-          },
-        ]
-      : [];
-  }
-  if (JSON.stringify(before) === JSON.stringify(after)) return [];
-  return [
-    {
-      fact: path,
-      ...(before === undefined ? {} : { before }),
-      ...(after === undefined ? {} : { after }),
-    },
-  ];
-}
-
 type FactsRecheckQuestion = {
   questionId: number;
   question: string;
@@ -327,43 +152,6 @@ export type FactsRecheckReview = {
    */
   currentFacts: Facts;
 };
-
-type FactsSnapshotRow = {
-  profile_json: string;
-  answers_json: string;
-  permissions_json: string | null;
-};
-
-function readFactsSnapshot(
-  store: JobStore,
-  revision: number,
-): FactsSnapshotRow | undefined {
-  return store
-    .sql(
-      "SELECT profile_json, answers_json, permissions_json FROM application_facts_snapshot WHERE revision=?",
-    )
-    .get(revision) as FactsSnapshotRow | undefined;
-}
-
-function diffSnapshot(snapshot: FactsSnapshotRow, now: Facts): FactChange[] {
-  return [
-    ...diffFacts(JSON.parse(snapshot.profile_json), now.profile).map(
-      (change) => ({ ...change, fact: `profile.${change.fact}` }),
-    ),
-    ...diffFacts(
-      JSON.parse(snapshot.answers_json),
-      now.savedAnswers,
-      "savedAnswers",
-    ),
-    ...(snapshot.permissions_json !== null
-      ? diffFacts(
-          withApplyingPermissionDefaults(JSON.parse(snapshot.permissions_json)),
-          now.permissions,
-          "permissions",
-        )
-      : [{ fact: "permissions", after: now.permissions }]),
-  ];
-}
 
 /**
  * Waiting forms whose facts changed since they last read or were reviewed,
@@ -511,82 +299,4 @@ export function factsRecheckReview(
     changes: shown,
     currentFacts: now,
   };
-}
-
-/**
- * Records the model's review of `revision`: every considered form is current
- * with it, and the forms it named read their facts again.
- */
-export function recordFactsRecheck(
-  store: JobStore,
-  revision: number,
-  considered: readonly number[],
-  reopen: readonly number[],
-): number[] {
-  return store.transaction(() => {
-    const { changed_at } = currentRevision(store);
-    const named = new Set(reopen);
-    const ids = JSON.stringify(considered.filter((id) => named.has(id)));
-    const reopened = (
-      store
-        .sql(
-          `UPDATE applications SET answer_recheck_at=?, answer_recheck_revision=?
-           WHERE id IN (SELECT value FROM json_each(?)) AND state='needs_you'
-             AND answer_recheck_at IS NULL AND max(facts_revision, facts_triaged) < ?
-           RETURNING id, job_id`,
-        )
-        .all(changed_at, revision, ids, revision) as {
-        id: number;
-        job_id: number;
-      }[]
-    ).sort((a, b) => a.id - b.id);
-    store
-      .sql(
-        `UPDATE applications SET facts_triaged=?
-         WHERE id IN (SELECT value FROM json_each(?)) AND facts_triaged < ?`,
-      )
-      .run(revision, JSON.stringify(considered), revision);
-    // Keep only the facts some unfinished form read or was last reviewed on, and the current ones.
-    store
-      .sql(
-        `DELETE FROM application_facts_snapshot
-         WHERE revision < (SELECT revision FROM application_facts_revision WHERE id=1)
-           AND revision NOT IN (
-             SELECT facts_revision FROM applications
-             WHERE state IN ('queued','running','needs_you','ready','submitting')
-             UNION
-             SELECT facts_triaged FROM applications
-             WHERE state IN ('queued','running','needs_you','ready','submitting')
-               AND facts_triaged > 0
-             UNION
-             SELECT answer_recheck_revision FROM applications
-             WHERE state IN ('queued','running','needs_you','ready','submitting')
-               AND answer_recheck_revision IS NOT NULL
-           )`,
-      )
-      .run();
-    if (reopened.length)
-      store.notify({
-        cause: "application",
-        stages: [],
-        ids: reopened.map((row) => row.job_id),
-        searchId: null,
-      });
-    return reopened.map((row) => row.id);
-  });
-}
-
-/**
- * Undoing a change of facts withdraws the reopenings its review made for
- * forms that have not read it yet; they are reviewed again with the restored
- * facts, which for them usually means nothing changed. The transaction
- * recording the undo advances the revision once for all restored facts.
- */
-export function withdrawFactsRecheck(store: JobStore, fromRevision: number) {
-  store
-    .sql(
-      `UPDATE applications SET answer_recheck_at=NULL, answer_recheck_revision=NULL
-       WHERE answer_recheck_revision >= ? AND state='needs_you'`,
-    )
-    .run(fromRevision);
 }

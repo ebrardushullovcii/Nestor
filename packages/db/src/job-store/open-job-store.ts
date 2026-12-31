@@ -32,9 +32,9 @@ import {
   registerApplicationJournal,
   releaseApplicationJournal,
 } from "./sends/application-detail-journal";
-import { registerEmployerHold } from "./needs-you/employer-needs-you";
+
 import { registerShortlistReads } from "./status/shortlist-status";
-import { countSentInAll, registerApplicationStatus } from "./status/status";
+import { registerApplicationStatus } from "./status/status";
 import {
   CHANGE_ID_LIMIT,
   writeMove,
@@ -108,6 +108,8 @@ import {
   readVersion,
   addMissingColumns,
 } from "./schema/open-database";
+import { registerEmployerHold } from "./needs-you/employer-needs-you-hold";
+import { countSentInAll } from "./status/status-counts";
 
 /**
  * Builds the human-readable Hidden explanation for a Fit-confirmed blocked job

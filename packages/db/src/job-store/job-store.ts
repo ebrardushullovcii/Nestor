@@ -43,10 +43,8 @@ export {
 } from "./documents/document-paths";
 
 export { resetJobStore } from "./schema/reset";
-export {
-  readApplicationStatusCounts,
-  readApplicationStatuses,
-} from "./status/status";
+export { readApplicationStatuses } from "./status/status";
+export { readApplicationStatusCounts } from "./status/status-counts";
 export {
   boardCheckTargets,
   type BoardCheckTarget,
@@ -73,12 +71,14 @@ export {
 export { createPreparedFormsStore } from "./applications/prepared-forms";
 export { readProfileWithRevision } from "./profile-workspace/profile-workspace";
 export { createJobFinderRepository } from "./repository";
+export { employerHoldsApply } from "./needs-you/employer-needs-you-hold";
 export {
   buildEmployerNeedsYouSummaryForJob,
-  employerHoldsApply,
+  summarizeEmployerNeedsYouRows,
+} from "./needs-you/employer-needs-you-summary";
+export {
   readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
-  summarizeEmployerNeedsYouRows,
-} from "./needs-you/employer-needs-you";
+} from "./needs-you/employer-needs-you-rows";
 export { markVerifiedOpen } from "./jobs/verified-open";
 export { readJobSubmissionDate } from "./status/submission-date";
