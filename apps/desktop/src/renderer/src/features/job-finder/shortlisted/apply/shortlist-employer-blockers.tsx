@@ -3,6 +3,7 @@ import type { useShortlistTab } from "../list/use-shortlist-tab";
 import type { NavigateFunction } from "react-router-dom";
 import { X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
+import { plural } from "../../shared/triage-format";
 
 interface ShortlistEmployerBlockersProps {
   employerBlockerKey: string | null;
@@ -57,9 +58,9 @@ export function ShortlistEmployerBlockers({
           </span>
           <span
             className="min-w-0 truncate"
-            title={`${blockedBulkCount.toLocaleString()} jobs wait for your answers`}
+            title={`${plural(blockedBulkCount, "job waits", "jobs wait")} for your answers`}
           >
-            {`${blockedBulkCount.toLocaleString()} jobs need answers`}
+            {`${plural(blockedBulkCount, "job needs", "jobs need")} answers`}
           </span>
         </p>
         {employerBlockers.length > 0 ? (

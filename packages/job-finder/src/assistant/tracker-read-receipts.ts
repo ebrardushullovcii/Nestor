@@ -9,7 +9,7 @@ const count = (n: number, one: string, many: string) =>
 /** The desktop and the assistant benchmark report the same saved state. */
 export const trackerReadReceipts = {
   list_applications: (page: TrackerCommandOutputs["list_applications"]) => ({
-    summary: `${page.rows.length} applications on this page; ${page.total}${page.totalCapped ? "+" : ""} match.`,
+    summary: `${count(page.rows.length, "application", "applications")} on this page; ${page.total}${page.totalCapped ? "+" : ""} match.`,
     data: page,
   }),
   get_application: (value: TrackerCommandOutputs["get_application"]) => ({

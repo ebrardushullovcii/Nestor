@@ -52,7 +52,7 @@ export function ResumePaneHeading({
             ) : null}
             <div className="min-w-0 flex-1">
               <h2
-                className="line-clamp-2 min-w-0 break-words font-display text-(length:--text-title) leading-5 text-(--text-headline)"
+                className="line-clamp-3 min-w-0 break-words font-display text-(length:--text-title) leading-5 text-(--text-headline)"
                 title={job.title}
               >
                 {job.title}

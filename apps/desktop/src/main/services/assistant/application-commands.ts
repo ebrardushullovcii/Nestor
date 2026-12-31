@@ -260,7 +260,7 @@ export function assistantApplicationCommands() {
             .map(([reason, count]) => `${count} ${reasonLabels[reason] ?? reason.replaceAll("_", " ")}`)
             .join(", ");
           return {
-            summary: `Queued ${result.queued} applications.${reasons ? ` Skipped ${result.unchanged + result.notReady} (${reasons}).` : ""}${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""}${result.queued ? " Apply runs in the background." : ""}${trackingNote}${resumePrepNote}`,
+            summary: `Queued ${result.queued} ${result.queued === 1 ? "application" : "applications"}.${reasons ? ` Skipped ${result.unchanged + result.notReady} (${reasons}).` : ""}${refused.length ? ` ${refused.length} outside the recorded instruction were left out.` : ""}${result.queued ? " Apply runs in the background." : ""}${trackingNote}${resumePrepNote}`,
             data: {
               ...result,
               skippedByReason,

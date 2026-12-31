@@ -8874,6 +8874,8 @@ export async function runGateA_ActiveLoad({
 
     // Exercise actual option change after the 3.5s hold and verify selection sticks, then restore
     let selectionStuck = true;
+    // Says which choice was lost and how, so a failed run explains itself.
+    let selectionNote = "";
     const altValue = holdCheck.enabledOptions.find(
       (val) => val !== holdCheck.initialValue,
     );
@@ -8884,6 +8886,13 @@ export async function runGateA_ActiveLoad({
           await waitForUiSettled(page, { frames: 2 });
           await filters.click({ timeout: 3_000 });
           selectionStuck = await statusChoice(altValue).getAttribute("aria-pressed") === "true";
+          if (!selectionStuck) {
+            const pressed = await statusPanel
+              .locator('[data-shortlist-status-value][aria-pressed="true"]')
+              .getAttribute("data-shortlist-status-value")
+              .catch(() => null);
+            selectionNote = `chose "${altValue}", found "${pressed ?? "nothing"}"`;
+          }
           await statusChoice(holdCheck.initialValue).click({ timeout: 3_000 });
         } else {
           await selectLocator.focus();
@@ -8893,8 +8902,9 @@ export async function runGateA_ActiveLoad({
           await selectLocator.selectOption(holdCheck.initialValue).catch(() => {});
         }
         await waitForUiSettled(page, { frames: 2 });
-      } catch {
+      } catch (error) {
         selectionStuck = false;
+        selectionNote = `choosing "${altValue}": ${String(error?.message ?? error).split("\n")[0]}`;
       }
     }
 
@@ -8923,7 +8933,7 @@ export async function runGateA_ActiveLoad({
       heldAtEnd: holdCheck.heldAtEnd,
       optionMutations: holdCheck.optionMutations,
       optionsStable: holdCheck.optionsStable,
-      detail: `${targetScreen} "${holdCheck.label}": focus=${holdCheck.focusedInitially}->${holdCheck.stillFocused}, connected=${holdCheck.stillConnected}, blurs=${holdCheck.blurCount}, held=${holdCheck.hasShortlistStatusAttr ? `${holdCheck.heldInitially}->${holdCheck.heldAtEnd}` : "n/a"}, optMut=${holdCheck.optionMutations} (stable=${holdCheck.optionsStable}), stick=${selectionStuck}`,
+      detail: `${targetScreen} "${holdCheck.label}": focus=${holdCheck.focusedInitially}->${holdCheck.stillFocused}, connected=${holdCheck.stillConnected}, blurs=${holdCheck.blurCount}, held=${holdCheck.hasShortlistStatusAttr ? `${holdCheck.heldInitially}->${holdCheck.heldAtEnd}` : "n/a"}, optMut=${holdCheck.optionMutations} (stable=${holdCheck.optionsStable}), stick=${selectionStuck}${selectionNote ? ` (${selectionNote})` : ""}`,
     });
   }
 

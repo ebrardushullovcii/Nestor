@@ -1,5 +1,6 @@
 import { ClipboardList, FileText, Mail } from "lucide-react";
 import { DetailFold } from "./detail-fold";
+import { plural } from "../lists";
 import type { ApplicationDetails } from "@nestor/contracts";
 import { receiptBasis } from "./receipt-basis";
 import { formatWhen } from "./tracker-format";
@@ -108,7 +109,9 @@ export function SubmissionReview({
         icon={ClipboardList}
         summary="What was filled in"
         meta={
-          visibleAnswers.length ? `${visibleAnswers.length} fields` : undefined
+          visibleAnswers.length
+            ? plural(visibleAnswers.length, "field")
+            : undefined
         }
       >
         {visibleAnswers.length ? (

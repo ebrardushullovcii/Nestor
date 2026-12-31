@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { isSelected, type ListSelection } from "../../lists";
+import { plural } from "../../shared/triage-format";
 
 import { describeError } from "../resume/resume-command-error";
 import type { ShortlistedSort, Tab } from "../list/use-shortlist-tab";
@@ -23,6 +24,14 @@ function formatRewriteCost(count: number): string {
   const usd = (value: number) =>
     value < 0.01 ? "<$0.01" : `$${value.toFixed(2)}`;
   return low === high ? usd(low) : `${usd(low)}–${usd(high)}`;
+}
+
+function describeAggressiveApproval(total: number, aggressive: number): string {
+  const drafts =
+    aggressive === 1
+      ? `${total === 1 ? "This is" : "1 of these is"} an Aggressive draft. Its proposed assumptions stretch your experience, and approving here skips reading it.`
+      : `${aggressive.toLocaleString()} of these are Aggressive drafts. Their proposed assumptions stretch your experience, and approving here skips reading them one by one.`;
+  return `${drafts} Apply sends each approved draft exactly as it is now. A draft that changes before approval finishes is left for you to review.`;
 }
 
 interface BulkRewriteResult {
@@ -131,7 +140,7 @@ export function ShortlistedBulkConfirmActions({
       {rewritableSelected > 0 ? (
         <>
           <Button
-            aria-label={`Write ${rewritableSelected.toLocaleString()} selected resumes again`}
+            aria-label={`Write ${plural(rewritableSelected, "selected resume", "selected resumes")} again`}
             disabled={busy !== null || counting}
             onClick={() => setConfirmRewrite(true)}
             pending={busy === "rewrite"}
@@ -167,7 +176,7 @@ export function ShortlistedBulkConfirmActions({
             onClose={() => setConfirmRewrite(false)}
             open={confirmRewrite}
             size="sm"
-            title={`Write ${rewritableSelected.toLocaleString()} resumes again?`}
+            title={`Write ${plural(rewritableSelected, "resume", "resumes")} again?`}
           />
         </>
       ) : null}
@@ -183,7 +192,10 @@ export function ShortlistedBulkConfirmActions({
             {`Approve all ${counting ? "" : totalApprove.toLocaleString()}`.trim()}
           </Button>
           <Dialog
-            description={`${aggressiveSelected.toLocaleString()} of these are Aggressive drafts. Their proposed assumptions stretch your experience, and approving here skips reading them one by one. Apply sends each approved draft exactly as it is now. A draft that changes before approval finishes is left for you to review.`}
+            description={describeAggressiveApproval(
+              totalApprove,
+              aggressiveSelected,
+            )}
             footer={
               <>
                 <Button
@@ -202,14 +214,18 @@ export function ShortlistedBulkConfirmActions({
                   size="toolbar"
                   type="button"
                 >
-                  {`Approve ${totalApprove.toLocaleString()} resumes`}
+                  {`Approve ${plural(totalApprove, "resume", "resumes")}`}
                 </Button>
               </>
             }
             onClose={() => setConfirmBulkAggressive(false)}
             open={confirmBulkAggressive}
             size="sm"
-            title={`Approve ${totalApprove.toLocaleString()} resumes without reviewing each?`}
+            title={
+              totalApprove === 1
+                ? "Approve this resume without reviewing it?"
+                : `Approve ${totalApprove.toLocaleString()} resumes without reviewing each?`
+            }
           />
         </>
       ) : null}
