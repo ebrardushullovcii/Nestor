@@ -125,14 +125,14 @@ export function collectReadCandidates(
 
   const visionCandidates = visionBranch.ok
     ? visionBranch.result.candidates.map((candidate, index) =>
-        toCandidate(
-          bundle,
+        toCandidate({
+          documentBundle: bundle,
           runId,
-          "vision_omni",
-          now,
-          candidate,
-          10_000 + index,
-        ),
+          sourceKind: "vision_omni",
+          createdAt: now,
+          draft: candidate,
+          index: 10_000 + index,
+        }),
       )
     : [];
 

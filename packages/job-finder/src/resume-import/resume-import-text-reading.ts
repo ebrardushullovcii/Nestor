@@ -126,7 +126,14 @@ async function readTextBranch(
     })();
 
     return result.candidates.map((candidate, index) =>
-      toCandidate(bundle, runId, sourceKind, now, candidate, index),
+      toCandidate({
+        documentBundle: bundle,
+        runId,
+        sourceKind,
+        createdAt: now,
+        draft: candidate,
+        index,
+      }),
     );
   });
 

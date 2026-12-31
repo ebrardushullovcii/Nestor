@@ -262,13 +262,13 @@ async function finalizeSyntheticSourceInstruction(input: {
       appSchemaVersion: "ai-eval-v1",
     },
   });
-  const heuristicInstruction = synthesizeSourceInstructionArtifact(
+  const heuristicInstruction = synthesizeSourceInstructionArtifact({
     target,
     run,
-    [attempt],
-    "target_site",
+    attempts: [attempt],
+    adapterKind: "target_site",
     verification,
-  );
+  });
   const phaseContext: SourceInstructionFinalReviewPhaseContext = {
     phase,
     phaseGoal:
@@ -307,14 +307,14 @@ async function finalizeSyntheticSourceInstruction(input: {
     compactionPolicy: {},
     modelContextWindowTokens: null,
   });
-  const finalizedInstruction = synthesizeSourceInstructionArtifact(
+  const finalizedInstruction = synthesizeSourceInstructionArtifact({
     target,
     run,
-    [attempt],
-    "target_site",
+    attempts: [attempt],
+    adapterKind: "target_site",
     verification,
-    heuristicInstruction,
-  );
+    currentArtifact: heuristicInstruction,
+  });
   return {
     worker: input.workerResult,
     heuristicInstruction,

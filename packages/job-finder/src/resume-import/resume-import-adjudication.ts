@@ -80,14 +80,14 @@ export async function maybeAdjudicateResumeImportCandidates(
       input.signal,
     );
     const adjudicatedCandidates = result.candidates.map((candidate, index) =>
-      toCandidate(
-        input.bundle,
-        input.runId,
-        "adjudicator",
-        input.now,
-        candidate,
-        20_000 + index,
-      ),
+      toCandidate({
+        documentBundle: input.bundle,
+        runId: input.runId,
+        sourceKind: "adjudicator",
+        createdAt: input.now,
+        draft: candidate,
+        index: 20_000 + index,
+      }),
     );
 
     return {

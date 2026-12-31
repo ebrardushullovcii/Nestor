@@ -78,15 +78,16 @@ export async function afterSourceDebugPhase(
     phase !== "replay_verification" &&
     !internalRuntimeFailureAttemptIds.has(attempt.id)
   ) {
-    state.synthesizedInstruction = synthesizeSourceInstructionArtifact(
-      normalizedTarget,
-      state.run,
+    state.synthesizedInstruction = synthesizeSourceInstructionArtifact({
+      target: normalizedTarget,
+      run: state.run,
       attempts,
       adapterKind,
-      null,
-      state.synthesizedInstruction ?? preservedRouteHintArtifact,
-      state.providerApiFailure?.missingApiUrl,
-    );
+      verification: null,
+      currentArtifact:
+        state.synthesizedInstruction ?? preservedRouteHintArtifact,
+      missingProviderApiUrl: state.providerApiFailure?.missingApiUrl,
+    });
   }
 
   await ctx.persistSourceDebugRun(state.run);

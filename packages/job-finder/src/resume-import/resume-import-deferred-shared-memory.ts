@@ -112,14 +112,14 @@ async function completeDeferredSharedMemoryStage(
     const stageFallbackWarnings = sharedMemoryFallbackWarnings(result);
     const rawSharedMemoryCandidates = result.candidates.map(
       (candidate, index) =>
-        toCandidate(
-          bundle,
+        toCandidate({
+          documentBundle: bundle,
           runId,
-          "model_shared_memory",
-          now,
-          candidate,
+          sourceKind: "model_shared_memory",
+          createdAt: now,
+          draft: candidate,
           index,
-        ),
+        }),
     );
 
     if (rawSharedMemoryCandidates.length === 0) {
