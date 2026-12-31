@@ -1995,6 +1995,9 @@ async function loadWorkspaceModules() {
     const mutationResponseBody = await vite.ssrLoadModule(
       "/packages/browser-runtime/src/requests/mutation-response-body.ts",
     );
+    const mutationResponseRead = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/requests/mutation-response/read-body.ts",
+    );
     return {
       vite,
       mods: {
@@ -2021,7 +2024,7 @@ async function loadWorkspaceModules() {
         installMutationResponseBodyObserver:
           mutationResponseBody.installMutationResponseBodyObserver,
         readPageMutationResponseText:
-          mutationResponseBody.readPageMutationResponseText,
+          mutationResponseRead.readPageMutationResponseText,
       },
     };
   } catch (error) {
