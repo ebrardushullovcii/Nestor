@@ -230,23 +230,25 @@ function mergeDraftAndReplayNotes(
  *
  * Persist the source-check model's findings and the replay outcome.
  */
-export function synthesizeSourceInstructionArtifact({
-  target,
-  run,
-  attempts,
-  adapterKind,
-  verification,
-  currentArtifact,
-  missingProviderApiUrl,
-}: {
-  target: JobDiscoveryTarget;
-  run: SourceDebugRunRecord;
-  attempts: readonly SourceDebugWorkerAttempt[];
-  adapterKind: JobSource;
-  verification: SourceInstructionArtifact["verification"];
-  currentArtifact?: SourceInstructionArtifact | null;
-  missingProviderApiUrl: string | undefined;
-}): SourceInstructionArtifact {
+export function synthesizeSourceInstructionArtifact(
+  ...[
+    target,
+    run,
+    attempts,
+    adapterKind,
+    verification,
+    currentArtifact,
+    missingProviderApiUrl,
+  ]: [
+    target: JobDiscoveryTarget,
+    run: SourceDebugRunRecord,
+    attempts: readonly SourceDebugWorkerAttempt[],
+    adapterKind: JobSource,
+    verification: SourceInstructionArtifact["verification"],
+    currentArtifact?: SourceInstructionArtifact | null,
+    missingProviderApiUrl?: string,
+  ]
+): SourceInstructionArtifact {
   const hasPartialTimeoutEvidence = attempts.some(
     (attempt) => attempt.completionMode === "timed_out_with_partial_evidence",
   );

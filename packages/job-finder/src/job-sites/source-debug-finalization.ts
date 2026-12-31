@@ -71,18 +71,17 @@ export function prepareFinalSourceInstruction(
     versionInfo: buildSourceInstructionVersionInfo(adapterKind),
   });
 
-  const finalizedInstruction = synthesizeSourceInstructionArtifact({
-    target: normalizedTarget,
-    run: state.run,
+  const finalizedInstruction = synthesizeSourceInstructionArtifact(
+    normalizedTarget,
+    state.run,
     attempts,
     adapterKind,
     verification,
-    currentArtifact:
-      reviewInstructionArtifact ??
+    reviewInstructionArtifact ??
       state.synthesizedInstruction ??
       preservedRouteHintArtifact,
-    missingProviderApiUrl: state.providerApiFailure?.missingApiUrl,
-  });
+    state.providerApiFailure?.missingApiUrl,
+  );
   // A finished first check can leave guidance for review. An unverified
   // replacement must never displace the guidance already used for this site.
   const instructionToPersist =

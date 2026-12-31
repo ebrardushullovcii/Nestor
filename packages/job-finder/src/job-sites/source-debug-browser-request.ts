@@ -130,13 +130,13 @@ export function sourceDebugBrowserRequest(
       targetUrl.hostname,
       ...phaseStartingUrls.map((url) => new URL(url).hostname),
     ]),
-    siteInstructions: composeSourceDebugInstructions({
-      target: normalizedTarget,
+    siteInstructions: composeSourceDebugInstructions(
+      normalizedTarget,
       adapter,
       phase,
-      instructionArtifact: phaseInstructionArtifact,
+      phaseInstructionArtifact,
       phasePacket,
-    }),
+    ),
     toolUsageNotes: uniqueStrings([
       ...adapter.toolUsageNotes,
       "Prefer concise, high-confidence evidence over broad exploration.",

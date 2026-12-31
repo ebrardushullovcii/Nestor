@@ -9,19 +9,15 @@ import { splitCustomDiscoveryInstructions } from "./source-instructions";
 import { buildInstructionGuidance } from "./source-instruction-versions";
 import type { buildSourceDebugPhasePacket } from "./workspace-source-debug-helpers";
 
-export function composeSourceDebugInstructions({
-  target,
-  adapter,
-  phase,
-  instructionArtifact,
-  phasePacket,
-}: {
-  target: JobDiscoveryTarget;
-  adapter: ResolvedDiscoveryAdapter;
-  phase: SourceDebugPhase;
-  instructionArtifact: SourceInstructionArtifact | null;
-  phasePacket: ReturnType<typeof buildSourceDebugPhasePacket>;
-}): string[] {
+export function composeSourceDebugInstructions(
+  ...[target, adapter, phase, instructionArtifact, phasePacket]: [
+    target: JobDiscoveryTarget,
+    adapter: ResolvedDiscoveryAdapter,
+    phase: SourceDebugPhase,
+    instructionArtifact: SourceInstructionArtifact | null,
+    phasePacket: ReturnType<typeof buildSourceDebugPhasePacket>,
+  ]
+): string[] {
   const phaseInstructionsByPhase: Record<SourceDebugPhase, string[]> = {
     access_auth_probe: [
       "Determine whether the site can be accessed normally or whether login, consent, or a manual prerequisite blocks progress.",
