@@ -1,6 +1,6 @@
 import type { Locator } from "playwright";
 import type { ApplyWriteResult } from "@nestor/contracts";
-import { evaluatePresent } from "./present-control";
+
 import {
   COMBINED_CONTROL_RESULT_STATE_ARG,
   controlResultState,
@@ -8,6 +8,7 @@ import {
   readBaseControlResultState,
   type CombinedControlResultBundle,
 } from "./control-result-state";
+import { evaluatePresent } from "./present-control/evaluate-present";
 
 export interface TextControlMetadata {
   autocomplete: string;
@@ -156,8 +157,9 @@ function hasOwnListboxNearby(element: Element): boolean {
 // (~6KB) CDP eval. Only falls back to full combobox/listbox inspection when a
 // picker wrapper or own single-field listbox actually exists around this field.
 // eslint-disable-next-line @typescript-eslint/no-implied-eval
-const inspectAndReplaceEvaluator = (new Function(
-  `return async (element, arg) => {
+const inspectAndReplaceEvaluator = (
+  new Function(
+    `return async (element, arg) => {
     const input = element instanceof HTMLInputElement ? element : null;
     const metadata = {
       autocomplete: input?.autocomplete ?? "",
@@ -204,19 +206,21 @@ const inspectAndReplaceEvaluator = (new Function(
       rawValue,
     };
   }`,
-) as () => (
-  element: Element,
-  arg: {
-    text: string;
-    stateArg: typeof COMBINED_CONTROL_RESULT_STATE_ARG;
-  },
-) => Promise<InspectAndReplaceOutcome>)();
+  ) as () => (
+    element: Element,
+    arg: {
+      text: string;
+      stateArg: typeof COMBINED_CONTROL_RESULT_STATE_ARG;
+    },
+  ) => Promise<InspectAndReplaceOutcome>
+)();
 
 // Fixed in-package browser script combining text write, microtask flush, and
 // base control state capture into ONE lightweight CDP eval.
 // eslint-disable-next-line @typescript-eslint/no-implied-eval
-const replaceAndReadEvaluator = (new Function(
-  `return async (element, arg) => {
+const replaceAndReadEvaluator = (
+  new Function(
+    `return async (element, arg) => {
     (${applyTextReplacement.toString()})(element, arg.text);
     await Promise.resolve();
     const base = (${readBaseControlResultState.toString()})(element, arg.stateArg.listboxTriggerSelector);
@@ -239,17 +243,18 @@ const replaceAndReadEvaluator = (new Function(
       rawValue,
     };
   }`,
-) as () => (
-  element: Element,
-  arg: {
-    text: string;
-    stateArg: typeof COMBINED_CONTROL_RESULT_STATE_ARG;
-  },
-) => Promise<{
-  bundle: CombinedControlResultBundle | null;
-  needsExtendedState: boolean;
-  rawValue: string | null;
-}>)();
+  ) as () => (
+    element: Element,
+    arg: {
+      text: string;
+      stateArg: typeof COMBINED_CONTROL_RESULT_STATE_ARG;
+    },
+  ) => Promise<{
+    bundle: CombinedControlResultBundle | null;
+    needsExtendedState: boolean;
+    rawValue: string | null;
+  }>
+)();
 
 /**
  * Inspect metadata and, when the control is not a lookup combobox, replace its

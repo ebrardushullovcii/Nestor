@@ -1,12 +1,12 @@
 import type { DiscoveryRunResult, JobSource } from "@nestor/contracts";
-import {
-  DISCOVERY_BOT_CHECK_CHALLENGE_SELECTOR,
-  runAgentDiscoveryOnHands,
-  type DiscoveryPageApiReadResult,
-} from "../playwright-browser-runtime";
+import { DISCOVERY_BOT_CHECK_CHALLENGE_SELECTOR } from "../playwright-browser-runtime";
 import type { AgentDiscoveryOptions } from "../runtime-types";
 import type { CompanionCdpPage } from "./companion-cdp-page";
 import type { FrameWorld } from "./companion-tab";
+import {
+  runAgentDiscoveryOnHands,
+  type DiscoveryPageApiReadResult,
+} from "../runtime/discovery-on-hands";
 
 const COMPANION_PAGE_API_TIMEOUT_MS = 30_000;
 

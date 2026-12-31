@@ -2,12 +2,7 @@ import {
   isVerificationCodeControl,
   type RawApplyPage,
 } from "@nestor/contracts";
-import {
-  APPLY_PAGE_SELECTORS,
-  applyObservedControlEnrichment,
-  collectApplyDocumentSnapshot,
-  readApplySummaryRows,
-} from "../apply-page-mechanics";
+
 import {
   APPLICATION_FINAL_CONTROL_SELECTOR,
   type ApplicationFinalControlKind,
@@ -21,6 +16,10 @@ import { createListboxReader } from "../listbox-relation";
 import { pressableLabel } from "../pressable-label";
 import { visiblePageText } from "../visible-page-text";
 import type { CompanionTab, FrameWorld } from "./companion-tab";
+import { APPLY_PAGE_SELECTORS } from "../page-mechanics/selectors";
+import { collectApplyDocumentSnapshot } from "../page-mechanics/collect-document-snapshot";
+import { readApplySummaryRows } from "../page-mechanics/summary-rows";
+import { applyObservedControlEnrichment } from "../page-mechanics/observed-controls";
 
 export interface NativeControl {
   binding: string;
@@ -173,12 +172,16 @@ function capture(
           "_self",
       });
     });
-  const matchedControls = elements.filter((el) => el.matches(selectors.controls));
+  const matchedControls = elements.filter((el) =>
+    el.matches(selectors.controls),
+  );
   const customIndexes = page.controls
     .filter(
       (control) =>
         control.tagName !== "select" &&
-        !["checkbox", "radio", "file", "password"].includes(control.inputType) &&
+        !["checkbox", "radio", "file", "password"].includes(
+          control.inputType,
+        ) &&
         !["checkbox", "radio"].includes(control.role),
     )
     .map((control) => control.index);

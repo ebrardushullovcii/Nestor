@@ -1,7 +1,8 @@
 import { traceSafe } from "@nestor/core/run-trace";
 import type { Frame, Locator, Page, Request, Response } from "playwright";
 import { hasUnboundedOrNoBody } from "./network-response-shape";
-import { presentControl } from "./present-control";
+
+import { presentControl } from "./present-control/evaluate-present";
 
 /** Allow a visibly loading control to wait for a slow lookup on its frame. */
 export const LOOKUP_REQUEST_MAX_AGE_MS = 10_000;

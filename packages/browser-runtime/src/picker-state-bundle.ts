@@ -21,7 +21,8 @@ import {
   type ListboxFacts,
   type ListsBefore,
 } from "./listbox-relation";
-import { evaluatePresent } from "./present-control";
+
+import { evaluatePresent } from "./present-control/evaluate-present";
 
 export interface PreOpenPickerSnapshot {
   isNative: boolean;

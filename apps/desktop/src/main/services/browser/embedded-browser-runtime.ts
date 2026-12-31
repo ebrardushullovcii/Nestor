@@ -25,12 +25,12 @@ import {
 } from "@nestor/browser-runtime";
 import { describeApplicationPreparationProgress } from "@nestor/job-finder/application-preparation-progress";
 import { browserDisplayUrl } from "./browser-navigation";
+import type { EmbeddedBrowser } from "./embedded-browser";
+import { canReclaimWaitingForm } from "./waiting-form-memory";
 import type {
   ClaimAutomationPage,
   ClaimedAutomationTabs,
-  EmbeddedBrowser,
-} from "./embedded-browser";
-import { canReclaimWaitingForm } from "./waiting-form-memory";
+} from "./embedded/run-automation";
 
 // The same read the runtime runs through Playwright, run directly in one tab.
 const VISIBLE_ACCESS_SIGNALS_SCRIPT = `(${collectVisibleAccessSignals.toString()})()`;
@@ -481,7 +481,8 @@ export function withEmbeddedBrowserActivity(
                       parkPage: async (page) => {
                         // A popup or an auxiliary tab may be the last claim.
                         // Ask the bridge for this Page's exact native identity.
-                        const tabId = await browser.identifyAutomationPage(page);
+                        const tabId =
+                          await browser.identifyAutomationPage(page);
                         if (!tabId || !(await claimedTabs()).includes(tabId))
                           return null;
                         signal.throwIfAborted();
@@ -600,11 +601,16 @@ export function withEmbeddedBrowserActivity(
         options?.onlyIfSendPressed &&
         browser.applicationPageWithPerson(key) &&
         !browser.ownerHasSendEvidence(key)
-      ) return null;
+      )
+        return null;
       const page = await browser.readApplicationPageWithPerson(key);
       if (!page)
         return (
-          (await runtime.readApplicationPageWithPerson?.(source, key, options)) ?? null
+          (await runtime.readApplicationPageWithPerson?.(
+            source,
+            key,
+            options,
+          )) ?? null
         );
       // The person's read sees the page; the automation's read of the same
       // page also heard its upload requests. Carry the server's word on each
@@ -960,10 +966,11 @@ export function withEmbeddedBrowserActivity(
                 // Keep the newest paused forms within the person's waiting
                 // tab limit. Mixed forms depend on their original tab, and
                 // native forms need a spare tab to verify an exact refill.
-                const marked = isQuestionOnlyWait(result) &&
+                const marked =
+                  isQuestionOnlyWait(result) &&
                   !runtime.hasSavedApplicationForm?.(source, key)
-                  ? browser.markPreparedForm(key, { questionOnly: true })
-                  : browser.markPreparedForm(key);
+                    ? browser.markPreparedForm(key, { questionOnly: true })
+                    : browser.markPreparedForm(key);
                 if (!marked) {
                   applicationSources.delete(key);
                   applicationReclaimChecks.delete(key);
@@ -1023,11 +1030,14 @@ export function withEmbeddedBrowserActivity(
               },
               {
                 cleanupOnFinish: true,
-                ...(options.searchRequest?.sourceIds?.length === 1 && options.dedicatedPage
-                  ? { discoverySite: {
-                      id: Number(options.searchRequest.sourceIds[0]),
-                      label: options.siteLabel,
-                    } }
+                ...(options.searchRequest?.sourceIds?.length === 1 &&
+                options.dedicatedPage
+                  ? {
+                      discoverySite: {
+                        id: Number(options.searchRequest.sourceIds[0]),
+                        label: options.siteLabel,
+                      },
+                    }
                   : {}),
               },
             ),

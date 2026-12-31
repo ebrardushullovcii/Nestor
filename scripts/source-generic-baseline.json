@@ -3,7 +3,7 @@
   "entries": [
     {
       "rule": "import-direction:runtime-to-agent-import",
-      "file": "packages/browser-runtime/src/playwright-browser-runtime.ts",
+      "file": "packages/browser-runtime/src/runtime/browser-agent.ts",
       "context": "@nestor/browser-agent",
       "hash": "8b10284483d2810e7af9dc7d4bca047c3c3000734792733c329d229bb2447c0f",
       "count": 1

@@ -10,7 +10,8 @@ import {
 import type { Locator } from "playwright";
 import { collectCustomComboboxStates } from "./custom-combobox-state";
 import { withListboxReader } from "./listbox-relation";
-import { evaluatePresent } from "./present-control";
+
+import { evaluatePresent } from "./present-control/evaluate-present";
 
 const LISTBOX_PLACEHOLDER =
   /^(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an? (?:option|answer|value|item)))?)?[\s.…]*$/iu;
@@ -209,7 +210,8 @@ const compileCombinedControlResultState = new Function(
   target: Element,
   arg: { listboxTriggerSelector: string; listboxMark: string },
 ) => CombinedControlResultBundle;
-export const readCombinedControlResultState = compileCombinedControlResultState();
+export const readCombinedControlResultState =
+  compileCombinedControlResultState();
 
 export function finalizeControlResultState(
   bundle: CombinedControlResultBundle | null | undefined,
@@ -271,7 +273,8 @@ export function finalizeControlResultState(
   ]
     .map((candidate) => candidate.replace(/\s+/gu, " ").trim())
     .filter(
-      (candidate) => candidate.length > 0 && !LISTBOX_PLACEHOLDER.test(candidate),
+      (candidate) =>
+        candidate.length > 0 && !LISTBOX_PLACEHOLDER.test(candidate),
     );
   const selectedLabel = labelCandidates[0];
   if (selectedLabel && !result.selectedOptions?.length) {

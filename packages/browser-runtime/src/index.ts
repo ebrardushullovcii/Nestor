@@ -17,9 +17,7 @@ export type {
   BrowserVisualSnapshotRequest,
 } from "@nestor/contracts";
 
-export {
-  createCatalogBrowserSessionRuntime,
-} from "./catalog-browser-session-runtime";
+export { createCatalogBrowserSessionRuntime } from "./catalog-browser-session-runtime";
 
 export {
   applicationSiteKey,
@@ -47,12 +45,12 @@ export {
   type ObserveApplicationFormOptions,
 } from "./application-submission-browser-hands";
 
+export { createBrowserAgentRuntime } from "./playwright-browser-runtime";
 export {
-  createBrowserAgentRuntime,
   type BrowserAgentRuntimeOptions,
   type JobPageExtractor,
   type JobPageExtractionInput,
-} from "./playwright-browser-runtime";
+} from "./runtime/runtime-options";
 
 export {
   buildPreparationResult,
@@ -69,12 +67,14 @@ export {
 
 export {
   createPlaywrightApplyPageMechanics,
-  readRawApplyPage,
-  APPLY_PAGE_SELECTORS,
-  collectApplyDocumentSnapshot,
-  APPLY_ACTION_SELECTOR,
   APPLY_CONTROL_SELECTOR,
 } from "./apply-page-mechanics";
+export { readRawApplyPage } from "./page-mechanics/read-page";
+export { collectApplyDocumentSnapshot } from "./page-mechanics/collect-document-snapshot";
+export {
+  APPLY_PAGE_SELECTORS,
+  APPLY_ACTION_SELECTOR,
+} from "./page-mechanics/selectors";
 
 export {
   PREPARED_FORM_FIELDS_SELECTOR,

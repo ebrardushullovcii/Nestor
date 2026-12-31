@@ -17,16 +17,15 @@ import {
   describePressReceipt,
   type PressReceipt,
 } from "./press-receipt";
-import { clickPresent, evaluatePresent } from "./present-control";
+import { clickPresent } from "./present-control";
 import { readVisibleText } from "./visible-page-text";
-import {
-  actionLocator,
-  readRawApplyPage,
-  createPlaywrightApplyPageMechanics,
-} from "./apply-page-mechanics";
+import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
 import { watchPageSelfLimits } from "./self-limit-page";
 import { activeTaskPage, rememberTaskSendPage } from "./task-page-tabs";
 import { pageTraceIsPrivate } from "./trace-page";
+import { readRawApplyPage } from "./page-mechanics/read-page";
+import { actionLocator } from "./page-mechanics/locators";
+import { evaluatePresent } from "./present-control/evaluate-present";
 
 export const APPLICATION_FINAL_CONTROL_SELECTOR =
   "button, input[type='submit'], input[type='image']";

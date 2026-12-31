@@ -1,5 +1,6 @@
 import type { Locator } from "playwright";
-import { evaluatePresent } from "./present-control";
+
+import { evaluatePresent } from "./present-control/evaluate-present";
 
 /** Search queries only, never guesses at alternative answers. */
 export function shorterPickerSearches(label: string): string[] {

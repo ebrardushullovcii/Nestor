@@ -1,7 +1,8 @@
 import type { Locator } from "playwright";
 import type { ApplyWriteResult } from "@nestor/contracts";
-import { presentControl } from "./present-control";
+
 import { controlResultState } from "./control-result-state";
+import { presentControl } from "./present-control/evaluate-present";
 
 /** Browser input emits keydown, keypress, input and keyup, in character order. */
 export async function typeFieldKeys(
