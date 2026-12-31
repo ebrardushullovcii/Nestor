@@ -3,7 +3,7 @@ import type {
   AssistantMessagePart,
 } from "@nestor/contracts";
 import type { ConversationTool } from "@nestor/agent-runtime";
-import { JobPostingSchema } from "@nestor/contracts";
+import { resolvePageJobReferences } from "./page-job-references";
 import type { z, ZodTypeAny } from "zod";
 import type {
   AssistantHandleStore,
@@ -240,69 +240,6 @@ export interface AssistantToolOutputs {
   touched: AssistantEntityRef[];
 }
 
-const PAGE_JOB_ITEM_ID = /^page_job_/u;
-
-/**
- * A job read off a page (identified within its collected set) handed to
- * a tool that works on saved jobs is the person's own pick of that job. It is
- * saved (merged with the saved job when it is the same one) and its saved id
- * used, instead of the step failing as an unknown job until the model finds
- * save_page_jobs on its own.
- */
-async function resolvePageJobReferences(
-  toolName: string,
-  record: Record<string, unknown>,
-  context: AssistantToolContext,
-): Promise<void> {
-  if (toolName === "save_page_jobs" || toolName === "collect_page_jobs") {
-    return;
-  }
-  const isPageItem = (value: unknown): value is string =>
-    typeof value === "string" && PAGE_JOB_ITEM_ID.test(value);
-  const jobIds: unknown[] = Array.isArray(record.jobIds) ? record.jobIds : [];
-  if (!isPageItem(record.jobId) && !jobIds.some(isPageItem)) return;
-  const pageSets = (await context.session.listResultSets()).filter(
-    (set) => set.kind === "page_jobs",
-  );
-  const savedIdByItem = new Map<string, string>();
-  const resolve = async (itemId: string): Promise<string> => {
-    const known = savedIdByItem.get(itemId);
-    if (known) return known;
-    const matches = pageSets.filter((set) => set.itemIds.includes(itemId));
-    // Older conversations may contain duplicate positional ids. Never guess
-    // which collection an ambiguous reference meant.
-    if (matches.length !== 1) return itemId;
-    const set = matches[0]!;
-    const posting = JobPostingSchema.safeParse(
-      set.pageItems[set.itemIds.indexOf(itemId)],
-    );
-    if (!posting.success) return itemId;
-    context.session.assertCurrent();
-    const saved = await context.ports.savePageJobs({
-      postings: [posting.data],
-      pageUrl: set.pageUrl ?? "about:blank",
-    });
-    const savedId = saved.ids[0]?.toString();
-    if (!savedId) return itemId;
-    // Only ids saved from a verified collected posting become grant targets.
-    await context.session.createResultSet({
-      kind: "jobs",
-      label: "Saved from the page",
-      itemIds: [savedId],
-      source: "page_collection",
-    });
-    savedIdByItem.set(itemId, savedId);
-    return savedId;
-  };
-  if (isPageItem(record.jobId)) record.jobId = await resolve(record.jobId);
-  if (jobIds.some(isPageItem)) {
-    record.jobIds = await Promise.all(
-      jobIds.map((value) => (isPageItem(value) ? resolve(value) : value)),
-    );
-  }
-  if (savedIdByItem.size > 0) context.ports.publishWorkspaceUpdate();
-}
-
 /**
  * Wraps a definition into a conversation tool: validation, error kinds, and
  * the parts it adds to the reply. The executor never sees raw JSON.
@@ -387,62 +324,10 @@ export function toConversationTool(
           detail: result.summary,
           at,
         });
-        if (result.endTurn) {
-          // A question for the person ends the turn; their answer starts the next.
-          return {
-            kind: "stop",
-            reason: result.endTurn.reason,
-            data: result.data,
-          };
-        }
-        if (
-          complete &&
-          result.canFinish &&
-          (!result.status || result.status === "done")
-        ) {
-          return {
-            kind: "finish",
-            finish: {
-              reason: result.summary,
-              output: renderResult(result, context.session.handles),
-              stuck: false,
-              needsPerson: false,
-              data: {},
-            },
-          };
-        }
-        return {
-          kind: "ok",
-          content: renderResult(
-            result,
-            context.session.handles,
-            definition.effect === "read"
-              ? context.session.readPageChars
-              : undefined,
-          ),
-          ...(result.images ? { images: result.images } : {}),
-          progress: definition.effect !== "read",
-          status: result.status ?? "done",
-        };
+        return conversationToolOutcome(result, definition, context, complete);
       } catch (error) {
         if (context.session.signal.aborted) throw error;
-        const toolError =
-          error instanceof AssistantToolError
-            ? error
-            : new AssistantToolError(
-                /stale|changed since|conflict/iu.test(
-                  error instanceof Error ? error.message : "",
-                )
-                  ? "stale_revision"
-                  : /not found|unknown/iu.test(
-                        error instanceof Error ? error.message : "",
-                      )
-                    ? "not_found"
-                    : "transient",
-                error instanceof Error
-                  ? error.message.slice(0, 600)
-                  : "The step failed.",
-              );
+        const toolError = normalizeToolError(error);
         outputs.activity.push({
           toolName: definition.name,
           label,
@@ -465,4 +350,66 @@ export function argText(value: unknown): string {
   return typeof value === "string" || typeof value === "number"
     ? String(value)
     : "";
+}
+
+function normalizeToolError(error: unknown) {
+  return error instanceof AssistantToolError
+    ? error
+    : new AssistantToolError(
+        /stale|changed since|conflict/iu.test(
+          error instanceof Error ? error.message : "",
+        )
+          ? "stale_revision"
+          : /not found|unknown/iu.test(
+                error instanceof Error ? error.message : "",
+              )
+            ? "not_found"
+            : "transient",
+        error instanceof Error
+          ? error.message.slice(0, 600)
+          : "The step failed.",
+      );
+}
+
+function conversationToolOutcome(
+  result: AssistantToolResult,
+  definition: AssistantToolDefinition,
+  context: AssistantToolContext,
+  complete: boolean,
+): Awaited<ReturnType<ConversationTool["execute"]>> {
+  if (result.endTurn) {
+    // A question for the person ends the turn; their answer starts the next.
+    return {
+      kind: "stop",
+      reason: result.endTurn.reason,
+      data: result.data,
+    };
+  }
+  if (
+    complete &&
+    result.canFinish &&
+    (!result.status || result.status === "done")
+  ) {
+    return {
+      kind: "finish",
+      finish: {
+        reason: result.summary,
+        output: renderResult(result, context.session.handles),
+        stuck: false,
+        needsPerson: false,
+        data: {},
+      },
+    };
+  }
+  return {
+    kind: "ok",
+    content: renderResult(
+      result,
+      context.session.handles,
+      definition.effect === "read" ? context.session.readPageChars : undefined,
+    ),
+    ...(result.images ? { images: result.images } : {}),
+    progress: definition.effect !== "read",
+    status: result.status ?? "done",
+  };
 }

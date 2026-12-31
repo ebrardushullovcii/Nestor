@@ -13,7 +13,7 @@ import {
   type ProfileCopilotPatchOperation,
 } from "@nestor/contracts";
 import { z } from "zod";
-import { plainFieldName } from "../prompt";
+import { plainFieldName } from "../profile-field-labels";
 import { profileProposalPreview } from "../proposal-preview";
 import {
   AssistantToolError,
