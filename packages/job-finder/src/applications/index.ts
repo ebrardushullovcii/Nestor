@@ -8,12 +8,12 @@ export {
 
 export { describeSavedFormAnswer } from "../applying/questions";
 export { createNeedsYouCommandRunner } from "./needs-you-commands";
+export { isReadyJobResumeIdentity } from "../applying/ready-job-resume";
 export {
   loadOriginalResumeBytes,
-  isReadyJobResumeIdentity,
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
-} from "../applying/resume-artifacts";
+} from "../applying/resume-file-identity";
 export {
   reopenConfirmedSend,
   REOPENED_FOR_CHECK_REASON,
@@ -36,8 +36,8 @@ export {
   readPreparedApplicationSnapshot,
   stripPreparedSnapshotCheckpoints,
   toFormReplayPreparedSnapshot,
-  verifyPreparedResumeArtifact,
   type PreparedTabLivenessProbe,
 } from "../applying/prepared-application-snapshot";
+export { verifyPreparedResumeArtifact } from "../applying/prepared-resume-artifact";
 // The job's own letter in Shortlisted, by the writer Apply's letters use.
 export { writeJobCoverLetter } from "../applying/agent-application-preparation";

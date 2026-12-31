@@ -15,7 +15,7 @@ import type {
   ApplicationSubmissionRuntimeInput,
   ApplicationSubmissionRuntimeResult,
 } from "./application-submission-runtime";
-import type { SyntheticSubmissionAuthorityRepository } from "./application-submission-orchestrator";
+import type { SyntheticSubmissionAuthorityRepository } from "./submission-records-and-results";
 import { currentSendOutcomes } from "./current-send-outcomes";
 
 /** Carries an explicit model send decision into the durable send path. */
@@ -221,26 +221,31 @@ export function describeSubmissionOutcome(input: {
         reason: input.result.outcome?.browserAction?.reason ?? null,
         siteLabel: input.siteLabel,
       });
-    default: {
-      // Say why. A bare "did not send" left the person, and the developer,
-      // guessing which check refused; the orchestrator always knows.
-      const why =
-        "detail" in input.result && typeof input.result.detail === "string"
-          ? input.result.detail.trim()
-          : "";
-      const reason =
-        "reason" in input.result && typeof input.result.reason === "string"
-          ? input.result.reason.replace(/_/gu, " ")
-          : "";
-      return {
-        summary: reason
-          ? `Not sent: ${reason}`
-          : "Not sent: Job Finder stopped before sending",
-        detail: `Job Finder did not send this application to ${input.siteLabel}, and nothing on the site was changed.${reason ? ` It stopped because: ${reason}.` : ""}${why ? ` ${why}` : ""}`,
-        nextActionLabel: "Open the application and finish it",
-      };
-    }
+    default:
+      return describeBlockedSubmission(input);
   }
+}
+
+function describeBlockedSubmission(
+  input: Parameters<typeof describeSubmissionOutcome>[0],
+) {
+  // Say why. A bare "did not send" left the person, and the developer,
+  // guessing which check refused; the orchestrator always knows.
+  const why =
+    "detail" in input.result && typeof input.result.detail === "string"
+      ? input.result.detail.trim()
+      : "";
+  const reason =
+    "reason" in input.result && typeof input.result.reason === "string"
+      ? input.result.reason.replace(/_/gu, " ")
+      : "";
+  return {
+    summary: reason
+      ? `Not sent: ${reason}`
+      : "Not sent: Job Finder stopped before sending",
+    detail: `Job Finder did not send this application to ${input.siteLabel}, and nothing on the site was changed.${reason ? ` It stopped because: ${reason}.` : ""}${why ? ` ${why}` : ""}`,
+    nextActionLabel: "Open the application and finish it",
+  };
 }
 
 /**

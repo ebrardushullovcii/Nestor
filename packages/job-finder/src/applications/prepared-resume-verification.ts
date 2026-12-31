@@ -1,7 +1,5 @@
-import {
-  readPreparedApplicationSnapshot,
-  verifyPreparedResumeArtifact,
-} from "../applying/prepared-application-snapshot";
+import { readPreparedApplicationSnapshot } from "../applying/prepared-application-snapshot";
+import { verifyPreparedResumeArtifact } from "../applying/prepared-resume-artifact";
 import type {
   ApplicationResumeArtifact,
   ApplicationRow,
