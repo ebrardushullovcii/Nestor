@@ -60,7 +60,7 @@ function displayText(value: string) {
   return value.replace(/https?:\/\/\S+/giu, "").trim();
 }
 
-function indexHistory(sites: JobSitesStore): IndexedLead[] {
+function collectLandingPageJobs(sites: JobSitesStore) {
   const byUrl = new Map<string, Map<number, Job>>();
   for (const row of sites.sourceLeadHistory()) {
     const { jobId, title, company, location, fitScore } = row;
@@ -84,6 +84,12 @@ function indexHistory(sites: JobSitesStore): IndexedLead[] {
       byUrl.set(url, jobs);
     }
   }
+
+  return byUrl;
+}
+
+function indexHistory(sites: JobSitesStore): IndexedLead[] {
+  const byUrl = collectLandingPageJobs(sites);
 
   // Resolve each distinct landing page once, using the same saved-site
   // index and alias identity as the recommendation card.
