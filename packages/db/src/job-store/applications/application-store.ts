@@ -77,7 +77,7 @@ import {
   type PriorPostingSendMatch,
 } from "../sends/posting-send-ledger";
 import { createProfileStore } from "../profile/profile-store";
-import { toFilterSql } from "../jobs/job-list";
+
 import {
   activeEmployerTasks,
   createNeedsYouStore,
@@ -157,6 +157,7 @@ import {
   RECEIPT_CHECK_PENDING,
   employerMailAfterSend,
 } from "../status/application-row-sql";
+import { toFilterSql } from "../jobs/job-list-filter";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
   "Application stopped with an unrecorded error before completion.";

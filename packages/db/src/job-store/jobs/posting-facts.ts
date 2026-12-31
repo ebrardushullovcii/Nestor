@@ -258,26 +258,7 @@ export function addPostingRow(
     facts.boards.add(row.url.toLowerCase());
     facts.listings.add(row.url.trim().toLowerCase());
   }
-  if (row.apply_url) {
-    const target = employerApplyTarget(row.url, row.apply_url);
-    const applyReq = isNonPostingApplyUrl(row.apply_url)
-      ? null
-      : extractUrlRequisitionId(row.apply_url);
-    if (applyReq) facts.formRequisitionIds.add(applyReq.id);
-    if (target) {
-      facts.targets.add(target);
-      if (
-        applyReq &&
-        (applyReq.explicitAtsParam ||
-          !isBoardRedirect(row.apply_url, boardListings))
-      )
-        facts.requisitionIds.add(applyReq.id);
-    }
-    const portal = offBoardApplyPortal(row.url, row.apply_url);
-    if (portal) facts.portals.add(portal);
-    const portalPostingKey = offBoardPortalPostingKey(row.url, row.apply_url);
-    if (portalPostingKey) facts.portalPostingKeys.add(portalPostingKey);
-  }
+  addPostingForm(row, facts, boardListings);
 }
 
 // Keep the listing separate from the off-board form. A board's own apply
@@ -386,4 +367,31 @@ export function postingFactsForMatch(
     }
   }
   return { ...base, targets, sent };
+}
+
+function addPostingForm(
+  row: { url: string; apply_url: string | null },
+  facts: PostingFacts,
+  boardListings: readonly string[],
+) {
+  if (row.apply_url) {
+    const target = employerApplyTarget(row.url, row.apply_url);
+    const applyReq = isNonPostingApplyUrl(row.apply_url)
+      ? null
+      : extractUrlRequisitionId(row.apply_url);
+    if (applyReq) facts.formRequisitionIds.add(applyReq.id);
+    if (target) {
+      facts.targets.add(target);
+      if (
+        applyReq &&
+        (applyReq.explicitAtsParam ||
+          !isBoardRedirect(row.apply_url, boardListings))
+      )
+        facts.requisitionIds.add(applyReq.id);
+    }
+    const portal = offBoardApplyPortal(row.url, row.apply_url);
+    if (portal) facts.portals.add(portal);
+    const portalPostingKey = offBoardPortalPostingKey(row.url, row.apply_url);
+    if (portalPostingKey) facts.portalPostingKeys.add(portalPostingKey);
+  }
 }

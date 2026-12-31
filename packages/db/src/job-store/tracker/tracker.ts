@@ -47,7 +47,6 @@ import { applicationSendReviews } from "../sends/application-send-review";
 import { modelWaitFor } from "../status/application-model-waits";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 
-import { countScheduleUpcoming, jobTextFilterSql } from "../jobs/job-list";
 import { fixedPlan } from "../shared/statements";
 import { createRowUndo } from "../shared/row-undo";
 import {
@@ -80,6 +79,8 @@ import {
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import { RECEIPT_CHECK_AT } from "../status/application-row-sql";
+import { jobTextFilterSql } from "../jobs/job-text-query";
+import { countScheduleUpcoming } from "../jobs/job-stage-counts";
 
 const DAY_MS = 86_400_000;
 

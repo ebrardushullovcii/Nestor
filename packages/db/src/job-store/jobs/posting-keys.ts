@@ -75,6 +75,37 @@ export function keysOf(job: FoundJob): JobKeys {
     normalizeUrl(job.applyUrl) !== listing
       ? normalizeUrl(job.applyUrl)
       : null);
+  const { requisitionIds, formOnlyRequisitionIds } = postingRequisitionKeys({
+    job,
+    ownEmployerUrl,
+    offBoardTarget,
+    hasAtsFact,
+  });
+  return {
+    strong,
+    listingUrls,
+    requisitionIds,
+    formOnlyRequisitionIds,
+    facts: factsKey(job),
+    role: rolePrefix(job.company, job.title),
+    target,
+    site: siteOf(job.url),
+  };
+}
+
+export type KeyMatch = {
+  job_id: number;
+  stage: JobStage;
+  found_by: string | null;
+};
+
+function postingRequisitionKeys(input: {
+  job: FoundJob;
+  ownEmployerUrl: boolean;
+  offBoardTarget: string | null;
+  hasAtsFact: boolean;
+}) {
+  const { job, ownEmployerUrl, offBoardTarget, hasAtsFact } = input;
   const requisitionIds = new Set<string>();
   const formRequisitionIds = new Set<string>();
   const addUrlReq = (
@@ -109,20 +140,5 @@ export function keysOf(job: FoundJob): JobKeys {
     if (!requisitionIds.has(id)) formOnlyRequisitionIds.add(id);
     requisitionIds.add(id);
   }
-  return {
-    strong,
-    listingUrls,
-    requisitionIds,
-    formOnlyRequisitionIds,
-    facts: factsKey(job),
-    role: rolePrefix(job.company, job.title),
-    target,
-    site: siteOf(job.url),
-  };
+  return { requisitionIds, formOnlyRequisitionIds };
 }
-
-export type KeyMatch = {
-  job_id: number;
-  stage: JobStage;
-  found_by: string | null;
-};

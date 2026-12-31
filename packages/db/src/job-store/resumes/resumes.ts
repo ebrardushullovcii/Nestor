@@ -19,7 +19,6 @@ import {
 } from "@nestor/contracts";
 
 import { fixedPlan, type Statements } from "../shared/statements";
-import { toFilterSql } from "../jobs/job-list";
 
 import { syncListingCardRecordFingerprint } from "../jobs/listing-card-evidence";
 import {
@@ -52,6 +51,7 @@ import {
 import type { JobStore } from "../shared/store";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 import { FIT_LOCKED_JOB } from "../fit/fit-rules";
+import { toFilterSql } from "../jobs/job-list-filter";
 
 export {
   profileDataDirectory,

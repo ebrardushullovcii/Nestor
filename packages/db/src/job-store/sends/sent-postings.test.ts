@@ -16,7 +16,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { createApplicationStore } from "../applications/application-store";
-import { findSentJobsByRecordedUrl } from "../jobs/found-jobs";
+
 import { approveOriginalResumesForTests, resetJobStore } from "../job-store";
 import { createSendGuards } from "../applications/send-guards";
 import { createStatements } from "../shared/statements";
@@ -27,6 +27,7 @@ import {
 } from "./sent-postings";
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
+import { findSentJobsByRecordedUrl } from "../jobs/found-job-identity";
 
 function posting(overrides: Partial<FoundJob>): FoundJob {
   return {

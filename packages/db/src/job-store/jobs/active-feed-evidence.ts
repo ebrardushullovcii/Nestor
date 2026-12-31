@@ -103,19 +103,7 @@ export function recordActiveFeedRead(
       }
     }
 
-    let existingEvidence: ActiveFeedEvidence | undefined;
-    try {
-      const parsed: unknown = JSON.parse(info.factsJson);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const candidate = (parsed as Record<string, unknown>)
-          .activeFeedEvidence;
-        if (candidate && typeof candidate === "object") {
-          existingEvidence = candidate as ActiveFeedEvidence;
-        }
-      }
-    } catch {
-      existingEvidence = undefined;
-    }
+    const { existingEvidence } = readActiveFeedEvidence(info);
 
     const nextEvidence: ActiveFeedEvidence = present
       ? {
@@ -159,4 +147,26 @@ export function recordActiveFeedRead(
   }
 
   return { seenJobIds, absentJobIds, changedJobIds };
+}
+
+function readActiveFeedEvidence(info: {
+  urls: string[];
+  sourceLabel: string;
+  maxSeenAt: number;
+  factsJson: string;
+}) {
+  let existingEvidence: ActiveFeedEvidence | undefined;
+  try {
+    const parsed: unknown = JSON.parse(info.factsJson);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const candidate = (parsed as Record<string, unknown>).activeFeedEvidence;
+      if (candidate && typeof candidate === "object") {
+        existingEvidence = candidate as ActiveFeedEvidence;
+      }
+    }
+  } catch {
+    existingEvidence = undefined;
+  }
+
+  return { existingEvidence };
 }

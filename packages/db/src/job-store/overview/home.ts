@@ -15,11 +15,6 @@ import {
   type TrackerStatus,
 } from "@nestor/contracts";
 
-import {
-  SCHEDULE_NOT_PASSED_SQL,
-  readStageCounts,
-  scheduleNotPassedParams,
-} from "../jobs/job-list";
 import { readNeedsYouWorkload } from "../needs-you/needs-you-bulk";
 import { createResumeStore } from "../resumes/resumes";
 import {
@@ -34,6 +29,11 @@ import {
 import { createTrackerStore, SCHEDULE_NEEDS_A_DATE } from "../tracker/tracker";
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
+import {
+  SCHEDULE_NOT_PASSED_SQL,
+  readStageCounts,
+  scheduleNotPassedParams,
+} from "../jobs/job-stage-counts";
 
 const DAY_MS = 86_400_000;
 /** Interviews and reminders this far ahead show on Home. */

@@ -15,13 +15,7 @@ import { writeFoundJobs } from "./jobs/found-jobs";
 import { recordActiveFeedRead } from "./jobs/active-feed-evidence";
 import { normalizeSyncedEmployerLocation } from "./postings/listing-text-normalize";
 import { postingNumberLinks } from "./postings/posting-numbers";
-import {
-  countJobs,
-  getJob,
-  listJobs,
-  readStageCounts,
-  searchPaletteJobs,
-} from "./jobs/job-list";
+import { countJobs, listJobs } from "./jobs/job-list";
 import { readFitHistory, recordFitChange } from "./fit/fit-history";
 import { selectedFitIds } from "./jobs/selected-fit";
 import {
@@ -69,17 +63,9 @@ import {
 } from "./jobs/listing-card-evidence";
 import {
   backgroundFitJobIds,
-  deferredFitCount,
   syncFitContext,
-  fitCounts,
   fitSummary,
-  hasSavedJobsToRescore,
-  previewSavedJobsRescore,
-  queueSavedJobsRescore,
-  registerFitCountsCache,
-  releaseFitCountsCache,
   restoreAgeHidden,
-  restoreAgeHiddenUrls,
   migrateHideOwners,
   requestDeferredFits,
   unscoredJobIds,
@@ -108,6 +94,21 @@ import {
   readVersion,
   addMissingColumns,
 } from "./schema/open-database";
+import { readStageCounts } from "./jobs/job-stage-counts";
+import { getJob } from "./jobs/job-detail";
+import { searchPaletteJobs } from "./jobs/job-palette";
+import {
+  hasSavedJobsToRescore,
+  previewSavedJobsRescore,
+  queueSavedJobsRescore,
+} from "./fit/fit-rescore";
+import {
+  deferredFitCount,
+  fitCounts,
+  registerFitCountsCache,
+  releaseFitCountsCache,
+  restoreAgeHiddenUrls,
+} from "./fit/fit-counts";
 
 /**
  * Builds the human-readable Hidden explanation for a Fit-confirmed blocked job

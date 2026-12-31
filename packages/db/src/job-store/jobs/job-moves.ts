@@ -1,7 +1,7 @@
 import type { JobSelection, JobStage, TriageStage } from "@nestor/contracts";
 
-import { toFilterSql } from "./job-list";
 import type { Statements } from "../shared/statements";
+import { toFilterSql } from "./job-list-filter";
 
 /**
  * Where triage may take a job from, by where it goes. An approved job can go
