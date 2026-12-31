@@ -6,10 +6,8 @@ import {
   ResumeDocumentBundleSchema,
 } from "@nestor/contracts";
 
-import {
-  createProfileWorkspace,
-  readProfileSetupState,
-} from "./job-store/profile-workspace/profile-workspace";
+import { createProfileWorkspace } from "./job-store/profile-workspace/profile-workspace";
+import { readProfileSetupState } from "./job-store/profile-workspace/profile-setup";
 import { createActivityControlStore } from "./job-store/shared/activity-control";
 import type { JobStore } from "./job-store/shared/store";
 

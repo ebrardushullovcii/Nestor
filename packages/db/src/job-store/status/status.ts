@@ -8,21 +8,17 @@ import {
   applicationLaneValues,
   applicationReasonValues,
   applyWaitOf,
-  emptyApplicationStatusCounts,
   isAiProviderAccessMessage,
   laneOfReason,
   type ApplicationLane,
   type ApplicationLaneStatus,
   type ApplicationReason,
-  type ApplicationStatusCounts,
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
 import {
-  applicationSendReviews,
   applicationSendReviewsAt,
   ledgerConfirmsSend,
-  type SendReview,
 } from "../sends/application-send-review";
 import type { Statements } from "../shared/statements";
 import {
@@ -30,6 +26,10 @@ import {
   SEND_REVIEW_VERSION_SQL,
 } from "../sends/send-review-sql";
 import { RECEIPT_CHECK_PENDING } from "./application-row-sql";
+import {
+  APPLICATION_AWAITS_APPROVAL,
+  HAS_APPLY_READY_RESUME,
+} from "./apply-readiness";
 
 /**
  * The one rule for where an application stands.
@@ -47,64 +47,6 @@ import { RECEIPT_CHECK_PENDING } from "./application-row-sql";
  */
 
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
-
-/** Whether the profile's default resume level resolves to Aggressive. */
-export const DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE = `(
-  COALESCE((SELECT resume_application_mode FROM profile_settings WHERE id = 1), 'tailored_per_job') <> 'original_resume'
-  AND COALESCE((SELECT tailoring_mode FROM profile_goals WHERE id = 1), 'balanced') = 'aggressive'
-)`;
-
-/**
- * An application (alias `a`, its job `j`) that keeps its questions or its
- * place in line until the person approves the Aggressive draft.
- */
-export const APPLICATION_AWAITS_APPROVAL = `CASE WHEN a.state IN ('queued', 'needs_you') AND j.stage IN ('shortlisted', 'resume')
-    THEN COALESCE((SELECT r.level='aggressive' AND (r.state<>'ready' OR r.approved_at IS NULL)
-      FROM resumes r WHERE r.job_id=a.job_id), ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE})
-    ELSE 0 END`;
-
-/**
- * The worker's own test for a job (alias `j`) it may pick up: Apply takes a
- * ready resume from either Shortlisted tab, including Original.
- * Aggressive resumes are the explicit owner-directed exception: they require
- * personal approval of the exact outgoing draft before Apply can queue or send
- * them, and cannot bypass review through on-demand generation.
- * When `writeResumesOnShortlist` is off (0), a shortlisted job whose effective
- * level is Original, Light, or Tailored with no written resume yet (or a queued
- * one) is also claimable so Apply can verify the live posting first and
- * generate the resume on demand.
- */
-export const HAS_APPLY_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND (
-  EXISTS (
-    SELECT 1 FROM resumes r
-    WHERE r.job_id = j.id
-      AND r.state = 'ready'
-      AND (r.level <> 'aggressive' OR r.approved_at IS NOT NULL)
-  )
-  OR (
-    COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0
-    AND NOT EXISTS (
-      SELECT 1 FROM resumes r
-      WHERE r.job_id = j.id
-        AND (
-          r.level = 'aggressive'
-          OR r.state = 'writing'
-          OR (r.state = 'failed' AND r.recoverable_read = 0)
-        )
-    )
-    AND (
-      EXISTS (SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.level <> 'aggressive')
-      OR NOT ${DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE}
-    )
-  )
-  OR EXISTS (
-    SELECT 1 FROM resumes r
-    WHERE r.job_id = j.id
-      AND r.state = 'failed'
-      AND r.recoverable_read = 1
-      AND r.level <> 'aggressive'
-  )
-)`;
 
 /**
  * The worker's own test for a waiting application (alias `a`) it may take up
@@ -199,7 +141,7 @@ const SEND_REVIEW = `_send_review(a.id, a.submission_outcome_id, ${SEND_REVIEW_V
  * The states whose sends the ledger reviews, for an application `a` with no
  * confirmed send on its own row.
  */
-const LEDGER_REVIEWS_APPLICATION = `a.submitted_at IS NULL AND a.state IN ${SEND_REVIEW_STATES_SQL}`;
+export const LEDGER_REVIEWS_APPLICATION = `a.submitted_at IS NULL AND a.state IN ${SEND_REVIEW_STATES_SQL}`;
 
 /**
  * What makes an application sent, for a tracker row `t` and its application
@@ -589,14 +531,14 @@ export function registerApplicationStatus(db: DatabaseSync, sql: Statements) {
   db.exec(VIEW_DDL);
 }
 
-interface StatusRecord {
+export interface StatusRecord {
   job_id: number;
   application_id: number | null;
   reason: ApplicationReason;
   archived: number;
 }
 
-function toStatus(
+export function toStatus(
   record: Pick<StatusRecord, "reason" | "archived">,
 ): ApplicationLaneStatus {
   // The words table is the contract: a reason it does not name is a defect
@@ -624,150 +566,4 @@ export function applicationStatusFrom(
     reason: reason as ApplicationReason,
     archived: archived ? 1 : 0,
   });
-}
-
-/** The status of each of these jobs' applications; jobs without one are left out. */
-export function readApplicationStatuses(
-  sql: Statements,
-  jobIds: readonly number[],
-): Map<number, ApplicationLaneStatus> {
-  const statuses = new Map<number, ApplicationLaneStatus>();
-  if (!jobIds.length) return statuses;
-  for (const record of sql(
-    `SELECT s.job_id, s.application_id, s.reason, s.archived
-     FROM ${APPLICATION_STATUS_VIEW} s
-     WHERE s.job_id IN (SELECT value FROM json_each(?))`,
-  ).all(JSON.stringify(jobIds)) as unknown as StatusRecord[])
-    statuses.set(record.job_id, toStatus(record));
-  return statuses;
-}
-
-/** A tracker status (alias column) that is not yet a sent stage. */
-const UNSENT_TRACKER_STATUS = "('applying', 'not_sent')";
-
-const confirmedByLedger = new WeakMap<
-  ReadonlyMap<number, SendReview>,
-  readonly number[]
->();
-
-/**
- * The applications whose confirmed send only the ledger holds, by the
- * ledger's own review: the same answer `_send_review` gives the rule.
- */
-function applicationsTheLedgerConfirms(sql: Statements): readonly number[] {
-  const reviews = applicationSendReviews(sql);
-  let ids = confirmedByLedger.get(reviews);
-  if (!ids) {
-    ids = [...reviews.values()]
-      .filter(ledgerConfirmsSend)
-      .map((review) => review.id);
-    confirmedByLedger.set(reviews, ids);
-  }
-  return ids;
-}
-
-/**
- * Every sent application, archived ones included: the "sent in all" Home
- * and the sidebar both show. Counted from the tracker's status index, plus
- * the sends the rule calls sent while the tracker row has not moved on: a
- * confirmed send on the row (an import from an earlier workspace can leave
- * one), and one that only the ledger holds yet.
- */
-export function countSentInAll(sql: Statements): number {
-  const { n } = sql(
-    `SELECT
-       (SELECT COUNT(*) FROM tracker WHERE status NOT IN ${UNSENT_TRACKER_STATUS})
-       + (SELECT COUNT(*) FROM applications a JOIN tracker t ON t.job_id = a.job_id
-          WHERE a.state = 'submitted' AND t.status IN ${UNSENT_TRACKER_STATUS}) AS n`,
-  ).get() as { n: number };
-  const confirmed = applicationsTheLedgerConfirms(sql);
-  if (!confirmed.length) return n;
-  return (
-    n +
-    (
-      sql(
-        `SELECT COUNT(*) AS n FROM applications a JOIN tracker t ON t.job_id = a.job_id
-         WHERE a.id IN (SELECT value FROM json_each(?))
-           AND ${LEDGER_REVIEWS_APPLICATION} AND t.status IN ${UNSENT_TRACKER_STATUS}`,
-      ).get(JSON.stringify(confirmed)) as { n: number }
-    ).n
-  );
-}
-
-/**
- * How many applications stand in each lane, and for each reason, read once.
- * Each number is named by what it counts and is the size of a list a screen
- * can open: `lanes.unconfirmed` is the Unconfirmed filter's rows,
- * `lanes.ready` the Ready ones, and so on.
- *
- * Sent applications are counted from the tracker's own stage counters, so
- * only unsent, unarchived rows are worked out: the read stays as fast with
- * thousands of sent or archived applications as with ten.
- */
-export function readApplicationLaneCounts(
-  sql: Statements,
-): Omit<ApplicationStatusCounts, "sentInAll"> {
-  const empty = emptyApplicationStatusCounts();
-  const counts = {
-    lanes: empty.lanes,
-    reasons: empty.reasons,
-    archived: empty.archived,
-  };
-  const { sent, archived } = sql(
-    `SELECT
-       (SELECT COALESCE(SUM(n), 0) FROM tracker_counts
-        WHERE status NOT IN ${UNSENT_TRACKER_STATUS}) AS sent,
-       (SELECT COUNT(*) FROM tracker WHERE archived_at IS NOT NULL) AS archived`,
-  ).get() as { sent: number; archived: number };
-  counts.lanes.sent = sent;
-  counts.archived = archived;
-  if (sent) counts.reasons.sent = sent;
-  for (const row of sql(
-    `SELECT s.reason, COUNT(*) AS n FROM ${APPLICATION_STATUS_VIEW} s
-     WHERE ${UNSENT_UNARCHIVED_STATUS}
-     GROUP BY s.reason`,
-  ).all() as unknown as { reason: ApplicationReason; n: number }[]) {
-    const { lane } = toStatus({ reason: row.reason, archived: 0 });
-    counts.lanes[lane] += row.n;
-    counts.reasons[row.reason] = (counts.reasons[row.reason] ?? 0) + row.n;
-  }
-  return counts;
-}
-
-/** Every count of applications by status: the lanes, and "sent in all". */
-export function readApplicationStatusCounts(
-  sql: Statements,
-): ApplicationStatusCounts {
-  return { ...readApplicationLaneCounts(sql), sentInAll: countSentInAll(sql) };
-}
-
-/**
- * The filled forms to send and the sends only the person can settle: the two
- * lanes Needs you lists beside its cards, counted by the same test its two
- * lists read (`applicationIsLiveInLane`).
- */
-export function countApplicationActions(sql: Statements): {
-  ready: number;
-  unconfirmed: number;
-} {
-  return sql(
-    `SELECT
-       (SELECT COUNT(*) FROM applications a WHERE ${applicationIsLiveInLane("ready")}) AS ready,
-       (SELECT COUNT(*) FROM applications a WHERE ${applicationIsLiveInLane("unconfirmed")}) AS unconfirmed`,
-  ).get() as { ready: number; unconfirmed: number };
-}
-
-/** The jobs whose application is in one of these lanes, archived ones left out. */
-export function jobIdsInLanes(
-  sql: Statements,
-  lanes: readonly ApplicationLane[],
-): number[] {
-  if (!lanes.length) return [];
-  return (
-    sql(
-      `SELECT s.job_id FROM ${APPLICATION_STATUS_VIEW} s
-       WHERE s.archived = 0 AND s.lane IN (SELECT value FROM json_each(?))
-       ORDER BY s.job_id`,
-    ).all(JSON.stringify(lanes)) as { job_id: number }[]
-  ).map((row) => row.job_id);
 }

@@ -4,7 +4,7 @@ import {
   type MoveJobsResult,
 } from "@nestor/contracts";
 import type { JobStore } from "../shared/store";
-import { countSentInAll } from "../status/status";
+
 import {
   countJobs,
   getJob,
@@ -18,6 +18,7 @@ import {
   writeUndo,
   type MoveOutcome,
 } from "./job-moves";
+import { countSentInAll } from "../status/application-status-reads";
 
 type JobListStore = Pick<
   JobStore,

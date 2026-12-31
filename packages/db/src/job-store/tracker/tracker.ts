@@ -54,7 +54,6 @@ import {
   APPLICATION_REASON_SQL,
   applicationStatusFrom,
   laneOfReasonSql,
-  readApplicationLaneCounts,
 } from "../status/status";
 import {
   applyReplyFindings,
@@ -80,6 +79,7 @@ import {
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import { RECEIPT_CHECK_AT } from "../status/application-row-sql";
+import { readApplicationLaneCounts } from "../status/application-status-reads";
 
 const DAY_MS = 86_400_000;
 

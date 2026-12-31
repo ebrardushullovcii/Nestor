@@ -11,14 +11,13 @@ import {
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
+import { APPLICATION_AWAITS_AI, APPLICATION_REASON_SQL } from "./status";
+import { STOPPED_WITHOUT_RECORDED_REASON } from "./application-row-sql";
 import {
-  APPLICATION_AWAITS_AI,
   APPLICATION_AWAITS_APPROVAL,
-  APPLICATION_REASON_SQL,
   DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
   HAS_APPLY_READY_RESUME,
-} from "./status";
-import { STOPPED_WITHOUT_RECORDED_REASON } from "./application-row-sql";
+} from "./apply-readiness";
 
 export {
   APPLICATION_AWAITS_AI,
@@ -99,6 +98,26 @@ export function registerShortlistReads(db: DatabaseSync) {
 const AGGRESSIVE_DRAFT_IS_NEWER = `(r.state = 'ready' AND r.level = 'aggressive' AND r.approved_at IS NULL
   AND (r.updated_at > a.updated_at OR j.stage_at > a.updated_at))`;
 
+/** An attempt that ended without sending: the resume often leads instead. */
+function shortlistStatusWhenNotSent(reason: ApplicationReason): string | null {
+  if (reason === "closed") return "'closed'";
+  // Apply cannot take this one up from Shortlisted: it leads on its own.
+  if (reason === "nothing_open") return "'stopped'";
+  // Each of these waits on the resume, which names what to do.
+  if (
+    reason === "approval_required" ||
+    reason === "resume_failed" ||
+    reason === "left_shortlist"
+  )
+    return null;
+  if (reason === "reported_not_sent")
+    return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready'
+          WHEN NOT ${AGGRESSIVE_DRAFT_IS_NEWER} THEN 'not_sent' END`;
+  if (reason === "failed" || reason === "checked_not_sent")
+    return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready' ELSE 'apply_failed' END`;
+  return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready' ELSE '~ended' END`;
+}
+
 /**
  * What a job's application says about its place in Shortlisted, read from
  * its status (status.ts): the work under way shows before the resume's own
@@ -128,22 +147,7 @@ function shortlistStatusOfApplication(
     case "ready":
       return "'ready'";
     case "not_sent":
-      if (reason === "closed") return "'closed'";
-      // Apply cannot take this one up from Shortlisted: it leads on its own.
-      if (reason === "nothing_open") return "'stopped'";
-      // Each of these waits on the resume, which names what to do.
-      if (
-        reason === "approval_required" ||
-        reason === "resume_failed" ||
-        reason === "left_shortlist"
-      )
-        return null;
-      if (reason === "reported_not_sent")
-        return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready'
-          WHEN NOT ${AGGRESSIVE_DRAFT_IS_NEWER} THEN 'not_sent' END`;
-      if (reason === "failed" || reason === "checked_not_sent")
-        return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready' ELSE 'apply_failed' END`;
-      return `CASE WHEN ${REAPPROVED_AFTER_STOP} THEN 'resume_ready' ELSE '~ended' END`;
+      return shortlistStatusWhenNotSent(reason);
   }
 }
 

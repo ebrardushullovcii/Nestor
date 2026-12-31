@@ -1,7 +1,7 @@
 import type { LaunchContext } from "@nestor/contracts";
 
 import { createPreferencesStore } from "./job-store/profile/preferences-store";
-import { readProfileSetupState } from "./job-store/profile-workspace/profile-workspace";
+import { readProfileSetupState } from "./job-store/profile-workspace/profile-setup";
 import type { JobStore } from "./job-store/shared/store";
 
 /** The first frame reads the same row stores as Profile and Settings. */

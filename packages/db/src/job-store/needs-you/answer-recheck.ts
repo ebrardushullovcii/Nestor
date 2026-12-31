@@ -16,7 +16,7 @@ import {
   readApplyingPermissions,
   withApplyingPermissionDefaults,
   type ApplyingPermissionsFact,
-} from "../profile/preferences-store";
+} from "../profile/applying-permissions";
 import { createProfileStore } from "../profile/profile-store";
 import { HAS_APPLY_READY_RESUME } from "../status/shortlist-status";
 import type { JobStore } from "../shared/store";

@@ -140,6 +140,12 @@ export const PROFILE_ITEMS_SCHEMA = `CREATE TABLE IF NOT EXISTS profile_items(id
 CREATE INDEX IF NOT EXISTS profile_items_page ON profile_items(scope,owner,field,position,id);
 CREATE INDEX IF NOT EXISTS profile_items_value ON profile_items(scope,field,value,owner);`;
 /** Stable rows, including repeated values. Adding one fact does not rewrite its siblings. */
+/** Which saved list of short texts: whose it is and what it is called. */
+export interface ItemList {
+  scope: string;
+  owner: string;
+  field: string;
+}
 export function createProfileItems(store: JobStore) {
   const read = (scope: string, owner: string, field: string) =>
     store
@@ -155,9 +161,7 @@ export function createProfileItems(store: JobStore) {
     values: (scope: string, owner: string, field: string) =>
       read(scope, owner, field).map((row) => row.value),
     patch(
-      scope: string,
-      owner: string,
-      field: string,
+      { scope, owner, field }: ItemList,
       values: readonly string[],
       expected?: readonly string[],
     ): boolean {
@@ -224,4 +228,43 @@ export function flattenLists(
       return [key, item];
     }),
   );
+}
+
+/** The same scalars with every missing one cleared, for a full replacement. */
+export const flattenCleared = (
+  value: unknown,
+  keys: readonly string[],
+): Fields =>
+  Object.fromEntries(
+    Object.entries(flatten(value, keys)).map(([key, item]) => [
+      key,
+      item ?? null,
+    ]),
+  );
+
+type ProfileItems = ReturnType<typeof createProfileItems>;
+
+export const readLists = (
+  items: ProfileItems,
+  scope: string,
+  keys: readonly string[],
+) =>
+  Object.fromEntries(
+    keys.map((field) => [field, items.values(scope, "1", field)]),
+  );
+
+/** Saves each named list that has a value; true when any of them changed. */
+export function patchLists(
+  items: ProfileItems,
+  scope: string,
+  lists: Record<string, readonly string[] | undefined>,
+  expected?: Record<string, readonly string[] | undefined>,
+): boolean {
+  let changed = false;
+  for (const [field, value] of Object.entries(lists))
+    if (value !== undefined)
+      changed =
+        items.patch({ scope, owner: "1", field }, value, expected?.[field]) ||
+        changed;
+  return changed;
 }

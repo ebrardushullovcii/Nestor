@@ -15,10 +15,8 @@ import { readPersonalWorkspaceState } from "../../personal-workspace-reader";
 import { createApplicationStore } from "../applications/application-store";
 import { rebaseStoredDocumentPaths } from "./document-paths";
 import { createProfileStore, createResumeStore } from "../job-store";
-import {
-  createProfileWorkspace,
-  readProfileSetupState,
-} from "../profile-workspace/profile-workspace";
+import { createProfileWorkspace } from "../profile-workspace/profile-workspace";
+import { readProfileSetupState } from "../profile-workspace/profile-setup";
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
 import { isForeignOsAbsolutePath } from "./path-text";

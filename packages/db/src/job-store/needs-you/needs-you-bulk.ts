@@ -70,7 +70,6 @@ import {
   APPLICATION_NOT_ARCHIVED,
   NEEDS_YOU_ITEM_IS_OPEN_WORK,
   liveApplicationWaitsOnItem,
-  countApplicationActions,
 } from "../status/status";
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
@@ -81,6 +80,7 @@ import {
   toTask,
   type Task,
 } from "./needs-you-task";
+import { countApplicationActions } from "../status/application-status-reads";
 
 const SKIPPED_IN_NEEDS_YOU = "Skipped in Needs you.";
 /** A standing fact line for a question the person chose not to answer. */

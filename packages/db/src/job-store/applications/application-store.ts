@@ -120,7 +120,6 @@ import {
   ACCESS_RETRY_IS_READY,
   applicationIsLiveInLane,
   applicationStatusFrom,
-  readApplicationStatuses,
 } from "../status/status";
 import {
   effectiveLedgerOutcomes,
@@ -156,6 +155,7 @@ import {
 import { profileDataDirectory } from "../documents/profile-folder";
 import { rebaseResumePdfPath } from "../documents/rebase-path";
 import { rebaseApplicationResumeArtifacts } from "../documents/rebase-application-rows";
+import { readApplicationStatuses } from "../status/application-status-reads";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
   "Application stopped with an unrecorded error before completion.";
