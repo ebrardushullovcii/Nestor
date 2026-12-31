@@ -18,10 +18,6 @@ import {
   sanitizeDurableMailboxEvidence,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import {
-  profileDataDirectory,
-  rebaseResumePdfPath,
-} from "../documents/document-paths";
 
 import { recordSendAtConfirmation } from "../sends/send-records";
 import type { JobStore } from "../shared/store";
@@ -31,6 +27,8 @@ import {
   employerApplyTarget,
   recordApplyTarget,
 } from "../postings/apply-targets";
+import { profileDataDirectory } from "../documents/profile-folder";
+import { rebaseResumePdfPath } from "../documents/rebase-path";
 
 function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw || isVerificationMailboxUrl(raw)) return null;

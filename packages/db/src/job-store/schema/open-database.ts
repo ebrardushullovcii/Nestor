@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import type { AddedColumn } from "./schema";
+
+import type { AddedColumn } from "./added-columns";
 
 /** Closes `db` when `work` throws, so a failed open never leaks a handle. */
 export function closingOnFailure<T>(db: DatabaseSync, work: () => T): T {
@@ -64,4 +65,8 @@ export function addMissingColumns(
     added.push(entry);
   }
   return added;
+}
+
+export function tableHasRows(db: DatabaseSync, table: string): boolean {
+  return Boolean(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get());
 }

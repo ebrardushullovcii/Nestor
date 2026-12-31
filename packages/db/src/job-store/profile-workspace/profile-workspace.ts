@@ -15,12 +15,12 @@ import {
 import { createProfileStore } from "../profile/profile-store";
 import { createPreferencesStore } from "../profile/preferences-store";
 
+import type { JobStore } from "../shared/store";
+import { profileDataDirectory } from "../documents/profile-folder";
 import {
-  profileDataDirectory,
   rebaseProfileHistoryPaths,
   rebaseProfileRevisionJson,
-} from "../documents/document-paths";
-import type { JobStore } from "../shared/store";
+} from "../documents/rebase-profile-rows";
 export const PROFILE_WORKFLOW_SCHEMA = `
 CREATE TABLE IF NOT EXISTS profile_setup(id INTEGER PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,current_step TEXT NOT NULL,completed_at TEXT,last_resumed_at TEXT,reviewed_steps TEXT);
 CREATE TABLE IF NOT EXISTS profile_setup_reviews(id TEXT PRIMARY KEY,position INTEGER NOT NULL,status TEXT NOT NULL,critical INTEGER NOT NULL,section TEXT NOT NULL,value TEXT NOT NULL);

@@ -28,11 +28,6 @@ import {
 } from "@nestor/contracts";
 
 import {
-  profileDataDirectory,
-  rebaseProfileResumeSource,
-  rebaseProfileResumeSourcePath,
-} from "../documents/document-paths";
-import {
   createProfileRecords,
   PROFILE_RECORDS_SCHEMA,
   reconcilePreferredLinkIds,
@@ -48,6 +43,9 @@ import {
   type ScalarTable,
 } from "./profile-values";
 import type { JobStore } from "../shared/store";
+import { profileDataDirectory } from "../documents/profile-folder";
+import { rebaseProfileResumeSourcePath } from "../documents/rebase-resume-source";
+import { rebaseProfileResumeSource } from "../documents/rebase-profile-rows";
 
 const profileFields = Object.keys(ProfileFieldsSchema.shape);
 const PROFILE_TABLE: ScalarTable = {

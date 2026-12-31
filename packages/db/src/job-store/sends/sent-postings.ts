@@ -5,9 +5,10 @@ import {
 } from "./application-detail-journal";
 
 import type { Statements } from "../shared/statements";
-import { isNonPostingApplyUrl, normalizeUrl } from "../postings/urls";
+import { normalizeUrl } from "../postings/urls";
 import { roleRangeEnd } from "../postings/employer-names";
 import { extractAuthoritativeSendUrl } from "../postings/recorded-urls";
+import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
 
 interface SentRecord {
   outcome: string | null;

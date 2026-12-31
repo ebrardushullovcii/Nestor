@@ -52,6 +52,17 @@ function carries(key: string, parent: string, number: string): boolean {
   return path !== null && path.parent === parent && path.tokens.has(number);
 }
 
+/** The reported number when the path has it; without one, all that could be. */
+function numbersInPath(
+  tokens: ReadonlySet<string>,
+  sourceJobId: string | null | undefined,
+): string[] {
+  const reported = postingNumber(sourceJobId);
+  if (reported) return tokens.has(reported) ? [reported] : [];
+  if (sourceJobId?.trim()) return [];
+  return [...tokens].filter((token) => postingNumber(token));
+}
+
 interface PostingNumberLink {
   jobId: number;
   postingNumber: string;
@@ -75,12 +86,7 @@ export function postingNumberLinks(
   const path = listingPath(normalizeUrl(listing.url));
   if (!path) return [];
   const reported = postingNumber(listing.sourceJobId);
-  if (listing.sourceJobId?.trim() && !reported) return [];
-  const candidates = reported
-    ? path.tokens.has(reported)
-      ? [reported]
-      : []
-    : [...path.tokens].filter((token) => postingNumber(token));
+  const candidates = numbersInPath(path.tokens, listing.sourceJobId);
   if (!candidates.length) return [];
   const idKey = (number: string) => `id:${listing.sourceId}:${number}`;
   const findKey = sql("SELECT job_id FROM job_keys WHERE key = ?");

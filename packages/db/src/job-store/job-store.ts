@@ -33,14 +33,14 @@ export {
   type ResumeStore,
   type ResumeWriteLease,
 } from "./resumes/resumes";
+export { rebaseStoredDocumentPaths } from "./documents/document-paths";
+export { rebaseProfileResumeSourcePath } from "./documents/rebase-resume-source";
 export {
-  isForeignOsAbsolutePath,
-  profileDataDirectory,
   rebaseProfileDocumentPath,
-  rebaseProfileResumeSourcePath,
   rebaseResumePdfPath,
-  rebaseStoredDocumentPaths,
-} from "./documents/document-paths";
+} from "./documents/rebase-path";
+export { isForeignOsAbsolutePath } from "./documents/path-text";
+export { profileDataDirectory } from "./documents/profile-folder";
 
 export { resetJobStore } from "./schema/reset";
 export {

@@ -12,7 +12,6 @@ import {
   normalizeUrl,
   siteOf,
   tenantSiteOf,
-  isNonPostingApplyUrl,
   boardOf,
   hasUniquePostingTarget,
 } from "../postings/urls";
@@ -35,6 +34,7 @@ import {
   loadCachedPostingFacts,
   postingFactsForMatch,
 } from "./posting-facts";
+import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
 
 function hasSetIntersection(
   left: ReadonlySet<string> | undefined,

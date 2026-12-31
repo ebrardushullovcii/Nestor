@@ -4,18 +4,14 @@ import {
   namesEmployerRequisition,
   normalizeRequisitionId,
 } from "../postings/requisition-ids";
-import {
-  normalizeUrl,
-  siteOf,
-  isNonPostingApplyUrl,
-  isSpecificApplyUrl,
-} from "../postings/urls";
+import { normalizeUrl, siteOf, isSpecificApplyUrl } from "../postings/urls";
 import { employerName, rolePrefix } from "../postings/employer-names";
 import {
   employerApplyTarget,
   isEmployerOrAtsListingUrl,
 } from "../postings/apply-targets";
 import { normalizeText } from "../postings/normalize-text";
+import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
 
 export interface JobKeys {
   /** Each one alone proves the same job, strongest first. */

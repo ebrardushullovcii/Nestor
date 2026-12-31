@@ -1,5 +1,3 @@
-import type { DatabaseSync } from "node:sqlite";
-
 export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   job_id INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
   status TEXT NOT NULL CHECK (status IN (
@@ -21,7 +19,7 @@ export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   status_reply_source TEXT CHECK (status_reply_source IN ('mailbox', 'board'))
 );`;
 
-const TRACKER_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_events (
+export const TRACKER_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id INTEGER NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('status', 'reply', 'interview', 'assessment', 'reminder', 'note')),
@@ -47,7 +45,7 @@ const TRACKER_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_events (
   event_status TEXT CHECK (event_status IN ('open', 'in_progress', 'submitted', 'completed', 'passed', 'failed', 'cancelled'))
 );`;
 
-const TRACKER_EVENTS_INDEXES = `
+export const TRACKER_EVENTS_INDEXES = `
 CREATE INDEX IF NOT EXISTS tracker_events_by_job ON tracker_events (job_id, at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS tracker_agenda ON tracker_events (due_at, id) WHERE due_at IS NOT NULL AND done_at IS NULL;
 CREATE INDEX IF NOT EXISTS tracker_events_open ON tracker_events (job_id, due_at)
@@ -59,87 +57,7 @@ CREATE INDEX IF NOT EXISTS tracker_events_due ON tracker_events (kind, due_at)
   WHERE due_at IS NOT NULL AND done_at IS NULL;
 `;
 
-/**
- * Idempotently widens `tracker_events.kind` CHECK constraint on existing
- * databases to include `'assessment'` and adds Schedule columns while
- * preserving exact row IDs, `sqlite_sequence`, and all 5 indexes.
- */
-export function migrateTrackerEventsForAssessments(db: DatabaseSync): void {
-  const table = db
-    .prepare(
-      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tracker_events'",
-    )
-    .get() as { sql: string } | undefined;
-  if (!table || table.sql.includes("'assessment'")) return;
-  const ownTransaction = !db.isTransaction;
-  if (ownTransaction) {
-    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
-  }
-  try {
-    db.exec(
-      TRACKER_EVENTS_TABLE.replace(
-        "IF NOT EXISTS tracker_events",
-        "tracker_events_new",
-      ),
-    );
-    const prevSeqRow = db
-      .prepare("SELECT seq FROM sqlite_sequence WHERE name = 'tracker_events'")
-      .get() as { seq: number } | undefined;
-    const targetColumns = new Set(
-      (
-        db
-          .prepare("SELECT name FROM pragma_table_info('tracker_events_new')")
-          .all() as { name: string }[]
-      ).map((col) => col.name),
-    );
-    const sharedColumns = (
-      db
-        .prepare("SELECT name FROM pragma_table_info('tracker_events')")
-        .all() as { name: string }[]
-    )
-      .map((col) => col.name)
-      .filter((name) => targetColumns.has(name));
-    const columnList = sharedColumns.join(", ");
-    db.exec(`
-      INSERT INTO tracker_events_new (${columnList}) SELECT ${columnList} FROM tracker_events;
-      PRAGMA legacy_alter_table = ON;
-      DROP TABLE tracker_events;
-      ALTER TABLE tracker_events_new RENAME TO tracker_events;
-      PRAGMA legacy_alter_table = OFF;
-    `);
-    db.exec("DELETE FROM sqlite_sequence WHERE name = 'tracker_events_new'");
-    if (prevSeqRow) {
-      const currentSeqRow = db
-        .prepare(
-          "SELECT seq FROM sqlite_sequence WHERE name = 'tracker_events'",
-        )
-        .get() as { seq: number } | undefined;
-      if (currentSeqRow) {
-        if (currentSeqRow.seq < prevSeqRow.seq) {
-          db.prepare(
-            "UPDATE sqlite_sequence SET seq = ? WHERE name = 'tracker_events'",
-          ).run(prevSeqRow.seq);
-        }
-      } else {
-        db.prepare(
-          "INSERT INTO sqlite_sequence (name, seq) VALUES ('tracker_events', ?)",
-        ).run(prevSeqRow.seq);
-      }
-    }
-    db.exec(TRACKER_EVENTS_INDEXES);
-    if (ownTransaction) {
-      db.exec("COMMIT; PRAGMA foreign_keys = ON");
-    }
-  } catch (error) {
-    if (ownTransaction) {
-      if (db.isTransaction) db.exec("ROLLBACK");
-      db.exec("PRAGMA foreign_keys = ON");
-    }
-    throw error;
-  }
-}
-
-const TRACKER_REPLY_AMBIGUOUS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_reply_ambiguous (
+export const TRACKER_REPLY_AMBIGUOUS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_reply_ambiguous (
   id INTEGER PRIMARY KEY,
   recorded_at INTEGER NOT NULL,
   outcome TEXT CHECK (outcome IN ('replied', 'assessment', 'assessment_completed', 'interview', 'interview_rescheduled', 'offer', 'rejected')),
@@ -153,7 +71,7 @@ const TRACKER_REPLY_AMBIGUOUS_TABLE = `CREATE TABLE IF NOT EXISTS tracker_reply_
   keep_current_status INTEGER NOT NULL DEFAULT 0
 );`;
 
-const TRACKER_REPLY_ASSIGNED_UNDO_TABLE = `CREATE TABLE IF NOT EXISTS tracker_reply_assigned_undo (
+export const TRACKER_REPLY_ASSIGNED_UNDO_TABLE = `CREATE TABLE IF NOT EXISTS tracker_reply_assigned_undo (
   undo_id INTEGER PRIMARY KEY REFERENCES tracker_undo (id) ON DELETE CASCADE,
   ambiguous_id INTEGER NOT NULL,
   recorded_at INTEGER NOT NULL,
@@ -168,78 +86,6 @@ const TRACKER_REPLY_ASSIGNED_UNDO_TABLE = `CREATE TABLE IF NOT EXISTS tracker_re
   keep_current_status INTEGER NOT NULL DEFAULT 0,
   candidates_json TEXT NOT NULL
 );`;
-
-function rebuildTablePreservingRows(
-  db: DatabaseSync,
-  tableName: string,
-  createSql: string,
-): void {
-  const tempName = `${tableName}_new`;
-  db.exec(createSql.replace(`IF NOT EXISTS ${tableName}`, tempName));
-  const targetColumns = new Set(
-    (
-      db.prepare(`SELECT name FROM pragma_table_info('${tempName}')`).all() as {
-        name: string;
-      }[]
-    ).map((col) => col.name),
-  );
-  const sharedColumns = (
-    db.prepare(`SELECT name FROM pragma_table_info('${tableName}')`).all() as {
-      name: string;
-    }[]
-  )
-    .map((col) => col.name)
-    .filter((name) => targetColumns.has(name));
-  const columnList = sharedColumns.join(", ");
-  db.exec(`
-    INSERT INTO ${tempName} (${columnList}) SELECT ${columnList} FROM ${tableName};
-    PRAGMA legacy_alter_table = ON;
-    DROP TABLE ${tableName};
-    ALTER TABLE ${tempName} RENAME TO ${tableName};
-    PRAGMA legacy_alter_table = OFF;
-  `);
-}
-
-/**
- * Idempotently widens `tracker_reply_ambiguous.outcome` and
- * `tracker_reply_assigned_undo.outcome` CHECK constraints on existing
- * databases to include `'assessment_completed'` and adds `keep_current_status`.
- */
-export function migrateTrackerReplyTablesForAssessmentCompleted(
-  db: DatabaseSync,
-): void {
-  const targets: readonly [string, string][] = [
-    ["tracker_reply_ambiguous", TRACKER_REPLY_AMBIGUOUS_TABLE],
-    ["tracker_reply_assigned_undo", TRACKER_REPLY_ASSIGNED_UNDO_TABLE],
-  ];
-  const pending = targets.filter(([name]) => {
-    const row = db
-      .prepare(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-      )
-      .get(name) as { sql: string } | undefined;
-    return Boolean(row && !row.sql.includes("'assessment_completed'"));
-  });
-  if (pending.length === 0) return;
-  const ownTransaction = !db.isTransaction;
-  if (ownTransaction) {
-    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
-  }
-  try {
-    for (const [name, createSql] of pending) {
-      rebuildTablePreservingRows(db, name, createSql);
-    }
-    if (ownTransaction) {
-      db.exec("COMMIT; PRAGMA foreign_keys = ON");
-    }
-  } catch (error) {
-    if (ownTransaction) {
-      if (db.isTransaction) db.exec("ROLLBACK");
-      db.exec("PRAGMA foreign_keys = ON");
-    }
-    throw error;
-  }
-}
 
 /**
  * The Applications tracker, beside Apply's `applications` table: where each

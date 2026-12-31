@@ -6,10 +6,7 @@ import type { Statements } from "../shared/statements";
 import {
   stripTrackingInPlace,
   formatNormalizedUrl,
-  isNonPostingApplyParsed,
-  isNonPostingApplyUrl,
   isSpecificCleanedUrl,
-  hasPostingIdentifierSegment,
 } from "../postings/urls";
 import {
   employerApplyTarget,
@@ -23,6 +20,11 @@ import {
 } from "../postings/apply-targets";
 
 import { sentJobIdsForUrl, sentPages } from "../sends/sent-postings";
+import {
+  isNonPostingApplyParsed,
+  isNonPostingApplyUrl,
+} from "../postings/non-posting-urls";
+import { hasPostingIdentifierSegment } from "../postings/unique-posting-target";
 
 /**
  * Two postings carrying distinct non-empty source requisition IDs (`id:` keys)

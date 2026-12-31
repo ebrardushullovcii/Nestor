@@ -33,6 +33,49 @@ function parseRecordedJsonObject<T>(raw: string | null | undefined): T | null {
   }
 }
 
+function destinationUrl(
+  entry: { destination?: { origin?: string; safePath?: string } } | undefined,
+): string | null {
+  const origin = entry?.destination?.origin?.trim();
+  const safePath = entry?.destination?.safePath?.trim();
+  return origin && safePath ? `${origin}${safePath}` : null;
+}
+
+/** Pages an attempt passed on its way, the last and the blocked one first. */
+function stepUrls(execution: ParsedExecutionJson): string[] {
+  const candidates: string[] = [];
+  if (
+    typeof execution.replay?.lastUrl === "string" &&
+    execution.replay.lastUrl
+  ) {
+    candidates.push(execution.replay.lastUrl);
+  }
+  if (typeof execution.blocker?.url === "string" && execution.blocker.url) {
+    candidates.push(execution.blocker.url);
+  }
+  if (Array.isArray(execution.stepReceipts)) {
+    for (const step of execution.stepReceipts) {
+      if (step?.kind !== "final" && step?.url) candidates.push(step.url);
+    }
+  }
+  return candidates;
+}
+
+/** The specific apply addresses among these, without secrets or repeats. */
+function distinctApplyUrls(urls: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const raw of urls) {
+    const sanitized = sanitizeRecordedUrl(raw);
+    if (!sanitized || !isSpecificApplyUrl(sanitized)) continue;
+    const norm = normalizeUrl(sanitized);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    valid.push(sanitized);
+  }
+  return valid;
+}
+
 function collectAuthoritativeSendUrlsFromParsed(
   outcome: ParsedOutcomeJson | null,
   execution: ParsedExecutionJson | null,
@@ -42,9 +85,8 @@ function collectAuthoritativeSendUrlsFromParsed(
   if (outcome?.outcome === "submitted" && Array.isArray(outcome.evidence)) {
     for (let i = outcome.evidence.length - 1; i >= 0; i--) {
       const entry = outcome.evidence[i];
-      const origin = entry?.destination?.origin?.trim();
-      const safePath = entry?.destination?.safePath?.trim();
-      if (origin && safePath) authoritative.push(`${origin}${safePath}`);
+      const url = destinationUrl(entry);
+      if (url) authoritative.push(url);
     }
   }
   if (Array.isArray(execution?.stepReceipts)) {
@@ -57,17 +99,7 @@ function collectAuthoritativeSendUrlsFromParsed(
   if (typeof review?.pageUrl === "string") {
     authoritative.push(review.pageUrl);
   }
-  const seen = new Set<string>();
-  const valid: string[] = [];
-  for (const raw of authoritative) {
-    const sanitized = sanitizeRecordedUrl(raw);
-    if (!sanitized || !isSpecificApplyUrl(sanitized)) continue;
-    const norm = normalizeUrl(sanitized);
-    if (seen.has(norm)) continue;
-    seen.add(norm);
-    valid.push(sanitized);
-  }
-  return valid;
+  return distinctApplyUrls(authoritative);
 }
 
 function pickAuthoritativeSendUrl(
@@ -121,38 +153,12 @@ export function extractRecordedApplicationUrls(
   const authoritative = pickAuthoritativeSendUrl(authoritativeCandidates);
   const candidates: string[] = authoritative ? [authoritative] : [];
   candidates.push(...authoritativeCandidates);
-  if (execution) {
-    if (
-      typeof execution.replay?.lastUrl === "string" &&
-      execution.replay.lastUrl
-    ) {
-      candidates.push(execution.replay.lastUrl);
-    }
-    if (typeof execution.blocker?.url === "string" && execution.blocker.url) {
-      candidates.push(execution.blocker.url);
-    }
-    if (Array.isArray(execution.stepReceipts)) {
-      for (const step of execution.stepReceipts) {
-        if (step?.kind !== "final" && step?.url) candidates.push(step.url);
-      }
-    }
-  }
+  if (execution) candidates.push(...stepUrls(execution));
   if (Array.isArray(outcome?.evidence)) {
     for (const entry of outcome.evidence) {
-      const origin = entry?.destination?.origin?.trim();
-      const safePath = entry?.destination?.safePath?.trim();
-      if (origin && safePath) candidates.push(`${origin}${safePath}`);
+      const url = destinationUrl(entry);
+      if (url) candidates.push(url);
     }
   }
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const raw of candidates) {
-    const sanitized = sanitizeRecordedUrl(raw);
-    if (!sanitized || !isSpecificApplyUrl(sanitized)) continue;
-    const norm = normalizeUrl(sanitized);
-    if (seen.has(norm)) continue;
-    seen.add(norm);
-    result.push(sanitized);
-  }
-  return result;
+  return distinctApplyUrls(candidates);
 }

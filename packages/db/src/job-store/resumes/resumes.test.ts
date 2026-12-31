@@ -17,11 +17,11 @@ import {
   compactStoredResumeDraftJson,
   hydrateStoredPreviousJson,
   hydrateStoredResumeChangeBeforeJson,
-  hydrateStoredResumeDraftObject,
 } from "../documents/resume-source-refs";
 import { createResumeStore, rebaseResumePdfPath } from "./resumes";
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
+import { hydrateStoredResumeDraftObject } from "../documents/draft-source-refs";
 
 const stores: JobStore[] = [];
 afterEach(() => {
@@ -570,7 +570,7 @@ it("sourceRefs codec preserves duplicate citation IDs, lone UTF-16 surrogates, a
 it("sourceRefs migration propagates SQLite write errors for rollback and retries pending reclaim after busy/failure", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const { migrateResumeSourceRefs, reclaimMigratedResumeSpace } =
-    await import("../documents/resume-source-refs");
+    await import("../documents/migrate-source-refs");
 
   // 1. SQLite write error inside compaction must throw and roll back cleanly.
   const dir = realpathSync(

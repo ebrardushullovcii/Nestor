@@ -28,12 +28,7 @@ import {
   sentThrough,
 } from "../sends/sent-postings";
 import type { Statements } from "../shared/statements";
-import {
-  isNonPostingApplyUrl,
-  isSpecificApplyUrl,
-  normalizeUrl,
-  boardOf,
-} from "../postings/urls";
+import { isSpecificApplyUrl, normalizeUrl, boardOf } from "../postings/urls";
 import { rolePrefix } from "../postings/employer-names";
 import { extractAuthoritativeSendUrl } from "../postings/recorded-urls";
 import {
@@ -52,6 +47,7 @@ import {
   savedRequisitionsConflict,
 } from "./posting-matches";
 import type { SamePostingMerge, SamePostingMergeReport } from "../shared/store";
+import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
 
 /**
  * The requisition ID a listing or form URL names for its employer: one read

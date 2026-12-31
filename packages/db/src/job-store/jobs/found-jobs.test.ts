@@ -11,8 +11,6 @@ import { approveOriginalResumesForTests, resetJobStore } from "../job-store";
 import { createStatements } from "../shared/statements";
 import type { JobStore } from "../shared/store";
 import {
-  hasPostingIdentifierSegment,
-  isNonPostingApplyUrl,
   isSpecificApplyUrl,
   normalizeUrl,
   sanitizeApplyUrl,
@@ -27,6 +25,8 @@ import {
 import { savedPostingFacts } from "./posting-facts";
 
 import { openJobStore } from "../open-job-store";
+import { isNonPostingApplyUrl } from "../postings/non-posting-urls";
+import { hasPostingIdentifierSegment } from "../postings/unique-posting-target";
 
 describe("offBoardPortalPostingKey and portal campaign URLs", () => {
   const listingA = "https://board-a.test/jobs/role-1";

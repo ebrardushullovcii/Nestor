@@ -102,29 +102,8 @@ function hasRequisitionContext(segments: readonly string[]): boolean {
   );
 }
 
-/**
- * True when a normalized destination URL structurally carries a unique
- * requisition/posting identifier (UUID leaf, posting container + strong ID
- * leaf such as `/jobs/7776635`, `/p/<hex-id>-slug`, Workday `_JR102884`, or an
- * explicit unique posting-ID query parameter). Shared or regional portals such
- * as `/apply/europe` or `/intake/shared-42` return false, and so does a UUID
- * directly under a generic form container (`/forms/<UUID>`, `/intake/<UUID>`)
- * unless the path or query also names a requisition.
- */
-export function hasUniquePostingTargetWithCheck(
-  target: string,
-  isNonPostingApplyParsed: (parsed: URL) => boolean,
-): boolean {
-  const parsed = NodeURL.parse(`https://${target}`);
-  if (!parsed || isNonPostingApplyParsed(parsed)) return false;
-  if (parsed.search) {
-    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
-      if (!UNIQUE_POSTING_ID_PARAMS.has(rawKey.toLowerCase())) continue;
-      const value = rawValue.trim();
-      if (value && isStrongPostingIdSegment(value)) return true;
-    }
-  }
-  const segments = parsed.pathname.split("/").filter(Boolean);
+/** The last path segment alone names one posting. */
+function hasPostingPath(segments: readonly string[]): boolean {
   const leaf = segments.at(-1);
   if (leaf && segments.length >= 2) {
     const parent = segments.at(-2)!.toLowerCase();
@@ -149,6 +128,49 @@ export function hasUniquePostingTargetWithCheck(
         return true;
       }
     }
+  }
+  return false;
+}
+
+/**
+ * True when a normalized destination URL structurally carries a unique
+ * requisition/posting identifier (UUID leaf, posting container + strong ID
+ * leaf such as `/jobs/7776635`, `/p/<hex-id>-slug`, Workday `_JR102884`, or an
+ * explicit unique posting-ID query parameter). Shared or regional portals such
+ * as `/apply/europe` or `/intake/shared-42` return false, and so does a UUID
+ * directly under a generic form container (`/forms/<UUID>`, `/intake/<UUID>`)
+ * unless the path or query also names a requisition.
+ */
+export function hasUniquePostingTargetWithCheck(
+  target: string,
+  isNonPostingApplyParsed: (parsed: URL) => boolean,
+): boolean {
+  const parsed = NodeURL.parse(`https://${target}`);
+  if (!parsed || isNonPostingApplyParsed(parsed)) return false;
+  if (parsed.search) {
+    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+      if (!UNIQUE_POSTING_ID_PARAMS.has(rawKey.toLowerCase())) continue;
+      const value = rawValue.trim();
+      if (value && isStrongPostingIdSegment(value)) return true;
+    }
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  return hasPostingPath(segments);
+}
+
+/**
+ * True when a URL path segment carries an actual posting/requisition
+ * identifier (UUID, numeric ID, or alphanumeric/hyphen/underscore requisition
+ * ID containing digits) rather than a plain route word like `openings`.
+ */
+export function hasPostingIdentifierSegment(segment: string): boolean {
+  if (UUID_SEGMENT.test(segment)) return true;
+  if (/^\d+$/u.test(segment)) return true;
+  if (/^[a-z0-9][a-z0-9_-]*$/iu.test(segment) && /\d/u.test(segment)) {
+    if (/^(?:v\d{1,2}|step[_-]?\d+|page[_-]?\d+)$/iu.test(segment)) {
+      return false;
+    }
+    return true;
   }
   return false;
 }

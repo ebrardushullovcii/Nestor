@@ -189,6 +189,13 @@ function formatCanonicalUuid(compactHex: string): string {
   return `${lower.slice(0, 8)}-${lower.slice(8, 12)}-${lower.slice(12, 16)}-${lower.slice(16, 20)}-${lower.slice(20)}`;
 }
 
+/** A requisition code spelled out in the text, such as `JR102884`. */
+function explicitCode(text: string): string | null {
+  const codeMatch = EXPLICIT_REQ_CODE_EXTRACT_RE.exec(text);
+  const code = codeMatch?.[1] ?? codeMatch?.[2] ?? codeMatch?.[3];
+  return code ? code.toLowerCase() : null;
+}
+
 /**
  * Normalizes a standalone requisition/posting identifier (UUID, 5+ digit
  * numeric ID, or explicit requisition code such as `JR102884` / `REQ-1234`).
@@ -207,10 +214,7 @@ export function normalizeRequisitionId(
     return formatCanonicalUuid(trimmed);
   }
   if (NUMERIC_REQ_ID_RE.test(trimmed)) return trimmed;
-  const codeMatch = EXPLICIT_REQ_CODE_EXTRACT_RE.exec(trimmed);
-  const code = codeMatch?.[1] ?? codeMatch?.[2] ?? codeMatch?.[3];
-  if (code) return code.toLowerCase();
-  return null;
+  return explicitCode(trimmed);
 }
 
 interface ExtractedUrlRequisitionId {
@@ -219,6 +223,85 @@ interface ExtractedUrlRequisitionId {
   explicitAtsParam: boolean;
   /** True when the URL sits under a `/career` or `/careers` path. */
   hasCareersPath: boolean;
+}
+
+function queryRequisitionId(
+  parsed: URL,
+): Pick<ExtractedUrlRequisitionId, "id" | "explicitAtsParam"> | null {
+  // Query parameters (e.g. `careers.nebius.com/?gh_jid=5076472101`).
+  if (parsed.search) {
+    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
+      const key = rawKey.toLowerCase();
+      if (!POSTING_ID_QUERY_PARAMS.has(key)) continue;
+      const id = normalizeRequisitionId(rawValue);
+      if (id) {
+        return {
+          id,
+          explicitAtsParam: EXPLICIT_ATS_QUERY_PARAMS.has(key),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/** Path segments without a trailing `/apply`, `/application` or `/confirmation`. */
+function withoutFormTail(rawSegments: readonly string[]): string[] {
+  const segments = [...rawSegments];
+  if (
+    segments.length >= 3 &&
+    CANONICAL_TAIL_SEGMENTS.has(segments.at(-1)!.toLowerCase())
+  ) {
+    const prev = segments.at(-2)!;
+    if (
+      normalizeRequisitionId(prev) !== null ||
+      SLUG_NUMERIC_SUFFIX_RE.test(prev) ||
+      SLUG_NUMERIC_PREFIX_RE.test(prev)
+    ) {
+      segments.pop();
+    }
+  }
+  return segments;
+}
+
+/** The posting ID in a path; the last segment, or the one before `/apply`. */
+function pathRequisitionId(rawSegments: readonly string[]): string | null {
+  const segments = withoutFormTail(rawSegments);
+  const leaf = segments.at(-1);
+  if (!leaf || segments.length < 2) return null;
+
+  // UUID leaf (e.g. `linear.app/careers/<uuid>` or `jobs.ashbyhq.com/linear/<uuid>`).
+  if (
+    UUID_DASHED_RE.test(leaf) ||
+    (UUID_COMPACT_RE.test(leaf) && /[a-f]/iu.test(leaf) && /\d/u.test(leaf))
+  ) {
+    return normalizeRequisitionId(leaf)!;
+  }
+
+  // Explicit requisition code (e.g. Workday `Software-Engineer_JR102884`).
+  const code = explicitCode(leaf);
+  if (code) return code;
+
+  // Pure numeric posting ID leaf (e.g. `/vercel/jobs/6231864004`).
+  if (NUMERIC_REQ_ID_RE.test(leaf)) {
+    return leaf;
+  }
+
+  // Slug containing a numeric ID under a posting/careers container
+  // (e.g. `/careers/account-executive-commercial-6231864004` or `/jobs/4420223-engineer`).
+  const parent = segments.at(-2)?.toLowerCase();
+  const grandParent = segments.at(-3)?.toLowerCase();
+  if (
+    (parent && POSTING_CONTAINER_SEGMENTS.has(parent)) ||
+    (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
+  ) {
+    const slugId = slugNumber(leaf);
+    if (slugId) {
+      return slugId;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -243,91 +326,10 @@ export function extractUrlRequisitionId(
     (segment) => segment === "career" || segment === "careers",
   );
 
-  // 1. Query parameters (e.g. `careers.nebius.com/?gh_jid=5076472101`).
-  if (parsed.search) {
-    for (const [rawKey, rawValue] of parsed.searchParams.entries()) {
-      const key = rawKey.toLowerCase();
-      if (!POSTING_ID_QUERY_PARAMS.has(key)) continue;
-      const id = normalizeRequisitionId(rawValue);
-      if (id) {
-        return {
-          id,
-          explicitAtsParam: EXPLICIT_ATS_QUERY_PARAMS.has(key),
-          hasCareersPath,
-        };
-      }
-    }
-  }
-
-  // 2. Path segments (stripping trailing `/apply`, `/application`, `/confirmation`).
-  const segments = [...rawSegments];
-  if (
-    segments.length >= 3 &&
-    CANONICAL_TAIL_SEGMENTS.has(segments.at(-1)!.toLowerCase())
-  ) {
-    const prev = segments.at(-2)!;
-    if (
-      normalizeRequisitionId(prev) !== null ||
-      SLUG_NUMERIC_SUFFIX_RE.test(prev) ||
-      SLUG_NUMERIC_PREFIX_RE.test(prev)
-    ) {
-      segments.pop();
-    }
-  }
-  const leaf = segments.at(-1);
-  if (!leaf || segments.length < 2) return null;
-
-  // UUID leaf (e.g. `linear.app/careers/<uuid>` or `jobs.ashbyhq.com/linear/<uuid>`).
-  if (
-    UUID_DASHED_RE.test(leaf) ||
-    (UUID_COMPACT_RE.test(leaf) && /[a-f]/iu.test(leaf) && /\d/u.test(leaf))
-  ) {
-    return {
-      id: normalizeRequisitionId(leaf)!,
-      explicitAtsParam: false,
-      hasCareersPath,
-    };
-  }
-
-  // Explicit requisition code (e.g. Workday `Software-Engineer_JR102884`).
-  const codeMatch = EXPLICIT_REQ_CODE_EXTRACT_RE.exec(leaf);
-  const code = codeMatch?.[1] ?? codeMatch?.[2] ?? codeMatch?.[3];
-  if (code) {
-    return {
-      id: code.toLowerCase(),
-      explicitAtsParam: false,
-      hasCareersPath,
-    };
-  }
-
-  // Pure numeric posting ID leaf (e.g. `/vercel/jobs/6231864004`).
-  if (NUMERIC_REQ_ID_RE.test(leaf)) {
-    return {
-      id: leaf,
-      explicitAtsParam: false,
-      hasCareersPath,
-    };
-  }
-
-  // Slug containing a numeric ID under a posting/careers container
-  // (e.g. `/careers/account-executive-commercial-6231864004` or `/jobs/4420223-engineer`).
-  const parent = segments.at(-2)?.toLowerCase();
-  const grandParent = segments.at(-3)?.toLowerCase();
-  if (
-    (parent && POSTING_CONTAINER_SEGMENTS.has(parent)) ||
-    (grandParent && POSTING_CONTAINER_SEGMENTS.has(grandParent))
-  ) {
-    const slugId = slugNumber(leaf);
-    if (slugId) {
-      return {
-        id: slugId,
-        explicitAtsParam: false,
-        hasCareersPath,
-      };
-    }
-  }
-
-  return null;
+  const fromQuery = queryRequisitionId(parsed);
+  if (fromQuery) return { ...fromQuery, hasCareersPath };
+  const id = pathRequisitionId(rawSegments);
+  return id ? { id, explicitAtsParam: false, hasCareersPath } : null;
 }
 
 /**

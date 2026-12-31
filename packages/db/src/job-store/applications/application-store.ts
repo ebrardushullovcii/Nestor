@@ -110,11 +110,7 @@ import {
   HAS_APPLY_READY_RESUME,
   readResumePostingResult,
 } from "../resumes/resumes";
-import {
-  profileDataDirectory,
-  rebaseApplicationResumeArtifacts,
-  rebaseResumePdfPath,
-} from "../documents/document-paths";
+
 import {
   applicationSendReviews,
   REVIEWABLE_APPLICATION,
@@ -157,6 +153,9 @@ import {
   RECEIPT_CHECK_PENDING,
   employerMailAfterSend,
 } from "../status/application-row-sql";
+import { profileDataDirectory } from "../documents/profile-folder";
+import { rebaseResumePdfPath } from "../documents/rebase-path";
+import { rebaseApplicationResumeArtifacts } from "../documents/rebase-application-rows";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
   "Application stopped with an unrecorded error before completion.";

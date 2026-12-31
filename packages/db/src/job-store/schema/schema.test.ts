@@ -10,10 +10,11 @@ import { invalidateEmployerFits } from "../fit/employer-fits";
 import { createHomeStore } from "../overview/home";
 import { createPreferencesStore } from "../profile/preferences-store";
 import { createReplyScheduleStore } from "../tracker/reply-schedule";
-import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
+import { JOB_STORE_SCHEMA } from "./schema";
 import { createTrackerStore } from "../tracker/tracker";
 import { addMissingColumns } from "./open-database";
 import { openJobStore } from "../open-job-store";
+import { JOB_STORE_ADDED_COLUMNS } from "./added-columns";
 
 /**
  * Every column a store file people use can have: the layout their files were

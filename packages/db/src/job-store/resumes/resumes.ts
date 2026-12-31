@@ -36,22 +36,23 @@ import {
   JOB_HAS_OPEN_OR_CLOSED_APPLICATION,
   applicationStatusFrom,
 } from "../status/status";
+
 import {
-  createRebasePathBatchContext,
-  profileDataDirectory,
-  rebaseApplicationResumeArtifacts,
-  rebaseResumePdfPath,
-  rebaseResumeTablePaths,
-} from "../documents/document-paths";
-import {
-  compactDraftObjectForStorage,
   compactStoredPreviousJson,
   compactStoredResumeDraftJson,
-  parseStoredResumeDraft,
 } from "../documents/resume-source-refs";
 import type { JobStore } from "../shared/store";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 import { FIT_LOCKED_JOB } from "../fit/fit-rules";
+import { profileDataDirectory } from "../documents/profile-folder";
+import { createRebasePathBatchContext } from "../documents/file-checks";
+import { rebaseResumePdfPath } from "../documents/rebase-path";
+import { rebaseResumeTablePaths } from "../documents/rebase-resume-rows";
+import { rebaseApplicationResumeArtifacts } from "../documents/rebase-application-rows";
+import {
+  compactDraftObjectForStorage,
+  parseStoredResumeDraft,
+} from "../documents/draft-source-refs";
 
 export {
   profileDataDirectory,

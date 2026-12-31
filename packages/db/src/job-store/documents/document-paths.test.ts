@@ -13,14 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { readPersonalWorkspaceState } from "../../personal-workspace-reader";
 import { createApplicationStore } from "../applications/application-store";
-import {
-  createRebasePathBatchContext,
-  rebaseStoredDocumentPaths,
-  isForeignOsAbsolutePath,
-  rebaseProfileDocumentPath,
-  rebaseProfileResumeSourcePath,
-  rebaseResumePdfPath,
-} from "./document-paths";
+import { rebaseStoredDocumentPaths } from "./document-paths";
 import { createProfileStore, createResumeStore } from "../job-store";
 import {
   createProfileWorkspace,
@@ -28,6 +21,10 @@ import {
 } from "../profile-workspace/profile-workspace";
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
+import { isForeignOsAbsolutePath } from "./path-text";
+import { createRebasePathBatchContext } from "./file-checks";
+import { rebaseProfileDocumentPath, rebaseResumePdfPath } from "./rebase-path";
+import { rebaseProfileResumeSourcePath } from "./rebase-resume-source";
 
 const stores: JobStore[] = [];
 const tempDirs: string[] = [];

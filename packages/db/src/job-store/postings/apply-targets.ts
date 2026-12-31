@@ -6,9 +6,6 @@ import {
   withoutTracking,
   normalizeUrl,
   LOCALE_SEGMENT_RE,
-  hasPostingIdentifierSegment,
-  isNonPostingApplyParsed,
-  isNonPostingApplyUrl,
   isSpecificCleanedUrl,
   isSpecificApplyUrl,
   boardOf,
@@ -21,6 +18,11 @@ import {
   roleRangeEnd,
 } from "./employer-names";
 import { normalizeText } from "./normalize-text";
+import {
+  isNonPostingApplyParsed,
+  isNonPostingApplyUrl,
+} from "./non-posting-urls";
+import { hasPostingIdentifierSegment } from "./unique-posting-target";
 
 /**
  * Compares two URLs by actual navigation destination (scheme/host/path/query/SPA-hash),

@@ -107,6 +107,183 @@ export function markProofBankProvenanceBackfilled(db: DatabaseSync): void {
   ).run(PROOF_BANK_BACKFILL_VERSION);
 }
 
+/** What the saved lists say: achievements per experience, projects per proof. */
+function readProfileItems(db: DatabaseSync) {
+  const itemRows = db
+    .prepare(
+      `SELECT scope, owner, field, value
+         FROM profile_items
+         WHERE (scope = 'experiences' AND field = 'achievements')
+            OR (scope = 'proofBank' AND field = 'projectIds')
+         ORDER BY position, id`,
+    )
+    .all() as unknown as RawProfileItemRow[];
+
+  const achievementsByExperience = new Map<string, string[]>();
+  const projectIdsByProof = new Map<string, string[]>();
+  for (const item of itemRows) {
+    if (item.scope === "experiences" && item.field === "achievements") {
+      const list = achievementsByExperience.get(item.owner) ?? [];
+      list.push(item.value);
+      achievementsByExperience.set(item.owner, list);
+    } else if (item.scope === "proofBank" && item.field === "projectIds") {
+      const list = projectIdsByProof.get(item.owner) ?? [];
+      list.push(item.value);
+      projectIdsByProof.set(item.owner, list);
+    }
+  }
+  return { achievementsByExperience, projectIdsByProof };
+}
+
+function readExperiences(
+  db: DatabaseSync,
+  achievementsByExperience: ReadonlyMap<string, string[]>,
+): CandidateExperience[] {
+  const rawExperiences = db
+    .prepare(
+      `SELECT id, company_name, company_url, title, employment_type, location,
+                start_date, end_date, is_current, is_draft, summary,
+                people_management_scope, ownership_scope
+         FROM profile_experiences
+         ORDER BY seq, id`,
+    )
+    .all() as unknown as RawExperienceRow[];
+
+  const experiences: CandidateExperience[] = [];
+  for (const row of rawExperiences) {
+    if (typeof row.id !== "string" || !row.id.trim()) continue;
+    experiences.push({
+      id: row.id,
+      companyName: asStringOrNull(row.company_name),
+      companyUrl: asStringOrNull(row.company_url),
+      title: asStringOrNull(row.title),
+      employmentType: asStringOrNull(row.employment_type),
+      location: asStringOrNull(row.location),
+      workMode: [],
+      startDate: asStringOrNull(row.start_date),
+      endDate: asStringOrNull(row.end_date),
+      isCurrent: Boolean(row.is_current),
+      isDraft: Boolean(row.is_draft),
+      summary: asStringOrNull(row.summary),
+      achievements: achievementsByExperience.get(row.id) ?? [],
+      skills: [],
+      domainTags: [],
+      peopleManagementScope: asStringOrNull(row.people_management_scope),
+      ownershipScope: asStringOrNull(row.ownership_scope),
+    });
+  }
+  return experiences;
+}
+
+function readProjects(db: DatabaseSync): CandidateProject[] {
+  const rawProjects = db
+    .prepare(
+      `SELECT id, name, project_type, summary, role, outcome,
+                project_url, repository_url, case_study_url
+         FROM profile_projects
+         ORDER BY seq, id`,
+    )
+    .all() as unknown as RawProjectRow[];
+
+  const projects: CandidateProject[] = [];
+  for (const row of rawProjects) {
+    if (typeof row.id !== "string" || !row.id.trim()) continue;
+    projects.push({
+      id: row.id,
+      name: typeof row.name === "string" ? row.name : "",
+      projectType: asStringOrNull(row.project_type),
+      summary: asStringOrNull(row.summary),
+      role: asStringOrNull(row.role),
+      skills: [],
+      outcome: asStringOrNull(row.outcome),
+      projectUrl: asStringOrNull(row.project_url),
+      repositoryUrl: asStringOrNull(row.repository_url),
+      caseStudyUrl: asStringOrNull(row.case_study_url),
+    });
+  }
+  return projects;
+}
+
+/** The proof as the matcher reads it, or null when it can't be attributed. */
+function unattributedProof(
+  row: RawProofBankRow,
+  projectIdsByProof: ReadonlyMap<string, string[]>,
+): CandidateProofBankEntry | null {
+  const id = typeof row.id === "string" ? row.id : "";
+  const title = typeof row.title === "string" ? row.title : "";
+  const claim = typeof row.claim === "string" ? row.claim : "";
+  if (!id.trim() || !claim.trim()) {
+    return null;
+  }
+
+  const projectIds = (projectIdsByProof.get(id) ?? [])
+    .map((projectId) => projectId.trim())
+    .filter(Boolean);
+  if (projectIds.length > 0) {
+    return null;
+  }
+
+  return {
+    id,
+    title,
+    claim,
+    heroMetric: asStringOrNull(row.hero_metric),
+    supportingContext: asStringOrNull(row.supporting_context),
+    experienceId: null,
+    employerName: null,
+    roleTitle: null,
+    roleFamilies: [],
+    projectIds: [],
+    linkIds: [],
+  };
+}
+
+/** Names the experience each proof surely came from; returns how many. */
+function attributeProofs(
+  db: DatabaseSync,
+  rows: readonly RawProofBankRow[],
+  projectIdsByProof: ReadonlyMap<string, string[]>,
+  evidence: {
+    experiences: CandidateExperience[];
+    projects: CandidateProject[];
+  },
+): number {
+  if (!evidence.experiences.some((experience) => !experience.isDraft)) return 0;
+  const updateStmt = db.prepare(
+    `UPDATE profile_proof_bank
+         SET experience_id = ?, employer_name = ?, role_title = ?
+         WHERE id = ?
+           AND NULLIF(trim(coalesce(experience_id, '')), '') IS NULL
+           AND NULLIF(trim(coalesce(employer_name, '')), '') IS NULL
+           AND NULLIF(trim(coalesce(role_title, '')), '') IS NULL`,
+  );
+
+  let backfilled = 0;
+  for (const row of rows) {
+    const entry = unattributedProof(row, projectIdsByProof);
+    if (!entry) continue;
+    const provenance = resolveProofEntryProvenance(entry, evidence);
+
+    if (
+      provenance.attribution === "experience" &&
+      provenance.experienceId &&
+      provenance.employerName &&
+      provenance.roleTitle
+    ) {
+      const result = updateStmt.run(
+        provenance.experienceId,
+        provenance.employerName,
+        provenance.roleTitle,
+        entry.id,
+      );
+      if (Number(result.changes) > 0) {
+        backfilled += 1;
+      }
+    }
+  }
+  return backfilled;
+}
+
 /**
  * Idempotent, certainty-only backfill for legacy `profile_proof_bank` rows whose
  * `experience_id`, `employer_name`, and `role_title` columns are all `NULL`
@@ -168,171 +345,25 @@ export function backfillProofBankProvenance(
       };
     }
 
-    const itemRows = db
-      .prepare(
-        `SELECT scope, owner, field, value
-         FROM profile_items
-         WHERE (scope = 'experiences' AND field = 'achievements')
-            OR (scope = 'proofBank' AND field = 'projectIds')
-         ORDER BY position, id`,
-      )
-      .all() as unknown as RawProfileItemRow[];
-
-    const achievementsByExperience = new Map<string, string[]>();
-    const projectIdsByProof = new Map<string, string[]>();
-    for (const item of itemRows) {
-      if (item.scope === "experiences" && item.field === "achievements") {
-        const list = achievementsByExperience.get(item.owner) ?? [];
-        list.push(item.value);
-        achievementsByExperience.set(item.owner, list);
-      } else if (item.scope === "proofBank" && item.field === "projectIds") {
-        const list = projectIdsByProof.get(item.owner) ?? [];
-        list.push(item.value);
-        projectIdsByProof.set(item.owner, list);
-      }
-    }
-
-    const rawExperiences = db
-      .prepare(
-        `SELECT id, company_name, company_url, title, employment_type, location,
-                start_date, end_date, is_current, is_draft, summary,
-                people_management_scope, ownership_scope
-         FROM profile_experiences
-         ORDER BY seq, id`,
-      )
-      .all() as unknown as RawExperienceRow[];
-
-    const experiences: CandidateExperience[] = [];
-    for (const row of rawExperiences) {
-      if (typeof row.id !== "string" || !row.id.trim()) continue;
-      experiences.push({
-        id: row.id,
-        companyName: asStringOrNull(row.company_name),
-        companyUrl: asStringOrNull(row.company_url),
-        title: asStringOrNull(row.title),
-        employmentType: asStringOrNull(row.employment_type),
-        location: asStringOrNull(row.location),
-        workMode: [],
-        startDate: asStringOrNull(row.start_date),
-        endDate: asStringOrNull(row.end_date),
-        isCurrent: Boolean(row.is_current),
-        isDraft: Boolean(row.is_draft),
-        summary: asStringOrNull(row.summary),
-        achievements: achievementsByExperience.get(row.id) ?? [],
-        skills: [],
-        domainTags: [],
-        peopleManagementScope: asStringOrNull(row.people_management_scope),
-        ownershipScope: asStringOrNull(row.ownership_scope),
-      });
-    }
-
-    const rawProjects = db
-      .prepare(
-        `SELECT id, name, project_type, summary, role, outcome,
-                project_url, repository_url, case_study_url
-         FROM profile_projects
-         ORDER BY seq, id`,
-      )
-      .all() as unknown as RawProjectRow[];
-
-    const projects: CandidateProject[] = [];
-    for (const row of rawProjects) {
-      if (typeof row.id !== "string" || !row.id.trim()) continue;
-      projects.push({
-        id: row.id,
-        name: typeof row.name === "string" ? row.name : "",
-        projectType: asStringOrNull(row.project_type),
-        summary: asStringOrNull(row.summary),
-        role: asStringOrNull(row.role),
-        skills: [],
-        outcome: asStringOrNull(row.outcome),
-        projectUrl: asStringOrNull(row.project_url),
-        repositoryUrl: asStringOrNull(row.repository_url),
-        caseStudyUrl: asStringOrNull(row.case_study_url),
-      });
-    }
-
-    let backfilled = 0;
-    let leftUnattributed = 0;
-
-    if (experiences.some((experience) => !experience.isDraft)) {
-      const updateStmt = db.prepare(
-        `UPDATE profile_proof_bank
-         SET experience_id = ?, employer_name = ?, role_title = ?
-         WHERE id = ?
-           AND NULLIF(trim(coalesce(experience_id, '')), '') IS NULL
-           AND NULLIF(trim(coalesce(employer_name, '')), '') IS NULL
-           AND NULLIF(trim(coalesce(role_title, '')), '') IS NULL`,
-      );
-
-      for (const row of unattributedRows) {
-        const id = typeof row.id === "string" ? row.id : "";
-        const title = typeof row.title === "string" ? row.title : "";
-        const claim = typeof row.claim === "string" ? row.claim : "";
-        if (!id.trim() || !claim.trim()) {
-          leftUnattributed += 1;
-          continue;
-        }
-
-        const projectIds = (projectIdsByProof.get(id) ?? [])
-          .map((projectId) => projectId.trim())
-          .filter(Boolean);
-        if (projectIds.length > 0) {
-          leftUnattributed += 1;
-          continue;
-        }
-
-        const entry: CandidateProofBankEntry = {
-          id,
-          title,
-          claim,
-          heroMetric: asStringOrNull(row.hero_metric),
-          supportingContext: asStringOrNull(row.supporting_context),
-          experienceId: null,
-          employerName: null,
-          roleTitle: null,
-          roleFamilies: [],
-          projectIds: [],
-          linkIds: [],
-        };
-
-        const provenance = resolveProofEntryProvenance(entry, {
-          experiences,
-          projects,
-        });
-
-        if (
-          provenance.attribution === "experience" &&
-          provenance.experienceId &&
-          provenance.employerName &&
-          provenance.roleTitle
-        ) {
-          const result = updateStmt.run(
-            provenance.experienceId,
-            provenance.employerName,
-            provenance.roleTitle,
-            id,
-          );
-          if (Number(result.changes) > 0) {
-            backfilled += 1;
-          } else {
-            leftUnattributed += 1;
-          }
-        } else {
-          leftUnattributed += 1;
-        }
-      }
-    } else {
-      leftUnattributed = unattributedRows.length;
-    }
-
+    const { achievementsByExperience, projectIdsByProof } =
+      readProfileItems(db);
+    const evidence = {
+      experiences: readExperiences(db, achievementsByExperience),
+      projects: readProjects(db),
+    };
+    const backfilled = attributeProofs(
+      db,
+      unattributedRows,
+      projectIdsByProof,
+      evidence,
+    );
     markProofBankProvenanceBackfilled(db);
     if (ownTransaction) db.exec("COMMIT");
 
     return {
       scanned: unattributedRows.length,
       backfilled,
-      leftUnattributed,
+      leftUnattributed: unattributedRows.length - backfilled,
       skippedAlreadyMigrated: false,
     };
   } catch (error) {
