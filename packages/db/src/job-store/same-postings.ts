@@ -153,9 +153,17 @@ function jobReferences(
  * applications, two tracker entries, two resumes) stays apart and is
  * reported. Safe to run again: merged jobs no longer exist.
  */
-export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
+/**
+ * The startup join of saved postings, pausing after each small piece of work.
+ * It reads every saved job, which takes seconds on a large list, so the app
+ * runs it a few milliseconds at a time (`runInSlices`). Each pause leaves the
+ * saved jobs whole: a pair is joined within one piece.
+ */
+export function* samePostingMergeSteps(
+  sql: Statements,
+): Generator<undefined, SamePostingMergeReport> {
   const report: SamePostingMergeReport = {
-    untangled: untangleJobs(sql),
+    untangled: yield* untangleSteps(sql),
     merged: [],
     keptApart: [],
   };
@@ -178,6 +186,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const row of sql(
     "SELECT id, apply_url FROM jobs WHERE apply_url IS NOT NULL",
   ).all() as { id: number; apply_url: string }[]) {
+    yield;
     if (isNonPostingApplyUrl(row.apply_url)) {
       sql("UPDATE jobs SET apply_url = NULL WHERE id = ?").run(row.id);
     }
@@ -185,6 +194,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const row of sql(
     "SELECT job_id, url, apply_url FROM job_sightings WHERE apply_url IS NOT NULL",
   ).all() as { job_id: number; url: string; apply_url: string }[]) {
+    yield;
     if (isNonPostingApplyUrl(row.apply_url)) {
       sql(
         "UPDATE job_sightings SET apply_url = NULL WHERE job_id = ? AND url = ?",
@@ -221,6 +231,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     `SELECT key, job_id FROM job_keys
      WHERE (key >= 'url:' AND key < 'url;') OR (key >= 'alias:' AND key < 'alias;')`,
   ).all() as { key: string; job_id: number }[]) {
+    yield;
     const prefix = row.key.startsWith("alias:") ? "alias:" : "url:";
     const raw = row.key.slice(prefix.length);
     const asUrl = /^https?:\/\//iu.test(raw) ? raw : `https://${raw}`;
@@ -286,6 +297,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     });
   };
   for (const job of allJobs) {
+    yield;
     registerCanonical(normalizeUrl(job.url), job.id, true);
     const target = observedApplicationApplyTarget(
       job.url,
@@ -298,6 +310,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const sighting of sql(
     "SELECT job_id, url, apply_url FROM job_sightings ORDER BY job_id, url",
   ).all() as { job_id: number; url: string; apply_url: string | null }[]) {
+    yield;
     const job = jobsById.get(sighting.job_id);
     if (!job) continue;
     registerCanonical(normalizeUrl(sighting.url), job.id, true);
@@ -350,6 +363,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     execution_json: string | null;
     review_json: string | null;
   }[]) {
+    yield;
     registerRecordedSubmittedUrl(
       row.job_id,
       extractAuthoritativeSendUrl({
@@ -368,6 +382,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     })
     .sort((left, right) => left.jobId - right.jobId);
   for (const row of submittedLedgerRows) {
+    yield;
     registerRecordedSubmittedUrl(
       row.jobId,
       extractAuthoritativeSendUrl({ outcomeJson: row.outcomeJson }),
@@ -384,6 +399,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
        AND json_extract(facts_json, '$.applyLinkFollowedUrl') IS NOT NULL
      ORDER BY job_id`,
   ).all() as { job_id: number; followed_url: string }[]) {
+    yield;
     const job = jobsById.get(row.job_id);
     if (!job || !row.followed_url || isNonPostingApplyUrl(row.followed_url))
       continue;
@@ -398,10 +414,12 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   // pageUrl. Keep separately owned resumes/applications apart while indexing
   // the discovered apply destination in job_keys for both current and future rows.
   for (const { jobId, urls } of readAllObservedJobUrls(sql)) {
+    yield;
     const job = jobsById.get(jobId);
     if (!job) continue;
     const hasAts = atsJobIds.has(job.id);
     for (const url of urls) {
+      yield;
       const target = observedApplicationApplyTarget(
         job.url,
         job.company,
@@ -412,6 +430,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     }
   }
   for (const [normUrl, members] of canonicalGroups) {
+    yield;
     if (members.size < 2) {
       const soleId = members.keys().next().value;
       if (soleId !== undefined) {
@@ -432,6 +451,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     // A shared form may have several independent groups of duplicates.
     const anchors: typeof ordered = [];
     for (const [otherId, otherInfo] of ordered) {
+      yield;
       const conflict = requisitionConflicts(sql);
       const anchor = anchors.find(
         ([id, info]) =>
@@ -475,6 +495,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       }
     }
     for (const [id, info] of ordered) {
+      yield;
       const survivor = resolve(id);
       if (info.viaListingUrl) addKey.run(`url:${normUrl}`, survivor);
       else recordApplyTarget(sql, normUrl, survivor);
@@ -485,7 +506,9 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   // posting number while the employer retitled it, and only one of the
   // saved listings recorded that number.
   for (const group of postingNumberGroups(sql)) {
+    yield;
     for (const otherId of group.others) {
+      yield;
       const left = resolve(group.owner);
       const right = resolve(otherId);
       if (left === right || !exists.get(left) || !exists.get(right)) continue;
@@ -512,12 +535,15 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   // Keys an earlier reading of dates, codes and board redirects made.
   for (const { job_id } of sql(
     "SELECT DISTINCT job_id FROM job_keys WHERE key >= 'req:' AND key < 'req;'",
-  ).all() as { job_id: number }[])
+  ).all() as { job_id: number }[]) {
+    yield;
     if (exists.get(job_id)) dropMisreadRequisitionKeys(sql, job_id);
+  }
   const listingsByJob = new Map<number, string[]>();
   for (const row of sql(
     "SELECT job_id, url FROM job_sightings ORDER BY job_id",
   ).all() as { job_id: number; url: string }[]) {
+    yield;
     const urls = listingsByJob.get(row.job_id) ?? [];
     urls.push(row.url);
     listingsByJob.set(row.job_id, urls);
@@ -563,6 +589,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     if (id) registerReq(id, jobId);
   };
   for (const job of allJobs) {
+    yield;
     if (!exists.get(resolve(job.id))) continue;
     collectUrlReq(job.url, job.company, false, job.id);
     if (job.apply_url) {
@@ -577,6 +604,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const sighting of sql(
     "SELECT job_id, url, apply_url FROM job_sightings ORDER BY job_id, url",
   ).all() as { job_id: number; url: string; apply_url: string | null }[]) {
+    yield;
     const job = jobsById.get(sighting.job_id);
     if (!job || !exists.get(resolve(job.id))) continue;
     collectUrlReq(sighting.url, job.company, false, job.id);
@@ -592,16 +620,22 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const row of sql(
     "SELECT key, job_id FROM job_keys WHERE key >= 'req:' AND key < 'req;'",
   ).all() as { key: string; job_id: number }[]) {
+    yield;
     const sep = row.key.indexOf("|", 4);
     if (sep > 4) registerReq(row.key.slice(4, sep), row.job_id);
   }
   for (const [reqId, rawMembers] of reqGroups) {
+    yield;
     const members = [
-      ...new Set([...rawMembers].map(resolve).filter((id) => Boolean(exists.get(id)))),
+      ...new Set(
+        [...rawMembers].map(resolve).filter((id) => Boolean(exists.get(id))),
+      ),
     ].sort((a, b) => a - b);
     if (members.length < 2) continue;
     for (let i = 0; i < members.length; i++) {
+      yield;
       for (let j = i + 1; j < members.length; j++) {
+        yield;
         const left = resolve(members[i]!);
         const right = resolve(members[j]!);
         if (left === right || !exists.get(left) || !exists.get(right)) continue;
@@ -628,7 +662,10 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         });
         if ("tables" in result) {
           apart.add(pair);
-          report.keptApart.push({ ids: [first, second], tables: result.tables });
+          report.keptApart.push({
+            ids: [first, second],
+            tables: result.tables,
+          });
         } else {
           mergedInto.set(result.merged, result.kept);
           report.merged.push(result);
@@ -648,6 +685,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
      ORDER BY min(k.job_id, e.job_id), max(k.job_id, e.job_id)`,
   ).all() as { first_id: number; second_id: number; card_url: string }[];
   for (const link of redirectLinks) {
+    yield;
     const left = resolve(link.first_id);
     const right = resolve(link.second_id);
     if (left === right || !exists.get(left) || !exists.get(right)) continue;
@@ -683,6 +721,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const row of sql(
     "SELECT key, job_id FROM job_keys WHERE key >= 'role:' AND key < 'role;'",
   ).all() as { key: string; job_id: number }[]) {
+    yield;
     const keys = existingRoleKeys.get(row.job_id) ?? [];
     keys.push(row.key);
     existingRoleKeys.set(row.job_id, keys);
@@ -690,6 +729,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const job of sql(
     "SELECT id, company, title FROM jobs ORDER BY id",
   ).all() as { id: number; company: string; title: string }[]) {
+    yield;
     if (untangledIds.has(job.id)) continue;
     const prefix = rolePrefix(job.company, job.title);
     const currentKeys = existingRoleKeys.get(job.id) ?? [];
@@ -716,12 +756,14 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   for (const row of sql(
     "SELECT key, job_id FROM job_keys WHERE key >= 'role:' AND key < 'role;' ORDER BY key",
   ).all() as { key: string; job_id: number }[]) {
+    yield;
     const prefix = row.key.slice(0, row.key.lastIndexOf("|") + 1);
     const ids = groups.get(prefix) ?? [];
     if (!ids.includes(row.job_id)) ids.push(row.job_id);
     groups.set(prefix, ids);
   }
   for (const [prefix, ids] of groups) {
+    yield;
     if (ids.length < 2) continue;
     // Cross-board collapse for distinct-board sightings sharing normalized
     // employer+title. Same-board or shared generic-portal postings without
@@ -731,6 +773,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     ].sort((a, b) => a - b);
     if (surviving.length < 2) continue;
     for (const id of surviving) {
+      yield;
       if (!exists.get(id)) continue;
       const own = savedPostingFacts(sql, id);
       // Only earlier jobs: a later one meets this job from its own turn.
@@ -880,7 +923,8 @@ function mergePair(
       company: row.company,
       sourceId: row.source_label,
       sourceLabel: row.source_label,
-      postedAt: row.posted_at > 0 ? new Date(row.posted_at).toISOString() : null,
+      postedAt:
+        row.posted_at > 0 ? new Date(row.posted_at).toISOString() : null,
       facts: {
         atsProvider:
           typeof facts.atsProvider === "string" ? facts.atsProvider : null,
@@ -956,7 +1000,9 @@ function listingOf(url: string): string {
  * saves or joins it by the current rules; reading its own page restores the
  * job's facts. Jobs whose listings are one per board are left alone.
  */
-function untangleJobs(sql: Statements): { id: number; released: number }[] {
+function* untangleSteps(
+  sql: Statements,
+): Generator<undefined, { id: number; released: number }[]> {
   const report: { id: number; released: number }[] = [];
   const jobs = sql(
     `SELECT j.id, j.company, j.url, j.apply_url FROM jobs j
@@ -968,6 +1014,7 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     apply_url: string | null;
   }[];
   for (const job of jobs) {
+    yield;
     const sightings = sql(
       "SELECT url, apply_url FROM job_sightings WHERE job_id = ?",
     ).all(job.id) as { url: string; apply_url: string | null }[];
@@ -1021,7 +1068,10 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     const reqOf = (url: string | null, trusted: boolean) =>
       employerRequisitionId(url, job.company, trusted);
     const formReqOf = (row: { url: string; apply_url: string | null }) =>
-      reqOf(row.apply_url, employerApplyTarget(row.url, row.apply_url) !== null);
+      reqOf(
+        row.apply_url,
+        employerApplyTarget(row.url, row.apply_url) !== null,
+      );
     const ownReqIds = new Set<string>();
     const ownUrlReq = reqOf(job.url, false);
     if (ownUrlReq) ownReqIds.add(ownUrlReq);
@@ -1029,7 +1079,10 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
       const req = formReqOf(row);
       if (req) ownReqIds.add(req);
     }
-    const carriesOwnReqId = (row: { url: string; apply_url: string | null }) => {
+    const carriesOwnReqId = (row: {
+      url: string;
+      apply_url: string | null;
+    }) => {
       if (!ownReqIds.size) return false;
       const u = reqOf(row.url, false);
       if (u && ownReqIds.has(u)) return true;

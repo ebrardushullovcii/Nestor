@@ -23,7 +23,6 @@ import {
   resetJobStore,
   type JobStore,
 } from "./job-store";
-import { mergeSamePostings } from "./same-postings";
 import { createSendGuards } from "./send-guards";
 import { createStatements } from "./statements";
 import {
@@ -1100,7 +1099,7 @@ it("mergeSamePostings ignores revised-away send_outcomes while still linking dis
       "https://jobs.ashby.test/keepco/33333333-3333-4333-8333-333333333333/application",
   });
 
-  const report = mergeSamePostings(store.sql);
+  const report = store.mergeSamePostings();
 
   // Revised-away job must NOT backfill apply_url or merge with unrelatedDup.
   expect(store.getJob(revisedJob)?.applyUrl).toBeNull();
@@ -1366,7 +1365,7 @@ it("excludes shared /jobs/applications pages from sentPages and cross-job matchi
   }).added as [number];
   sent(store, secondId, "https://wellfound.com/jobs/applications");
   expect(secondId).not.toBe(firstId);
-  expect(mergeSamePostings(store.sql).merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
 
   // Genuine same-posting record still matches the original job.
   sent(

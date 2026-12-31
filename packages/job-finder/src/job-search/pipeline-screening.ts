@@ -1,4 +1,5 @@
 import type { ListingCard } from "@nestor/contracts";
+import { yieldToEventLoop } from "@nestor/core";
 import {
   filterUnchangedBrowserRefreshUrls,
   postingNumberKnownCards,
@@ -47,7 +48,14 @@ export function createPipelineScreening(
     sightings,
   );
   const recordScreening = createWaveSettlement(input, durable, sightings);
+  // Many sites finish together. Each heavy step starts in a turn of its own,
+  // so the app can answer the person between them.
+  const nextTurn = async () => {
+    await yieldToEventLoop();
+    signal.throwIfAborted();
+  };
   return async (incomingCards: ListingCard[]) => {
+    await nextTurn();
     const knownListings = deps.store.knownListingsByUrl(
       incomingCards.map((card) => card.url),
     );
@@ -58,6 +66,7 @@ export function createPipelineScreening(
       incomingCards.filter((card) => !knownListings.has(card.url)),
     );
 
+    await nextTurn();
     const { cards, prepared } = prepare(incomingCards);
     if (!cards.length) return;
     const refreshUrls = filterUnchangedBrowserRefreshUrls(
@@ -140,8 +149,7 @@ export function createPipelineScreening(
       // Kept as each batch decides, so a restart does not screen them again.
       onSeen: (seen) => deps.store.rememberSeenCards(seen),
     });
-    signal.throwIfAborted();
-
+    await nextTurn();
     recordScreening(
       cards,
       screened,

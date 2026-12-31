@@ -16,7 +16,8 @@ export function useApplicationsSideReads(
 ) {
   const [views, setViews] = useState<TrackerView[]>([]);
   const [tags, setTags] = useState<{ tag: string; count: number }[]>([]);
-  const [dueCount, setDueCount] = useState(0);
+  // Null until the first read: its notice sits above the rows.
+  const [dueCount, setDueCount] = useState<number | null>(null);
   // The quick filters show their own totals, read with the follow-ups count.
   const [activityCounts, setActivityCounts] =
     useState<ApplicationActivityCounts | null>(null);
@@ -24,6 +25,21 @@ export function useApplicationsSideReads(
   const sideDirtyRef = useRef(false);
   const onShownSideChangeRef = useRef<(() => void) | null>(null);
   const sideSeqRef = useRef(0);
+  const dueSeqRef = useRef(0);
+  const loadDue = useCallback(() => {
+    const seq = ++dueSeqRef.current;
+    void window.nestor.tracker
+      .run("list_applications", { due: true, limit: 1 })
+      .then(
+        (due) => {
+          if (seq === dueSeqRef.current) setDueCount(due.total);
+        },
+        () => {
+          // Keep the last count; a first read that failed shows no notice.
+          if (seq === dueSeqRef.current) setDueCount((count) => count ?? 0);
+        },
+      );
+  }, []);
   const loadSide = useCallback(() => {
     sideLoadedRef.current = true;
     sideDirtyRef.current = false;
@@ -31,7 +47,6 @@ export function useApplicationsSideReads(
     void Promise.allSettled([
       window.nestor.tracker.run("list_views", {}),
       window.nestor.tracker.run("list_tags", {}),
-      window.nestor.tracker.run("list_applications", { due: true, limit: 1 }),
       window.nestor.tracker.run("list_applications", {
         activity: "unconfirmed",
         limit: 1,
@@ -48,7 +63,6 @@ export function useApplicationsSideReads(
       ([
         viewsResult,
         tagsResult,
-        dueResult,
         unconfirmedResult,
         repliesResult,
         quietResult,
@@ -76,9 +90,6 @@ export function useApplicationsSideReads(
               ? prev
               : nextTags,
           );
-        }
-        if (dueResult.status === "fulfilled") {
-          setDueCount(dueResult.value.total);
         }
         if (
           unconfirmedResult.status === "fulfilled" &&
@@ -114,14 +125,22 @@ export function useApplicationsSideReads(
   // (saved views, tags, due count) so the cold visit prioritizes list + detail
   // IPCs and finishes in a single batched side-data commit.
   const primarySettled = !list.loading;
+  // The follow-up notice sits above the rows, so its count is read beside
+  // them and both are drawn together.
+  useEffect(loadDue, [loadDue]);
   useEffectWhileKeptRouteShown(() => {
-    onShownSideChangeRef.current = loadSide;
-    if (primarySettled && (!sideLoadedRef.current || sideDirtyRef.current))
+    onShownSideChangeRef.current = () => {
+      loadDue();
       loadSide();
+    };
+    if (primarySettled && (!sideLoadedRef.current || sideDirtyRef.current)) {
+      if (sideDirtyRef.current) loadDue();
+      loadSide();
+    }
     return () => {
       onShownSideChangeRef.current = null;
     };
-  }, [loadSide, primarySettled]);
+  }, [loadDue, loadSide, primarySettled]);
 
   return { loadSide, views, tags, dueCount, activityCounts };
 }

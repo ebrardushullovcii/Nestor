@@ -385,6 +385,22 @@ it("joins duplicates saved before role matching, keeping applications, resumes a
   });
 });
 
+it("joins the same duplicates a slice at a time as in one go", async () => {
+  const joined = async (inSlices: boolean) => {
+    const store = open();
+    savedSeparately(store, [remotive, builtIn, himalayas]);
+    savedSeparately(store, [linkedIn, workday]);
+    const report = inSlices
+      ? await store.mergeSamePostingsInSlices()
+      : store.mergeSamePostings();
+    const keys = store.sql("SELECT key, job_id FROM job_keys ORDER BY key");
+    return { report, counts: store.stageCounts(), keys: keys.all() };
+  };
+  const inSlices = await joined(true);
+  expect(inSlices.report?.merged).toHaveLength(3);
+  expect(inSlices).toEqual(await joined(false));
+});
+
 it("leaves two jobs apart when each already has its own application, and says so", () => {
   const store = open();
   const ids = savedSeparately(store, [remotive, builtIn]);

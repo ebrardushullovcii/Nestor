@@ -121,7 +121,7 @@ export function ApplicationFilterMenu({
             <FilterOption
               label="Needs follow-up"
               on={filter.due}
-              count={dueCount}
+              count={dueCount ?? 0}
               countKnown={list.countsKnown}
               onToggle={() => quickView({ due: true, sort: "next" })}
             />

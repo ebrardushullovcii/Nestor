@@ -16,7 +16,11 @@ import { useSiteDetail } from "./use-site-detail";
 
 import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
 
+import { createCoalescedRead } from "../shared/coalesced-read";
 import type { useProfileSiteList } from "./use-profile-site-list";
+
+const SITE_YIELD_GAP_MS = 1000;
+
 /**
  * `site=` in the route: the site whose card a link (a Needs you step) asked
  * to open, with the visit's key so the same link opened again still counts.
@@ -76,27 +80,29 @@ export function useProfileSiteSelection({
     const aiBridge = window.nestor?.ai;
     if (!aiBridge) return;
     let live = true;
-    const loadYield = () => {
-      void aiBridge
-        .getSiteYieldMetrics({ windowDays: 30 })
-        .then((response) => {
-          if (live) setYieldBySiteId(response.bySiteId);
-        })
-        .catch(() => undefined);
-    };
-    loadYield();
+    // Every read counts the jobs of all sites, and a search finds and scores
+    // jobs many times a second.
+    const counting = createCoalescedRead(async () => {
+      try {
+        const response = await aiBridge.getSiteYieldMetrics({ windowDays: 30 });
+        if (live) setYieldBySiteId(response.bySiteId);
+      } catch {
+        // Keep the last known figures until the next change.
+      }
+    }, SITE_YIELD_GAP_MS);
+    counting.now();
     const stop = window.nestor.jobs.onChange((change) => {
       if (
         change.cause === "sites" ||
         change.cause === "found" ||
         change.cause === "fit" ||
         change.cause === "application"
-      ) {
-        loadYield();
-      }
+      )
+        counting.soon();
     });
     return () => {
       live = false;
+      counting.stop();
       stop();
     };
   }, []);

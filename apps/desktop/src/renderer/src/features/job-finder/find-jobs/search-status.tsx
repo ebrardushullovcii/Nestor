@@ -48,7 +48,7 @@ export function SearchStatus(props: SearchStatusProps) {
     idleSearch,
   });
   const { statusRef } = focus;
-  const { crowded, failed } = recovery;
+  const { failed } = recovery;
   return (
     <div
       className="@container/search-status flex h-8 min-w-0 items-center gap-2"
@@ -77,11 +77,12 @@ export function SearchStatus(props: SearchStatusProps) {
         activity,
       })}
       {renderFitRecovery({ navigate, props, fit, phase, recovery })}
-      {renderReadMore({ more, props, daily, phase, recovery })}
+      {/* Before the buttons that are always here: it takes its room from the
+          status text, so they keep their place as scoring starts and ends. */}
       {renderFitRecoveryMenu({ props, fit, phase, recovery })}
+      {renderReadMore({ more, props, daily, phase, recovery })}
       {props.status.search !== null ? (
         <SiteResults
-          compact={crowded}
           revision={props.status.sourceRevision}
           searchId={props.status.search.id}
           showFailures={failed}

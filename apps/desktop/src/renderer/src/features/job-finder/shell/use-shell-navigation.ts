@@ -135,9 +135,13 @@ export function useShellNavigation({
   }, [pendingScreen]);
 
   const activeScreenLabel = screenLabelMap[activeScreen];
-  const usesLockedScreenLayout = useMemo(
-    () => LOCKED_LAYOUT_SCREENS.includes(activeScreen),
-    [activeScreen],
+  // Settings is a popup over the screen that was showing, so that screen
+  // keeps its layout. Launched straight into Settings, it is Home.
+  const [screenBehind, setScreenBehind] = useState<JobFinderScreen>("home");
+  if (activeScreen !== "settings" && activeScreen !== screenBehind)
+    setScreenBehind(activeScreen);
+  const usesLockedScreenLayout = LOCKED_LAYOUT_SCREENS.includes(
+    activeScreen === "settings" ? screenBehind : activeScreen,
   );
   function handleScreenChange(nextScreen: string) {
     // Clicking any left-rail destination yields an open Browser Peek sheet and

@@ -54,7 +54,7 @@ export function BrowserViewport({
   return (
     <div
       ref={viewportRef}
-      className={`browser-page-viewport ${blank ? "is-blank" : ""} ${pageHidden && !blank ? "is-covered" : ""}`}
+      className={`browser-page-viewport ${blank || pageUnavailable ? "is-blank" : ""} ${pageHidden && !blank ? "is-covered" : ""}`}
     >
       {!pageUnavailable && !pageHidden && (
         <BrowserPageCue loading={loading} active={blank ? undefined : active} />

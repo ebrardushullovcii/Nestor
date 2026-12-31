@@ -24,6 +24,8 @@ export interface SearchPanelProps {
   onStart: (settings: JobSearchSettings) => void;
   onRetry?: (() => void) | undefined;
   onStop: () => void;
+  /** Stop scoring was pressed. */
+  onStopScoring?: (() => void) | undefined;
   onRescoreMissingStale?: (() => void) | undefined;
   /** Turned-on sites, once known; 0 makes "Add a job site" the way on. */
   siteTotal?: number | null;

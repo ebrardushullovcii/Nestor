@@ -352,6 +352,7 @@ export const stopMainProfile = (app) =>
  * commit (private bytes). The same for Nestor and for plain Chromium.
  */
 export async function processTreeMemory(rootPid) {
+  if (process.platform !== "win32") return processTreeResidentMemory(rootPid);
   const script = `$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, CommandLine
 $ids = @(${rootPid}); $added = $true
 while ($added) { $added = $false; foreach ($p in $all) { if ($ids -contains $p.ParentProcessId -and -not ($ids -contains $p.ProcessId)) { $ids += $p.ProcessId; $added = $true } } }
@@ -375,6 +376,45 @@ foreach ($q in $perf) { $cmd = ($all | Where-Object { $_.ProcessId -eq $q.IDProc
     privateWorkingSetMB: mb(pws),
     workingSetMB: mb(ws),
     commitMB: mb(commit),
+  };
+}
+
+/**
+ * The same shape off Windows, where only resident memory is on hand: the
+ * private and commit figures stand in with it.
+ */
+async function processTreeResidentMemory(rootPid) {
+  const { stdout } = await promisify(execFile)("ps", [
+    "-axo",
+    "pid=,ppid=,rss=,command=",
+  ]);
+  const all = stdout.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
+    return match
+      ? [{ pid: +match[1], ppid: +match[2], rss: +match[3], command: match[4] }]
+      : [];
+  });
+  const tree = new Set([rootPid]);
+  for (let size = 0; size !== tree.size; ) {
+    size = tree.size;
+    for (const entry of all) if (tree.has(entry.ppid)) tree.add(entry.pid);
+  }
+  const inTree = all.filter((entry) => tree.has(entry.pid));
+  const mb = (kilobytes) => Math.round(kilobytes / 1024);
+  const byTypeKB = {};
+  for (const { command, rss } of inTree) {
+    const type = /--type=([a-z-]+)/u.exec(command)?.[1] ?? "main";
+    byTypeKB[type] = (byTypeKB[type] ?? 0) + rss;
+  }
+  const total = mb(inTree.reduce((sum, entry) => sum + entry.rss, 0));
+  return {
+    processes: inTree.length,
+    byTypeMB: Object.fromEntries(
+      Object.entries(byTypeKB).map(([type, kb]) => [type, mb(kb)]),
+    ),
+    privateWorkingSetMB: total,
+    workingSetMB: total,
+    commitMB: total,
   };
 }
 

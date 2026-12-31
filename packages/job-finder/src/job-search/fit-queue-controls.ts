@@ -1,3 +1,4 @@
+import { yieldToEventLoop } from "@nestor/core";
 import { type FitQueueConfig } from "./fit-queue-contract";
 import { type FitBacklog } from "./fit-backlog";
 import { type FitWork, type FitOutcome } from "./fit-queue-state";
@@ -9,7 +10,11 @@ export function fitQueueControls(
     signal,
     requests,
     onProgress,
-  }: Pick<FitQueueConfig, "deps" | "signal" | "requests" | "onProgress">,
+    onError,
+  }: Pick<
+    FitQueueConfig,
+    "deps" | "signal" | "requests" | "onProgress" | "onError"
+  >,
   {
     backlog,
     work,
@@ -25,6 +30,21 @@ export function fitQueueControls(
   },
 ) {
   const { addPending, ranks } = backlog;
+  let pumpQueued = false;
+  // Forming a batch reads the waiting jobs again. Saves queue jobs many times
+  // in a burst, inside their own transaction: form one batch after them.
+  const pumpSoon = () => {
+    if (pumpQueued) return;
+    pumpQueued = true;
+    void yieldToEventLoop()
+      .then(() => {
+        pumpQueued = false;
+        pump();
+      })
+      .catch((error: unknown) => {
+        if (!signal.aborted) onError(error);
+      });
+  };
   return {
     get pendingCount() {
       return backlog.pending.size;
@@ -74,7 +94,7 @@ export function fitQueueControls(
         }
       }
       if (!added) return;
-      pump();
+      pumpSoon();
       onProgress();
     },
     refresh(

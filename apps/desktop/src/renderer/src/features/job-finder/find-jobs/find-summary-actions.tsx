@@ -13,13 +13,10 @@ export function renderFindSummaryActions(input: {
     <>
       {renderReviewSummary(input)}
       {fitStatus === null ? null : (
-        // Sized to its whole phrase (flex-auto, not flex-1's zero
-        // basis): when it does not fit beside the toggles it wraps onto
-        // its own line instead of shrinking to "Che…".
-        <span className="min-w-0 flex-auto">
-          <span className="block" role="status">
-            {fitStatus}
-          </span>
+        // Short enough for the count's own line: on a line of its own it
+        // moved every row down and up again as scoring stopped and started.
+        <span className="whitespace-nowrap" role="status">
+          · {fitStatus}
         </span>
       )}
     </>
@@ -27,15 +24,15 @@ export function renderFindSummaryActions(input: {
 }
 
 function describeFitWait(status: ReturnType<typeof useFindRoute>["status"]) {
-  const checkingFit = (status.fitChecking ?? 0) - (status.fitRechecking ?? 0);
-  const recheckingFit = status.fitRechecking ?? 0; // Live fit progress is already rendered in the search status bar directly
+  const waiting = status.fitChecking ?? 0;
+  // Live fit progress is already rendered in the search status bar directly
   // above the list (`Checking fit for …`), so the list summary only notes
   // queued/deferred jobs when fit is idle/paused rather than repeating it.
   const fitStatus =
-    status.fitRunning === false && checkingFit + recheckingFit > 0
+    status.fitRunning === false && waiting > 0
       ? status.fitWaitingOnApply
-        ? `${plural(checkingFit + recheckingFit, "job")} waiting to be scored (Apply active)`
-        : `${plural(checkingFit + recheckingFit, "job")} waiting to be scored`
+        ? `${waiting.toLocaleString()} to score after Apply`
+        : `${waiting.toLocaleString()} to score`
       : null;
   return fitStatus;
 }

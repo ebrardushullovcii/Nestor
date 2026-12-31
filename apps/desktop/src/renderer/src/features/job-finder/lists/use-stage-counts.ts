@@ -1,6 +1,8 @@
 import type { JobChange, JobStageCounts } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 
+import { createCoalescedRead } from "../shared/coalesced-read";
+
 const STAGE_COUNTS_COALESCE_MS = 150;
 
 const IMMEDIATE_STAGE_COUNT_CAUSES: ReadonlySet<JobChange["cause"]> = new Set([
@@ -46,61 +48,27 @@ export function useStageCounts(enabled = true): JobStageCounts | null {
       return;
     }
     let live = true;
-    let loading = false;
-    let pending = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const clearTimer = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-    const load = async () => {
-      clearTimer();
-      if (loading) {
-        pending = true;
-        return;
-      }
-      loading = true;
-      do {
-        pending = false;
-        try {
-          const next = await window.nestor.jobs.run("stage_counts", {});
-          if (live) {
-            setCounts((current) =>
-              sameStageCounts(current, next) ? current : next,
-            );
-          }
-        } catch {
-          // Keep the last known counts until the next change.
+    const counting = createCoalescedRead(async () => {
+      try {
+        const next = await window.nestor.jobs.run("stage_counts", {});
+        if (live) {
+          setCounts((current) =>
+            sameStageCounts(current, next) ? current : next,
+          );
         }
-      } while (live && pending);
-      loading = false;
-    };
-    const scheduleLoad = (immediate: boolean) => {
-      if (immediate) {
-        void load();
-        return;
+      } catch {
+        // Keep the last known counts until the next change.
       }
-      if (loading) {
-        pending = true;
-        return;
-      }
-      if (timer !== null) return;
-      timer = setTimeout(() => {
-        timer = null;
-        if (live) void load();
-      }, STAGE_COUNTS_COALESCE_MS);
-    };
-    void load();
+    }, STAGE_COUNTS_COALESCE_MS);
+    counting.now();
     const unsubscribe = window.nestor.jobs.onChange((change) => {
-      if (affectsStageCounts(change) || change.cause === "settings") {
-        scheduleLoad(IMMEDIATE_STAGE_COUNT_CAUSES.has(change.cause));
-      }
+      if (!affectsStageCounts(change) && change.cause !== "settings") return;
+      if (IMMEDIATE_STAGE_COUNT_CAUSES.has(change.cause)) counting.now();
+      else counting.soon();
     });
     return () => {
       live = false;
-      clearTimer();
+      counting.stop();
       unsubscribe();
     };
   }, [enabled]);

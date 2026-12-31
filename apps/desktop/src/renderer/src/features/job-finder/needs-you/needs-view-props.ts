@@ -15,6 +15,8 @@ export type NeedsWorkbenchProps = {
   followUp: AnswerFollowUp;
   onView: (view: NeedsYouView) => void;
   applicationNeeds?: ReactNode;
+  /** Ready forms and uncertain sends are still being read for the first time. */
+  applicationsPending: boolean;
   applicationCount: number | null;
   readyCount?: number | null;
   unconfirmedCount?: number | null;

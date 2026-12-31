@@ -82,6 +82,7 @@ import {
   reopenUnreadReceiptMisses,
 } from "./application-schema";
 import { createStatements, type Statements } from "./statements";
+import { runAtOnce, runInSlices } from "./work-slices";
 import { lookupSeenCards, rememberSeenCards } from "./seen-cards";
 import {
   prepareListingCards,
@@ -122,7 +123,7 @@ import {
   markProofBankProvenanceBackfilled,
 } from "./proof-bank-backfill";
 import {
-  mergeSamePostings,
+  samePostingMergeSteps,
   type SamePostingMergeReport,
 } from "./same-postings";
 import { bindMailboxReceiptsToSends } from "./send-identity";
@@ -249,9 +250,14 @@ export interface JobStore {
   /**
    * Joins saved jobs that are one posting seen on several boards, moving
    * their applications, tracker entries, resumes and sightings to one job.
-   * Run once at startup; safe to run again.
+   * Safe to run again.
    */
   mergeSamePostings(): SamePostingMergeReport;
+  /**
+   * The same join a few milliseconds at a time, for a start with the window
+   * already open. Null when the store closed before it finished.
+   */
+  mergeSamePostingsInSlices(): Promise<SamePostingMergeReport | null>;
   setFit(updates: readonly JobFitUpdate[]): void;
   fitHistory(jobId: number): JobFitHistoryEntry[];
   /** Import completed refreshes without replacing the current judgment. */
@@ -319,7 +325,10 @@ export interface JobStore {
     urls: readonly string[],
   ): Map<string, { id: number; foundBy: string | null; postedAtMs: number }>;
   /** Listing-card closure evidence can retire an existing Found job without another detail read. */
-  closeFoundUrls(urls: readonly string[], cards?: readonly ListingCard[]): number;
+  closeFoundUrls(
+    urls: readonly string[],
+    cards?: readonly ListingCard[],
+  ): number;
   lookupSeenCards(
     cards: readonly Pick<SeenListingCard, "url" | "cardFingerprint">[],
     roleGoalsKey: string,
@@ -436,7 +445,9 @@ function ineligibleStageNote(fit: Omit<JobFit, "scoredAt">): string {
   if (!reason) {
     return "Not eligible: this listing's location or work authorization requirements do not match your profile.";
   }
-  return /^not eligible\s*:/iu.test(reason) ? reason : `Not eligible: ${reason}`;
+  return /^not eligible\s*:/iu.test(reason)
+    ? reason
+    : `Not eligible: ${reason}`;
 }
 
 /**
@@ -630,6 +641,16 @@ export function openJobStore(
     };
   };
 
+  const notifyJoinedPostings = (report: SamePostingMergeReport): void => {
+    if (!report.merged.length && !report.untangled.length) return;
+    notify({
+      cause: "found",
+      stages: ["found", "hidden", "shortlisted", "resume", "applied"],
+      ids: null,
+      searchId: null,
+    });
+  };
+
   const store: JobStore = {
     db,
     sql,
@@ -717,16 +738,19 @@ export function openJobStore(
 
     mergeSamePostings() {
       return transaction(() => {
-        const report = mergeSamePostings(sql);
-        if (report.merged.length || report.untangled.length)
-          notify({
-            cause: "found",
-            stages: ["found", "hidden", "shortlisted", "resume", "applied"],
-            ids: null,
-            searchId: null,
-          });
+        const report = runAtOnce(samePostingMergeSteps(sql));
+        notifyJoinedPostings(report);
         return report;
       });
+    },
+
+    async mergeSamePostingsInSlices() {
+      const report = await runInSlices(samePostingMergeSteps(sql), {
+        transaction,
+        isActive: () => db.isOpen,
+      });
+      if (report) notifyJoinedPostings(report);
+      return report;
     },
 
     closeFoundUrls(urls, cards = []) {
@@ -1172,10 +1196,7 @@ export function openJobStore(
 export type { JobSearches } from "./searches";
 
 export { resetJobStore } from "./reset";
-export {
-  readApplicationStatusCounts,
-  readApplicationStatuses,
-} from "./status";
+export { readApplicationStatusCounts, readApplicationStatuses } from "./status";
 export {
   boardCheckTargets,
   type BoardCheckTarget,

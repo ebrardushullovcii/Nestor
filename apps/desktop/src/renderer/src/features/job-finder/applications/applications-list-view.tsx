@@ -30,6 +30,9 @@ import type {
 } from "./use-applications-selection";
 import type { useApplicationsListInteractions } from "./use-applications-list-interactions";
 
+/** Drawn as loading until the notice above the rows is known. */
+const NO_ROWS: readonly TrackerRow[] = [];
+
 export function ApplicationsListView({
   view,
   selectionState,
@@ -40,6 +43,7 @@ export function ApplicationsListView({
   toolbar,
   summary,
   followUp,
+  followUpPending,
 }: {
   view: ReturnType<typeof useApplicationsView>;
   selectionState: ReturnType<typeof useApplicationsSelection> &
@@ -55,6 +59,8 @@ export function ApplicationsListView({
   toolbar: ReactNode;
   summary: ReactNode;
   followUp: ReactNode;
+  /** Whether the notice above the rows is still being read. */
+  followUpPending: boolean;
 }) {
   const { prefs, filter, setFilter } = view;
   const { activeId, selection, listSheet, setSelection, target } =
@@ -146,10 +152,10 @@ export function ApplicationsListView({
           }
           estimatedRowHeight={prefs.density === "compact" ? 53 : 65}
           fillStacked
-          hasMore={list.nextCursor !== null}
+          hasMore={!followUpPending && list.nextCursor !== null}
           immediatePlaceholder={!list.countsKnown}
           label="Applications"
-          loading={list.loading}
+          loading={list.loading || followUpPending}
           error={list.error}
           onRetry={handleListRetry}
           noun="application"
@@ -159,7 +165,7 @@ export function ApplicationsListView({
           onSelectionChange={setSelection}
           renderSkeletonRow={renderSkeletonRow}
           renderRow={renderRow}
-          rows={list.rows}
+          rows={followUpPending ? NO_ROWS : list.rows}
           selectedCount={selectedCount}
           selection={selection}
           summary={summary}
