@@ -6,13 +6,14 @@ import type {
   RunnerSession,
   SearchProgressEffects,
 } from "./search-runner-context";
+import { requestVisibleFits } from "./search-runner-fit-context";
 import type { JobSearchRunnerDeps } from "./types";
 
 export function subscribeSearchStore(
   deps: JobSearchRunnerDeps,
   state: {
     session: Pick<RunnerSession, "active">;
-    fit: Pick<RunnerFitState, "visibleIds">;
+    fit: Pick<RunnerFitState, "visibleIds" | "viewScoringStopped">;
     recoveryState: Pick<FitRecoveryState, "recovery">;
     fitLifetime: AbortController;
     lastRemoteCountsAsAnyLocation: boolean | undefined;
@@ -52,9 +53,7 @@ export function subscribeSearchStore(
       }
       return;
     }
-    if (change.cause === "application_fit" && fit.visibleIds.length) {
-      deps.store.requestDeferredFits(fit.visibleIds);
-    }
+    if (change.cause === "application_fit") requestVisibleFits(deps.store, fit);
     if (!continueFitAfterChange(change)) return;
     if (
       change.cause === "move" ||

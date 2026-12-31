@@ -12,6 +12,7 @@ import type {
   FitRecoveryState,
   ForcedSearch,
   RunnerFitLifetime,
+  RunnerFitState,
   RunnerSession,
   SearchStatusEffects,
 } from "./search-runner-context";
@@ -25,6 +26,7 @@ export function createSearchStart(
   deps: JobSearchRunnerDeps,
   state: {
     session: RunnerSession;
+    fit: Pick<RunnerFitState, "viewScoringStopped">;
     recoveryState: Pick<FitRecoveryState, "recovery">;
     sentFits: RunnerFitLifetime["sentFits"];
   },
@@ -39,7 +41,7 @@ export function createSearchStart(
       wakeDeferralWaiters: () => void;
     },
 ): BeginSearch {
-  const { session, recoveryState, sentFits } = state;
+  const { session, fit, recoveryState, sentFits } = state;
   const { prepareTargets, clearDefer, execute } = planning;
   const {
     readFitContext,
@@ -57,6 +59,7 @@ export function createSearchStart(
         : session.active.starting!;
     const settings = JobSearchSettingsSchema.parse(input);
     clearDefer();
+    fit.viewScoringStopped = false;
     recoveryState.recovery?.controller.abort();
     let setReady!: (fits: FitQueue | null) => void;
     const ready = new Promise<FitQueue | null>((resolve) => {

@@ -46,6 +46,9 @@ export interface RunnerFitState {
   fitRequestRejected: boolean;
   fitRefused: boolean;
   visibleIds: readonly number[];
+  /** The person pressed Stop. Seeing a job no longer has its earlier score
+   * checked again until they ask for scoring or start a search. */
+  viewScoringStopped: boolean;
 }
 
 export interface FitRecoveryState {

@@ -71,6 +71,7 @@ export function createScoreUnscored(
   return (trigger = false, requested) => {
     if (requested?.length === 0) return Promise.resolve(0);
     if (trigger === true) {
+      fit.viewScoringStopped = false;
       resetFitBackoff();
       applyCoordinator.resetRateLimit();
       if (!session.parked?.requestRejected) fit.fitRequestRejected = false;

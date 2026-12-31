@@ -8,6 +8,7 @@ import type {
   RunnerSession,
   ScoreUnscored,
 } from "./search-runner-context";
+import { requestVisibleFits } from "./search-runner-fit-context";
 import type { JobSearchRunner, JobSearchRunnerDeps } from "./types";
 
 export function createDailyFitRefresh(
@@ -123,7 +124,7 @@ export function createFitPrioritization(
     )
       return;
     fit.visibleIds = [...ids];
-    const requested = deps.store.requestDeferredFits(ids);
+    const requested = requestVisibleFits(deps.store, fit);
     if (recoveryState.recoveryBackgroundIds) {
       for (const id of requested)
         recoveryState.recoveryBackgroundIds.delete(id);
