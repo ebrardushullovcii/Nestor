@@ -5,7 +5,7 @@ import type {
 import { humanize, isPlainObject } from "./change-value-format";
 
 /** Short text for a before/after preview line. */
-export function previewValue(value: unknown): string | null {
+function previewValue(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value === "string") return value.slice(0, 600);
   if (typeof value === "number" || typeof value === "boolean") {

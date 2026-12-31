@@ -72,7 +72,7 @@ function comparableRecord(record: CandidateExperience): string {
   );
 }
 
-export function proposalId(
+function proposalId(
   runId: string,
   issueKind: ResumeTimelineRepairIssueKind,
   experienceIds: readonly string[],

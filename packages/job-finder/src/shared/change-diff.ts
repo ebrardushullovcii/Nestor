@@ -1,6 +1,6 @@
 import type { AssistantChangeEntry } from "@nestor/contracts";
 import { humanize, isPlainObject } from "./change-value-format";
-export { buildChangePreview, previewValue } from "./change-preview";
+export { buildChangePreview } from "./change-preview";
 
 /**
  * "Undo this change" for assistant edits (ADR 0037).
