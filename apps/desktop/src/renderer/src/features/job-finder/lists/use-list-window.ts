@@ -120,6 +120,11 @@ export function useListWindow<Row extends { id: number }>(
         if (visibility.isHidden()) return;
         const list = listRef.current;
         if (!list || isInHiddenKeptRoute(list)) return;
+        // A list just sent somewhere has not had its scroll event yet, and
+        // measuring corrects from the last known place: it went back there.
+        const scroller = scrollRef.current;
+        if (scroller && virtualizer.scrollOffset !== null)
+          virtualizer.scrollOffset = scroller.scrollTop;
         if (clearStaleCache) {
           virtualizer.measure();
           virtualizer.getVirtualItems();
