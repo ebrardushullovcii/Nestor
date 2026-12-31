@@ -9,10 +9,8 @@ import {
   buildSubmissionPreflightRecord,
   type SubmissionPreflightLineageFacts,
 } from "./application-submission-preflight";
-import {
-  runSyntheticApplicationSubmission,
-  type SyntheticSubmissionAuthorityRepository,
-} from "./application-submission-orchestrator";
+import { runSyntheticApplicationSubmission } from "./application-submission-orchestrator";
+import { type SyntheticSubmissionAuthorityRepository } from "./submission-records-and-results";
 
 /** Record a model's report of an earlier send. This never calls browser hands. */
 export async function recordReportedSend(input: {

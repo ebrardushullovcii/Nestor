@@ -7,13 +7,19 @@ import type {
 } from "@nestor/contracts";
 import { createUniqueId, normalizeText, uniqueStrings } from "../shared/shared";
 
-export function createBullet(
-  id: string,
-  text: string,
-  updatedAt: string,
-  origin: ResumeDraftBullet["origin"],
-  sourceRefs: readonly ResumeDraftSourceRef[] = [],
-): ResumeDraftBullet {
+export function createBullet({
+  id,
+  text,
+  updatedAt,
+  origin,
+  sourceRefs = [],
+}: {
+  id: string;
+  text: string;
+  updatedAt: string;
+  origin: ResumeDraftBullet["origin"];
+  sourceRefs?: readonly ResumeDraftSourceRef[];
+}): ResumeDraftBullet {
   return {
     id,
     text,
@@ -45,13 +51,13 @@ export function createSection(input: {
     label: input.label,
     text: normalizeNullableText(input.text),
     bullets: dedupeLongResumeLines(input.bullets ?? []).map((bullet, index) =>
-      createBullet(
-        `${input.id}_bullet_${index + 1}`,
-        bullet,
-        input.updatedAt,
-        input.origin,
-        input.bulletSourceRefs?.(bullet) ?? input.sourceRefs ?? [],
-      ),
+      createBullet({
+        id: `${input.id}_bullet_${index + 1}`,
+        text: bullet,
+        updatedAt: input.updatedAt,
+        origin: input.origin,
+        sourceRefs: input.bulletSourceRefs?.(bullet) ?? input.sourceRefs ?? [],
+      }),
     ),
     entries: [...(input.entries ?? [])],
     origin: input.origin,
@@ -161,13 +167,13 @@ export function createEntry(input: {
     isCurrent: input.isCurrent === true,
     summary: normalizeNullableText(input.summary),
     bullets: dedupeLongResumeLines(input.bullets ?? []).map((bullet, index) =>
-      createBullet(
-        `${input.id}_bullet_${index + 1}`,
-        bullet,
-        input.updatedAt,
-        input.origin,
-        input.sourceRefs ?? [],
-      ),
+      createBullet({
+        id: `${input.id}_bullet_${index + 1}`,
+        text: bullet,
+        updatedAt: input.updatedAt,
+        origin: input.origin,
+        sourceRefs: input.sourceRefs ?? [],
+      }),
     ),
     origin: input.origin,
     locked: false,

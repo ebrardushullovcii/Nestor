@@ -52,6 +52,37 @@ export async function reopenConfirmedSend(input: {
     return { reopened: false, reason: "stale" };
   const destination = receipt.evidence[0]?.destination;
   if (!destination) return { reopened: false, reason: "no_ledger_record" };
+  const { at, outcome } = buildReopenedOutcome(input, receipt, destination);
+  if (ledger) {
+    const result = await repository.resolveSubmissionOutcome({
+      expectedOutcomeId: receipt.id,
+      expectedIdempotencyRevision: ledger.revision,
+      revisedAt: at,
+      outcome,
+    });
+    if (result.status !== "recorded" && result.status !== "duplicate")
+      return { reopened: false, reason: "stale" };
+    return { reopened: true, outcome: result.outcome ?? outcome };
+  }
+  if (typeof repository.reviseKeylessSubmissionOutcome !== "function")
+    return { reopened: false, reason: "no_ledger_record" };
+  const result = await repository.reviseKeylessSubmissionOutcome({
+    previousOutcome: receipt,
+    revisedAt: at,
+    outcome,
+  });
+  if (result.status === "recorded" || result.status === "duplicate")
+    return { reopened: true, outcome: result.outcome };
+  if (result.status === "missing")
+    return { reopened: false, reason: "no_ledger_record" };
+  return { reopened: false, reason: "stale" };
+}
+
+function buildReopenedOutcome(
+  input: Parameters<typeof reopenConfirmedSend>[0],
+  receipt: SubmissionOutcomeRecord,
+  destination: SubmissionOutcomeRecord["evidence"][number]["destination"],
+) {
   const floorMs = [
     (input.now?.() ?? new Date()).getTime(),
     Date.parse(receipt.attemptedAt),
@@ -87,27 +118,5 @@ export async function reopenConfirmedSend(input: {
       reason: REOPENED_FOR_CHECK_REASON,
     },
   });
-  if (ledger) {
-    const result = await repository.resolveSubmissionOutcome({
-      expectedOutcomeId: receipt.id,
-      expectedIdempotencyRevision: ledger.revision,
-      revisedAt: at,
-      outcome,
-    });
-    if (result.status !== "recorded" && result.status !== "duplicate")
-      return { reopened: false, reason: "stale" };
-    return { reopened: true, outcome: result.outcome ?? outcome };
-  }
-  if (typeof repository.reviseKeylessSubmissionOutcome !== "function")
-    return { reopened: false, reason: "no_ledger_record" };
-  const result = await repository.reviseKeylessSubmissionOutcome({
-    previousOutcome: receipt,
-    revisedAt: at,
-    outcome,
-  });
-  if (result.status === "recorded" || result.status === "duplicate")
-    return { reopened: true, outcome: result.outcome };
-  if (result.status === "missing")
-    return { reopened: false, reason: "no_ledger_record" };
-  return { reopened: false, reason: "stale" };
+  return { at, outcome };
 }

@@ -8,7 +8,7 @@ import {
 import {
   loadOriginalResumeBytes,
   originalResumeFileName,
-} from "./resume-artifacts";
+} from "./resume-file-identity";
 
 /** The application facts, without the callback that is about to use them. */
 export type ApplyPreparationInput = Omit<

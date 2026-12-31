@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
-import { approvedJobResumeIdentity } from "../applying/resume-artifacts";
+import { approvedJobResumeIdentity } from "../applying/resume-file-identity";
 import type { createApplicationWorkers } from "./application-workers";
 
 export class AggressiveApprovalInvalidatedError extends Error {

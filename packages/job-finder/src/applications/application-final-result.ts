@@ -1,4 +1,4 @@
-import { supplementOwnBrowserIdentityAnswers } from "./uncertain-send-settlement";
+import { supplementOwnBrowserIdentityAnswers } from "./own-browser-identity-answers";
 import type {
   ApplicationAttemptProgress,
   ApplicationRow,

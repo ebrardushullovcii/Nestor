@@ -1,16 +1,14 @@
 import {
-  ApplicationReviewCardSchema,
   SubmissionOutcomeRecordSchema,
-  intendedAccountEmail,
-  type ApplicationReviewAnswer,
-  type ApplicationReviewCard,
-  type CandidateProfile,
   type SubmissionEvidenceDestination,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { SendGuards } from "@nestor/db/job-store";
-import { randomUUID } from "node:crypto";
 
+import {
+  buildSettlementReceipt,
+  type SettlementReceiptDetails,
+} from "./settlement-receipt";
 import { currentSendOutcomes } from "../applying/current-send-outcomes";
 
 type ListedSendOutcomeRecord = {
@@ -167,13 +165,10 @@ export async function listUnsettledApplicationSends(
   return (await readPartitionedApplicationSends(repository, input)).unsettled;
 }
 
-interface SettleAllUnsettledApplicationSendsInput {
+interface SettleAllUnsettledApplicationSendsInput extends SettlementReceiptDetails {
   repository: SendSettlementRepository;
   jobId: string;
   applicationRecordId: string;
-  resolution: "submitted" | "not_submitted";
-  evidenceKind: "operator_confirmation" | "employer_site_state";
-  summary: string;
   siblingNotSubmittedSummary?: string;
   destination: SubmissionEvidenceDestination | null;
   primarySendCallId?: string | null;
@@ -186,7 +181,6 @@ interface SettleAllUnsettledApplicationSendsInput {
    * settling a different uncertain key never overwrites an active OTP step.
    */
   includeWaiting?: boolean;
-  browserActionReason?: "model_observed_outcome";
   now?: string;
   onRecorded?: (
     receipt: SubmissionOutcomeRecord,
@@ -221,12 +215,7 @@ export async function settleAllUnsettledApplicationSends(
     [],
     input.applicationRecordId,
   );
-  if (
-    typeof input.repository.listSubmissionOutcomeRecords !== "function" ||
-    typeof input.repository.getSubmissionIdempotencyRecord !== "function" ||
-    (typeof input.repository.resolveSubmissionOutcome !== "function" &&
-      typeof input.repository.reviseKeylessSubmissionOutcome !== "function")
-  ) {
+  if (!canReadSettlement(input.repository)) {
     return {
       primaryOutcome: null,
       settledCount: 0,
@@ -241,15 +230,9 @@ export async function settleAllUnsettledApplicationSends(
     jobId: input.jobId,
     applicationRecordId: input.applicationRecordId,
   });
-  const existingSubmitted = partitioned.submitted[0] ?? null;
-  const candidatePool = input.includeWaiting
-    ? partitioned.unsettled
-    : partitioned.unsettledNonWaiting;
-  const unsettled = candidatePool.filter(
-    (entry) =>
-      (!input.expectedOutcomeIds || input.expectedOutcomeIds.has(entry.id)) &&
-      !input.excludeOutcomeIds?.has(entry.id) &&
-      !input.excludeSendCallIds?.has(entry.idempotencyKey),
+  const { existingSubmitted, unsettled } = selectSettlementCandidates(
+    input,
+    partitioned,
   );
   if (unsettled.length === 0) {
     return {
@@ -263,28 +246,14 @@ export async function settleAllUnsettledApplicationSends(
     };
   }
 
-  const primary =
-    input.resolution === "submitted" && !existingSubmitted
-      ? ((input.primarySendCallId
-          ? unsettled.find(
-              (entry) => entry.idempotencyKey === input.primarySendCallId,
-            )
-          : undefined) ?? unsettled[0]!)
-      : null;
-
-  const at = input.now ?? new Date().toISOString();
-  const siblingSummary =
-    input.siblingNotSubmittedSummary ??
-    "Submission was confirmed under another send call for this posting; this earlier uncertain attempt did not separately submit.";
+  const { primary, at, siblingSummary, targets } = orderSettlementTargets(
+    input,
+    existingSubmitted,
+    unsettled,
+  );
   const settledOutcomes: SubmissionOutcomeRecord[] = [];
   let failedCount = 0;
 
-  // A sibling's non-submission depends on the primary confirmation. Write
-  // that first even when the selected call is older. If its ledger revision
-  // changed or the write failed, leave the other calls uncertain for retry.
-  const targets = primary
-    ? [primary, ...unsettled.filter((entry) => entry !== primary)]
-    : unsettled;
   for (const entry of targets) {
     if (primary && entry !== primary && !settledOutcomes.length) {
       failedCount += 1;
@@ -306,68 +275,16 @@ export async function settleAllUnsettledApplicationSends(
       failedCount += 1;
       continue;
     }
-
-    // Preserve each key's own destination URL; only fall back to the caller's
-    // destination when the earlier record has none.
-    const entryDestination =
-      entry.evidence[0]?.destination ?? input.destination ?? null;
+    const entryDestination = settlementDestination(entry, input);
     if (!entryDestination) {
       failedCount += 1;
       continue;
     }
 
-    const entryFloorMs = [
-      Date.parse(at),
-      Date.parse(entry.attemptedAt),
-      entry.verifiedAt ? Date.parse(entry.verifiedAt) : Number.NaN,
-      ...entry.evidence.map((item) => Date.parse(item.observedAt)),
-    ].reduce(
-      (max, candidate) =>
-        Number.isFinite(candidate) && candidate > max ? candidate : max,
-      0,
-    );
-    const entryAt = new Date(entryFloorMs).toISOString();
-
-    const entryOutcome: "submitted" | "not_submitted" =
-      primary && entry.id === primary.id ? "submitted" : "not_submitted";
-    const baseOutcomeId = entry.id.replace(/(?:_model_[0-9a-f-]+)+$/iu, "");
-    const nextId =
-      input.evidenceKind === "operator_confirmation"
-        ? `outcome_${randomUUID()}`
-        : `${baseOutcomeId || entry.id}_model_${randomUUID()}`;
-    const receipt = SubmissionOutcomeRecordSchema.parse({
-      ...entry,
-      id: nextId,
-      outcome: entryOutcome,
-      verifiedAt: entryAt,
-      evidence: [
-        {
-          id: `${input.evidenceKind === "operator_confirmation" ? "evidence" : "model"}_${randomUUID()}`,
-          kind: input.evidenceKind,
-          observedAt: entryAt,
-          destination: entryDestination,
-          artifactRefId: null,
-          summary:
-            entryOutcome === "submitted" || input.resolution === "not_submitted"
-              ? input.summary
-              : siblingSummary,
-        },
-      ],
-      retry: {
-        eligible: false,
-        blockReason:
-          entryOutcome === "submitted"
-            ? "submission_confirmed"
-            : "policy_decision",
-      },
-      ...(input.browserActionReason
-        ? {
-            browserAction: {
-              ...entry.browserAction,
-              reason: input.browserActionReason,
-            },
-          }
-        : {}),
+    const { entryAt, receipt } = buildSettlementReceipt(input, entry, primary, {
+      at,
+      entryDestination,
+      siblingSummary,
     });
     const recorded = ledger
       ? await input.repository.resolveSubmissionOutcome!({
@@ -399,6 +316,82 @@ export async function settleAllUnsettledApplicationSends(
       applicationRecordId: input.applicationRecordId,
     },
   );
+  return summarizeSettlement(
+    effectiveAfter,
+    existingSubmitted,
+    settledOutcomes,
+    {
+      failedCount,
+      unsettled,
+    },
+  );
+}
+
+function selectSettlementCandidates(
+  input: SettleAllUnsettledApplicationSendsInput,
+  partitioned: PartitionedApplicationSends,
+) {
+  const existingSubmitted = partitioned.submitted[0] ?? null;
+  const candidatePool = input.includeWaiting
+    ? partitioned.unsettled
+    : partitioned.unsettledNonWaiting;
+  const unsettled = candidatePool.filter(
+    (entry) =>
+      (!input.expectedOutcomeIds || input.expectedOutcomeIds.has(entry.id)) &&
+      !input.excludeOutcomeIds?.has(entry.id) &&
+      !input.excludeSendCallIds?.has(entry.idempotencyKey),
+  );
+  return { existingSubmitted, unsettled };
+}
+
+function orderSettlementTargets(
+  input: SettleAllUnsettledApplicationSendsInput,
+  existingSubmitted: SubmissionOutcomeRecord | null,
+  unsettled: SubmissionOutcomeRecord[],
+) {
+  const primary =
+    input.resolution === "submitted" && !existingSubmitted
+      ? ((input.primarySendCallId
+          ? unsettled.find(
+              (entry) => entry.idempotencyKey === input.primarySendCallId,
+            )
+          : undefined) ?? unsettled[0]!)
+      : null;
+
+  const at = input.now ?? new Date().toISOString();
+  const siblingSummary =
+    input.siblingNotSubmittedSummary ??
+    "Submission was confirmed under another send call for this posting; this earlier uncertain attempt did not separately submit.";
+  // A sibling's non-submission depends on the primary confirmation. Write
+  // that first even when the selected call is older. If its ledger revision
+  // changed or the write failed, leave the other calls uncertain for retry.
+  const targets = primary
+    ? [primary, ...unsettled.filter((entry) => entry !== primary)]
+    : unsettled;
+  return { primary, at, siblingSummary, targets };
+}
+
+function settlementDestination(
+  entry: SubmissionOutcomeRecord,
+  input: SettleAllUnsettledApplicationSendsInput,
+): SubmissionEvidenceDestination | null {
+  // Preserve each key's own destination URL; only fall back to the caller's
+  // destination when the earlier record has none.
+  return entry.evidence[0]?.destination ?? input.destination ?? null;
+}
+
+function summarizeSettlement(
+  effectiveAfter: PartitionedApplicationSends,
+  existingSubmitted: SubmissionOutcomeRecord | null,
+  settledOutcomes: SubmissionOutcomeRecord[],
+  {
+    failedCount,
+    unsettled,
+  }: {
+    failedCount: number;
+    unsettled: SubmissionOutcomeRecord[];
+  },
+): SettleAllUnsettledApplicationSendsResult {
   const primaryOutcome =
     existingSubmitted ??
     effectiveAfter.submitted[0] ??
@@ -418,109 +411,21 @@ export async function settleAllUnsettledApplicationSends(
   };
 }
 
-function leafLabel(question: string): string {
-  const trimmed = question.trim();
-  if (trimmed.includes("—")) return trimmed.split("—").at(-1)!.trim();
-  return trimmed;
-}
-
-function reviewHasCandidateName(
-  answers: readonly ApplicationReviewAnswer[],
-): boolean {
-  return answers.some((entry) => {
-    const value = entry.answer.trim();
-    if (!value) return false;
-    const raw = (entry.question || entry.fieldKey || "").toLowerCase();
-    const leaf = leafLabel(raw).toLowerCase();
-    return (
-      (/\b(?:full name|first name|your name|name|nombre|vorname|nachname)\b/u.test(
-        leaf,
-      ) ||
-        /\bname\b.*\b(?:first|last|full)\b/u.test(raw)) &&
-      !/company|employer|preferred|school|university|agency/u.test(leaf)
-    );
-  });
-}
-
-function reviewHasCandidateEmail(
-  answers: readonly ApplicationReviewAnswer[],
-): boolean {
-  return answers.some((entry) => {
-    const value = entry.answer.trim();
-    if (!value || !value.includes("@")) return false;
-    const leaf = leafLabel(
-      entry.question || entry.fieldKey || "",
-    ).toLowerCase();
-    return /\b(?:e-?mail|correo)\b/u.test(leaf);
-  });
-}
-
-/**
- * Supplement missing canonical candidate Name and Email from Profile on an
- * own_browser handoff reviewCard (e.g. when OAuth / account headers pre-filled
- * them without editable form inputs).
- */
-export function supplementOwnBrowserIdentityAnswers(
-  card: ApplicationReviewCard | null,
-  profile: CandidateProfile,
-  fallback: {
-    siteLabel: string;
-    pageUrl: string | null;
-    preparedAt?: string;
-  },
-): ApplicationReviewCard | null {
-  const existingAnswers = card?.answers ?? [];
-  const canonicalName =
-    profile.fullName?.trim() ||
-    [profile.firstName?.trim(), profile.lastName?.trim()]
-      .filter(Boolean)
-      .join(" ") ||
-    null;
-  const canonicalEmail = intendedAccountEmail(profile);
-
-  const supplemented: ApplicationReviewAnswer[] = [];
-  if (canonicalName && !reviewHasCandidateName(existingAnswers)) {
-    supplemented.push({
-      fieldKey: "profile.fullName",
-      control: "text",
-      sourceId: "profile.fullName",
-      question: "Full name",
-      answer: canonicalName,
-      source: "your profile",
-      written: false,
-      groundedIn: ["Profile full name"],
-    });
-  }
-  if (canonicalEmail && !reviewHasCandidateEmail(existingAnswers)) {
-    supplemented.push({
-      fieldKey: "profile.email",
-      control: "text",
-      sourceId: "profile.email",
-      question: "Email",
-      answer: canonicalEmail,
-      source: "your profile",
-      written: false,
-      groundedIn: ["Profile email"],
-    });
-  }
-  if (supplemented.length === 0) return card;
-  if (!card) {
-    const safeUrl =
-      fallback.pageUrl && URL.canParse(fallback.pageUrl)
-        ? fallback.pageUrl
-        : null;
-    return ApplicationReviewCardSchema.parse({
-      siteLabel: fallback.siteLabel,
-      pageUrl: safeUrl,
-      answers: supplemented,
-      attachments: [],
-      letter: null,
-      waitingOnYou: [],
-      preparedAt: fallback.preparedAt ?? new Date().toISOString(),
-    });
-  }
-  return {
-    ...card,
-    answers: [...supplemented, ...card.answers],
-  };
+function canReadSettlement(
+  repository: SendSettlementRepository,
+): repository is SendSettlementRepository &
+  Required<
+    Pick<
+      SendSettlementReader,
+      "listSubmissionOutcomeRecords" | "getSubmissionIdempotencyRecord"
+    >
+  > {
+  if (
+    typeof repository.listSubmissionOutcomeRecords !== "function" ||
+    typeof repository.getSubmissionIdempotencyRecord !== "function" ||
+    (typeof repository.resolveSubmissionOutcome !== "function" &&
+      typeof repository.reviseKeylessSubmissionOutcome !== "function")
+  )
+    return false;
+  return true;
 }

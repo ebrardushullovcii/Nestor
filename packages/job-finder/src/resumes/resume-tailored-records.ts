@@ -71,13 +71,13 @@ export function appendTailoredProjects({
       });
       projectEntry.included = index < draft.projectEntries.length;
       projectEntry.bullets = entry.bullets.map((text, bulletIndex) =>
-        createBullet(
-          `${projectEntry.id}_bullet_${bulletIndex + 1}`,
+        createBullet({
+          id: `${projectEntry.id}_bullet_${bulletIndex + 1}`,
           text,
-          createdAt,
+          updatedAt: createdAt,
           origin,
-          sharedRefs,
-        ),
+          sourceRefs: sharedRefs,
+        }),
       );
       return projectEntry;
     }),

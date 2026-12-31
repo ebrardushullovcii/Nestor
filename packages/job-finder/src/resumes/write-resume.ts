@@ -1,11 +1,9 @@
 import {
-  completeTailoredResumeDraft,
   parseUsageSiteId,
   withModelUsageContext,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
-  isResumeTemplateApplyEligible,
   JobPostingSchema,
   SavedJobSchema,
   type CandidateProfile,
@@ -19,27 +17,19 @@ import {
 } from "@nestor/contracts";
 import { withTraceScope } from "@nestor/core/run-trace";
 
-import { buildResumeDraftFromTailoredDraft } from "./resume-workspace-structure";
 import { buildResumeRenderDocument } from "./resume-render-document";
-import { sanitizeResumeDraft } from "./resume-workspace-helpers";
 import {
-  applyResumeFieldEdits,
-  applyResumeLanguage,
-  collectResumeLanguageFields,
-  collectResumeRevisionFields,
   hasUntranslatedResumeSourceProse,
   ResumeTighteningOutputError,
   tightenLocalizedResumeLanguage,
   writeResumeLanguage,
 } from "./resume-workspace-language";
+import { prepareResumeWriter } from "./resume-writer-request";
 import { buildResumeWriterReview } from "./resume-writer-review";
 import { extractCleanRoleTitle } from "./resume-target-headline";
 import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
-import {
-  annotateDraftWithChangeReasons,
-  buildAllModesResumeCraftContext,
-  recordAppliedRevision,
-} from "./resume-change-diff";
+import { annotateDraftWithChangeReasons } from "./resume-change-diff";
+import { recordAppliedRevision } from "./resume-rewrite-note";
 
 /** What every resume is written from: the person's profile and settings. */
 export interface ResumeWriterInputs {
@@ -173,22 +163,6 @@ function headlineFor(
   return ownHeadline(profile);
 }
 
-function extractDirectWriterHeadline(
-  draft: Parameters<typeof buildResumeDraftFromTailoredDraft>[0]["draft"],
-): string | undefined {
-  const trimmed = draft.headline?.trim();
-  return trimmed || undefined;
-}
-
-function extractTranslatedWriterHeadline(
-  draft: Parameters<typeof buildResumeDraftFromTailoredDraft>[0]["draft"],
-): string | undefined {
-  const translated = draft.languagePresentation?.translations
-    .find((entry) => entry.id === "headline")
-    ?.text.trim();
-  return translated || undefined;
-}
-
 type WriteResumeInput = ResumeWriterInputs & {
   job: JobDetail;
   level: ResumeLevel;
@@ -231,170 +205,21 @@ async function writeJobResume(
   const profile = savedProfile(input.profile);
   const job = toResumeJob(input.job);
   const searchPreferences = { ...input.searchPreferences, tailoringMode };
-  const resumeText = profile.baseResume.textContent;
-  const templates = deps.documentManager.listResumeTemplates();
-  const now = () => new Date().toISOString();
-  const headline = headlineFor(input.level, job, profile);
-  const revisionBase = input.rewriteNote ? input.currentDraft : null;
-  const assemble = (
-    draft: Parameters<typeof buildResumeDraftFromTailoredDraft>[0]["draft"],
-    templateId: ResumeDraft["templateId"],
-  ) => {
-    const at = now();
-    if (draft.revision && revisionBase) {
-      const revised = applyResumeFieldEdits(revisionBase, draft.revision.edits);
-      return {
-        ...revised,
-        templateId,
-        updatedAt: at,
-        approvedAt: null,
-        approvedExportId: null,
-      };
-    }
-    const resolvedHeadline =
-      extractDirectWriterHeadline(draft) ??
-      extractTranslatedWriterHeadline(draft) ??
-      headline;
-    const assembled = buildResumeDraftFromTailoredDraft({
-      job,
-      profile,
-      templateId,
-      draft,
-      createdAt: at,
-      generationMethod: "ai",
-      ...(resolvedHeadline !== undefined ? { headline: resolvedHeadline } : {}),
-    });
-    return draft.languagePresentation
-      ? applyResumeLanguage(
-          assembled,
-          draft.languagePresentation,
-          profile.projects.map((project) => project.id),
-        )
-      : assembled;
-  };
-  const sanitize = (draft: ResumeDraft, sourceSkills?: readonly string[]) =>
-    sanitizeResumeDraft({
-      draft,
-      job,
-      profile,
-      ...(sourceSkills ? { sourceSkills } : {}),
-    });
-
-  const baseDraft = assemble(
-    completeTailoredResumeDraft(
-      {},
-      { profile, job, settings, searchPreferences, resumeText },
-    ),
-    settings.resumeTemplateId,
-  );
-  // Source fields can also move between skill slots or use a shorter saved
-  // role summary based on the posting. Build the shared translation snapshot
-  // with the listing relevance inputs empty, then send this job's changes.
-  const profileOnlyJob = {
-    ...job,
-    title: "",
-    company: "",
-    location: "",
-    description: "",
-    summary: null,
-    keySkills: [],
-    responsibilities: [],
-    minimumQualifications: [],
-    preferredQualifications: [],
-  };
-  const profileLanguageDraft = buildResumeDraftFromTailoredDraft({
+  const prepared = prepareResumeWriter({
+    documentManager: deps.documentManager,
+    profile,
     job,
-    profile,
-    templateId: settings.resumeTemplateId,
-    draft: completeTailoredResumeDraft(
-      {},
-      {
-        profile,
-        job: profileOnlyJob,
-        settings,
-        searchPreferences,
-        resumeText,
-      },
-    ),
-    createdAt: baseDraft.createdAt,
-    generationMethod: "ai",
-    headline: null,
-  });
-  const previous = revisionBase
-    ? buildResumeRenderDocument(profile, revisionBase)
-    : null;
-  const request: Parameters<JobFinderAiClient["createResumeDraft"]>[0] = {
-    ...(signal ? { signal } : {}),
-    ...(input.bypassPrefixWarm ? { bypassPrefixWarm: true } : {}),
-    profile,
-    searchPreferences,
     settings,
-    job,
-    resumeText,
-    resumeHeadline: headline ?? ownHeadline(profile),
-    availableTemplates: templates,
-    selectedTemplateId: revisionBase?.templateId ?? settings.resumeTemplateId,
-    templateSelectionLocked: false,
-    language: null,
-    languageFields: collectResumeLanguageFields(baseDraft),
-    profileLanguageFields: collectResumeLanguageFields(profileLanguageDraft),
-    targetPageCount: revisionBase?.targetPageCount ?? baseDraft.targetPageCount,
-    layoutSource: previous ?? buildResumeRenderDocument(profile, baseDraft),
-    ...(previous && revisionBase
-      ? {
-          currentResume: {
-            headline: previous.headline,
-            sections: previous.sections,
-            editableFieldIds: collectResumeRevisionFields(revisionBase).map(
-              ({ id }) => id,
-            ),
-          },
-        }
-      : {}),
-    researchContext: buildAllModesResumeCraftContext(job, input.rewriteNote),
-    renderPreview: async ({ draft, templateId, signal: previewSignal }) => {
-      const template = templates.find((entry) => entry.id === templateId);
-      if (!template || !isResumeTemplateApplyEligible(template)) {
-        throw new Error(`Resume template '${templateId}' is unavailable.`);
-      }
-      const checkSignal =
-        previewSignal && signal
-          ? AbortSignal.any([previewSignal, signal])
-          : (previewSignal ?? signal);
-      const preview = sanitize(assemble(draft, template.id), draft.coreSkills);
-      const rendered = await deps.documentManager.renderResumeArtifact({
-        ...(checkSignal ? { signal: checkSignal } : {}),
-        job,
-        profile,
-        renderDocument: buildResumeRenderDocument(profile, preview),
-        templateId: template.id,
-        settings,
-      });
-      await deps.documentManager.discardResumeArtifact?.(rendered);
-      // Return render and layout facts to the writer.
-      return {
-        templateId: template.id,
-        pageCount: rendered.pageCount ?? null,
-        lastPageFillRatio: rendered.lastPageFillRatio ?? null,
-        lastPageLineCount: rendered.lastPageLineCount ?? null,
-        targetPageCount: preview.targetPageCount,
-        warnings: rendered.warnings ?? [],
-        fileName: rendered.fileName,
-        languageFields: collectResumeLanguageFields(preview),
-      };
-    },
-  };
+    searchPreferences,
+    getHeadline: () => headlineFor(input.level, job, profile),
+    getOwnHeadline: () => ownHeadline(profile),
+    getRevisionBase: () => (input.rewriteNote ? input.currentDraft : null),
+    input,
+  });
+  const { request, baseDraft, revisionBase } = prepared;
   const written = await deps.aiClient.createResumeDraft(request);
 
-  const sanitized = sanitize(
-    assemble(
-      written,
-      written.recommendedTemplateId ??
-        revisionBase?.templateId ??
-        settings.resumeTemplateId,
-    ),
-    written.coreSkills,
-  );
+  const sanitized = assembleWrittenResume(written, prepared, settings);
   // Every level keeps the model's written content; preview supplies layout facts
   // to the writer without an editorial pass over its claims or prose.
   const finalDraft = sanitized;
@@ -403,14 +228,7 @@ async function writeJobResume(
   let localized = finalDraft;
   // A targeted edit already replaces the requested fields in their final
   // language. Whole-document translation would change unrelated wording.
-  if (
-    !written.revision &&
-    hasUntranslatedResumeSourceProse(
-      finalDraft,
-      profile,
-      written.languagePresentation?.savedLanguage,
-    )
-  ) {
+  if (needsSourceTranslation(written, finalDraft, profile)) {
     localized = await writeResumeLanguage({
       aiClient: deps.aiClient,
       draft: finalDraft,
@@ -435,12 +253,7 @@ async function writeJobResume(
       return rendered;
     };
     let rendered = await measureLocalized(localized);
-    while (
-      deps.aiClient.chatWithTools &&
-      rendered.pageCount !== null &&
-      rendered.pageCount !== undefined &&
-      rendered.pageCount > localized.targetPageCount
-    ) {
+    while (needsLocalizedFit(deps.aiClient, rendered, localized)) {
       signal?.throwIfAborted();
       const prevPages = rendered.pageCount;
       const prevLines = rendered.lastPageLineCount ?? null;
@@ -474,15 +287,14 @@ async function writeJobResume(
         localized = tightened.draft;
         break;
       }
-      const improved =
-        nextPages < prevPages ||
-        (nextPages === prevPages &&
-          ((typeof nextLines === "number" &&
-            typeof prevLines === "number" &&
-            nextLines < prevLines) ||
-            (typeof nextFill === "number" &&
-              typeof prevFill === "number" &&
-              nextFill < prevFill)));
+      const improved = didLocalizedLayoutImprove({
+        nextPages,
+        nextLines,
+        nextFill,
+        prevPages,
+        prevLines,
+        prevFill,
+      });
       if (!improved) {
         if (nextPages <= prevPages) localized = tightened.draft;
         break;
@@ -491,6 +303,79 @@ async function writeJobResume(
       rendered = nextRendered;
     }
   }
+  return finishWrittenResume(written, localized, {
+    request,
+    revisionBase,
+    baseDraft,
+    profile,
+    job,
+    input,
+  });
+}
+
+function didLocalizedLayoutImprove({
+  nextPages,
+  nextLines,
+  nextFill,
+  prevPages,
+  prevLines,
+  prevFill,
+}: {
+  nextPages: number;
+  prevPages: number;
+  nextLines: number | null;
+  prevLines: number | null;
+  nextFill: number | null;
+  prevFill: number | null;
+}): boolean {
+  return (
+    nextPages < prevPages ||
+    (nextPages === prevPages &&
+      ((typeof nextLines === "number" &&
+        typeof prevLines === "number" &&
+        nextLines < prevLines) ||
+        (typeof nextFill === "number" &&
+          typeof prevFill === "number" &&
+          nextFill < prevFill)))
+  );
+}
+
+function needsLocalizedFit(
+  aiClient: JobFinderAiClient,
+  rendered: Awaited<
+    ReturnType<ResumeWriterDeps["documentManager"]["renderResumeArtifact"]>
+  >,
+  localized: ResumeDraft,
+): rendered is typeof rendered & { pageCount: number } {
+  if (
+    aiClient.chatWithTools &&
+    rendered.pageCount !== null &&
+    rendered.pageCount !== undefined &&
+    rendered.pageCount > localized.targetPageCount
+  )
+    return true;
+  return false;
+}
+
+function finishWrittenResume(
+  written: Awaited<ReturnType<JobFinderAiClient["createResumeDraft"]>>,
+  localized: ResumeDraft,
+  {
+    request,
+    revisionBase,
+    baseDraft,
+    profile,
+    job,
+    input,
+  }: {
+    request: Parameters<JobFinderAiClient["createResumeDraft"]>[0];
+    revisionBase: ResumeDraft | null | undefined;
+    baseDraft: ResumeDraft;
+    profile: CandidateProfile;
+    job: SavedJob;
+    input: WriteResumeInput;
+  },
+): ResumeDraft {
   const annotated =
     written.revision && revisionBase
       ? recordAppliedRevision(localized, input.rewriteNote ?? "")
@@ -512,4 +397,35 @@ async function writeJobResume(
     status: "draft",
     writerVersion: RESUME_WRITER_VERSION,
   };
+}
+
+function assembleWrittenResume(
+  written: Awaited<ReturnType<JobFinderAiClient["createResumeDraft"]>>,
+  { assemble, sanitize, revisionBase }: ReturnType<typeof prepareResumeWriter>,
+  settings: JobFinderSettings,
+): ResumeDraft {
+  return sanitize(
+    assemble(
+      written,
+      written.recommendedTemplateId ??
+        revisionBase?.templateId ??
+        settings.resumeTemplateId,
+    ),
+    written.coreSkills,
+  );
+}
+
+function needsSourceTranslation(
+  written: Awaited<ReturnType<JobFinderAiClient["createResumeDraft"]>>,
+  finalDraft: ResumeDraft,
+  profile: CandidateProfile,
+) {
+  return (
+    !written.revision &&
+    hasUntranslatedResumeSourceProse(
+      finalDraft,
+      profile,
+      written.languagePresentation?.savedLanguage,
+    )
+  );
 }

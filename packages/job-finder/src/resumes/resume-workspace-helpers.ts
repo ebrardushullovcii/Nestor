@@ -17,7 +17,7 @@ import {
   appendKeywordIssues,
   appendCompositionIssues,
 } from "./resume-composition-validation";
-import { buildResumeEntryDateQualityIssues } from "./resume-entry-ordering";
+import { buildResumeEntryDateQualityIssues } from "./resume-entry-date-quality";
 import {
   assessResumeClaims,
   isGeneratedResumeClaimOrigin,
