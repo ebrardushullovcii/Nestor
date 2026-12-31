@@ -13,7 +13,7 @@ import {
   type ApplyJobsQueueResult,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
-import { toFilterSql } from "../jobs/job-list";
+import { toFilterSql } from "../jobs/job-list-filter";
 import {
   CAN_QUEUE_BULK_APPLICATION,
   HAS_APPLY_READY_RESUME,

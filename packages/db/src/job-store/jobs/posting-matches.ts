@@ -311,6 +311,57 @@ export function dropMisreadRequisitionKeys(
     job.company,
     rows.map((row) => row.url),
   );
+  const { given, misread } = readRequisitionEvidence({
+    rows,
+    savedUrls,
+    employerPage,
+    boards,
+    job,
+    text,
+    stored,
+    sightings,
+    sql,
+    jobId,
+  });
+  const dropped: string[] = [];
+  const remove = sql("DELETE FROM job_keys WHERE key = ?");
+  for (const { key } of reqKeys) {
+    const sep = key.indexOf("|", 4);
+    const id = sep > 4 ? key.slice(4, sep) : "";
+    if (!id || !misread.has(id) || given.has(id)) continue;
+    remove.run(key);
+    dropped.push(id);
+  }
+  return dropped;
+}
+
+function readRequisitionEvidence(input: {
+  rows: (
+    | { company: string; url: string; apply_url: string | null }
+    | { url: string; apply_url: string | null; source_id: string }
+  )[];
+  savedUrls: string[];
+  employerPage: (url: string) => boolean;
+  boards: string[];
+  job: { company: string; url: string; apply_url: string | null };
+  text: (value: unknown) => string | null;
+  stored: { ats: unknown; page_url: unknown; page_id: unknown } | undefined;
+  sightings: { url: string; apply_url: string | null; source_id: string }[];
+  sql: Statements;
+  jobId: number;
+}) {
+  const {
+    rows,
+    savedUrls,
+    employerPage,
+    boards,
+    job,
+    text,
+    stored,
+    sightings,
+    sql,
+    jobId,
+  } = input;
   const given = new Set<string>();
   const misread = new Set<string>();
   const read = (url: string, trusted: boolean) => {
@@ -350,14 +401,6 @@ export function dropMisreadRequisitionKeys(
     const id = normalizeRequisitionId(key.slice(sep + 1));
     if (id) given.add(id);
   }
-  const dropped: string[] = [];
-  const remove = sql("DELETE FROM job_keys WHERE key = ?");
-  for (const { key } of reqKeys) {
-    const sep = key.indexOf("|", 4);
-    const id = sep > 4 ? key.slice(4, sep) : "";
-    if (!id || !misread.has(id) || given.has(id)) continue;
-    remove.run(key);
-    dropped.push(id);
-  }
-  return dropped;
+
+  return { given, misread };
 }

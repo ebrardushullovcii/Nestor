@@ -1,8 +1,9 @@
 import type { JobSelection } from "@nestor/contracts";
-import { RESCORABLE_FIT, savedRescoreWhere } from "../fit/fit";
-import { toFilterSql } from "./job-list";
+
 import { prepareReview } from "./saved-job-review";
 import type { Statements } from "../shared/statements";
+import { toFilterSql } from "./job-list-filter";
+import { RESCORABLE_FIT, savedRescoreWhere } from "../fit/fit-rescore";
 
 /** Resolve once for preview. Confirm only rechecks the supplied IDs against
  * the same eligibility criteria as the regular Found re-score. */

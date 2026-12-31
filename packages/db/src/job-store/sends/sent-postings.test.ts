@@ -16,7 +16,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { createApplicationStore } from "../applications/application-store";
-import { findSentJobsByRecordedUrl } from "../jobs/found-jobs";
+import { findSentJobsByRecordedUrl } from "../jobs/found-job-identity";
 import { approveOriginalResumesForTests, resetJobStore } from "../job-store";
 import { createSendGuards } from "../applications/send-guards";
 import { createStatements } from "../shared/statements";

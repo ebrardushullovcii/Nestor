@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-import { migrateHideOwners, registerFitCountsCache } from "../fit/fit";
+import { migrateHideOwners } from "../fit/fit";
+import { registerFitCountsCache } from "../fit/fit-counts";
 import { registerReviewCache } from "../jobs/saved-job-review";
 import { registerEmployerHold } from "../needs-you/employers/employer-needs-you-hold";
 import { registerApplicationJournal } from "../sends/application-detail-journal";

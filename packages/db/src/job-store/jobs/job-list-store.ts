@@ -5,13 +5,10 @@ import {
 } from "@nestor/contracts";
 import type { JobStore } from "../shared/store";
 
-import {
-  countJobs,
-  getJob,
-  listJobs,
-  readStageCounts,
-  searchPaletteJobs,
-} from "./job-list";
+import { countJobs, listJobs } from "./job-list";
+import { getJob } from "./job-detail";
+import { readStageCounts } from "./job-stage-counts";
+import { searchPaletteJobs } from "./job-palette";
 import {
   writeMove,
   writeStage,

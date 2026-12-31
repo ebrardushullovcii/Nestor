@@ -1,16 +1,20 @@
 import {
   backgroundFitJobIds,
+  fitSummary,
+  requestDeferredFits,
+  restoreAgeHidden,
+  unscoredJobIds,
+} from "../fit/fit";
+import {
   deferredFitCount,
   fitCounts,
-  fitSummary,
+  restoreAgeHiddenUrls,
+} from "../fit/fit-counts";
+import {
   hasSavedJobsToRescore,
   previewSavedJobsRescore,
   queueSavedJobsRescore,
-  requestDeferredFits,
-  restoreAgeHidden,
-  restoreAgeHiddenUrls,
-  unscoredJobIds,
-} from "../fit/fit";
+} from "../fit/fit-rescore";
 import type { JobStore } from "../shared/store";
 import { recordActiveFeedRead } from "./active-feed-evidence";
 import { CHANGE_ID_LIMIT } from "./job-moves";

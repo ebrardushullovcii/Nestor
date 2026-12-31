@@ -47,7 +47,8 @@ import { applicationSendReviews } from "../sends/application-send-review";
 import { modelWaitFor } from "../status/application-model-waits";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 
-import { countScheduleUpcoming, jobTextFilterSql } from "../jobs/job-list";
+import { countScheduleUpcoming } from "../jobs/job-stage-counts";
+import { jobTextFilterSql } from "../jobs/job-text-query";
 import { fixedPlan } from "../shared/statements";
 import { createRowUndo } from "../shared/row-undo";
 import {

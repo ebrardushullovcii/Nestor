@@ -12,7 +12,7 @@ import {
   SCHEDULE_NOT_PASSED_SQL,
   readStageCounts,
   scheduleNotPassedParams,
-} from "../jobs/job-list";
+} from "../jobs/job-stage-counts";
 import { readNeedsYouWorkload } from "../needs-you/cards/workload";
 import { createResumeStore } from "../resumes/resumes";
 import { APPLY_TAKES_NOW } from "../status/shortlist-status";

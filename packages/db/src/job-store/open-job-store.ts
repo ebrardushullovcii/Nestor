@@ -1,4 +1,4 @@
-import { releaseFitCountsCache } from "./fit/fit";
+import { releaseFitCountsCache } from "./fit/fit-counts";
 import { releaseBoardCheckTargetsCache } from "./job-sites/board-checks";
 import { fitQueueStore } from "./jobs/fit-queue-store";
 import { foundJobsStore } from "./jobs/found-jobs-store";
