@@ -1,3 +1,4 @@
+import { plainFieldName } from "./profile-field-labels";
 import type { AssistantPersonalState } from "./store-reads";
 import { resolveProfileResumeLevel } from "../resumes/write-resume";
 import { describeProfileAssistantBehavior } from "@nestor/ai-providers";
@@ -162,46 +163,6 @@ function buildProfileDigest(
 const SIDEBAR_SUGGEST_A_LITTLE =
   "How much to volunteer (the person chose Suggest a little): do what the person asked. After a self-contained edit, acknowledge the saved result and stop; do not append an offer, follow-up question or proposal for extra work. Report material side effects without offering to fix unrelated work. For broader advice, add at most one related proposal only when it fixes a clear gap they would want fixed now; usually add none. Never add one during profile setup, and never remind them about proposals already waiting: the cards show them.";
 
-/** Profile and preference fields as the app labels them. */
-const FIELD_LABELS: Record<string, string> = {
-  jobFamilies: "Related role areas",
-  targetRoles: "Target roles",
-  locations: "Locations",
-  excludedLocations: "Excluded locations",
-  workModes: "Work modes",
-  seniorityLevels: "Seniority levels",
-  employmentTypes: "Employment types",
-  targetIndustries: "Industries",
-  targetCompanyStages: "Company stages",
-  companyBlacklist: "Companies to avoid",
-  companyWhitelist: "Preferred companies",
-  compensation: "Pay",
-  headline: "Headline",
-  summary: "Summary",
-  fullSummary: "Summary",
-  achievements: "Achievements",
-  companyName: "Company",
-  schoolName: "School",
-  professionalSummary: "Summary",
-  currentLocation: "Current location",
-  yearsExperience: "Years of experience",
-  skills: "Skills",
-  experiences: "Work history",
-  education: "Education",
-  links: "Links",
-  workEligibility: "Work eligibility",
-};
-
-/** A field path as the person sees it on screen, never the stored key. */
-export function plainFieldName(path: string): string {
-  const key = path.split(/[.[]/u).at(-1)?.replace(/\]$/u, "") ?? path;
-  const root = path.split(/[.[]/u)[0] ?? path;
-  const label = FIELD_LABELS[key] ?? FIELD_LABELS[root];
-  if (label) return label;
-  const words = key.replace(/([a-z])([A-Z])/gu, "$1 $2").toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 const JOB_FILTER_KEYS = Object.keys(JobFilterSchema.shape);
 
 /**
@@ -309,73 +270,7 @@ export function buildContextBlock(input: {
   ];
   const context = input.context;
   if (context) {
-    lines.push(
-      `Screen: ${ASSISTANT_SCREEN_LABELS[context.screen] ?? context.screen} (id ${context.screen})${context.sectionLabel ? `, section ${context.sectionLabel}` : ""}; route ${context.route || "/"}`,
-    );
-    if (context.focus) {
-      lines.push(
-        `Open ${context.focus.kind}: ${context.focus.id}${context.focus.label ? ` (${context.focus.label})` : ""}`,
-      );
-    }
-    lines.push(...describeList(context, input.resultSets));
-    if (context.editor?.editor === "profile") {
-      lines.push(
-        context.editor.dirtyFields.length > 0
-          ? `Profile editor has unsaved edits in: ${context.editor.dirtyFields
-
-              .map((field) => `${plainFieldName(field)} (${field})`)
-              .join(
-                ", ",
-              )}. Changes to other fields keep them; only these exact fields would clash. Open requested tabs inside Profile as usual, including Job sites (sources). Switching Profile tabs keeps these edits. Leaving Profile asks the person to discard them. Name fields to the person by their on-screen names, not the keys in brackets.`
-          : "Profile editor: no unsaved edits.",
-      );
-      if (context.editor.section)
-        lines.push(`Profile section: ${context.editor.section}`);
-      if (context.editor.selection?.recordId) {
-        lines.push(`Selected card: ${context.editor.selection.recordId}`);
-      }
-    }
-    if (context.editor?.editor === "resume") {
-      lines.push(
-        `Resume studio for job ${context.editor.jobId}: ${context.editor.mode === "original" ? "Original (the imported file is sent)" : "editable draft"}, revision ${context.editor.savedRevision ?? "?"}${context.editor.hasUnsavedEdits ? ", with unsaved edits in the editor" : ""}.`,
-      );
-      const selection = context.editor.selection;
-      if (
-        selection &&
-        (selection.sectionId || selection.bulletIds.length || selection.text)
-      ) {
-        lines.push(
-          `Selected in the resume: section ${selection.sectionId ?? "?"}${selection.entryId ? `, entry ${selection.entryId}` : ""}${selection.bulletIds.length ? `, bullets ${selection.bulletIds.join(", ")}` : ""}${selection.text ? `, text "${selection.text}"` : ""}`,
-        );
-      }
-    }
-    if (context.browser) {
-      lines.push(
-        `Browser tab ${context.browser.tabId} is ${context.browser.visible ? "open" : "minimized"} at ${context.browser.url}${context.browser.title ? ` ("${context.browser.title}")` : ""}. Browser observations work in this lent tab. For unrelated addresses use browser_open in a separate tab; never navigate an unfinished form away.`,
-      );
-    } else {
-      lines.push(
-        "No browser tab is lent to this message. Do not treat the Job Finder screen's list as a browser page. Apply may own separate background form tabs; use the application commands to inspect, open or send them instead of inferring they are closed.",
-      );
-    }
-    if (context.selectedText) {
-      lines.push(`Selected text: "${context.selectedText}"`);
-    }
-    for (const mention of context.mentions) {
-      lines.push(
-        `Mentioned ${mention.kind}: ${mention.id}${mention.label ? ` (${mention.label})` : ""}`,
-      );
-    }
-    for (const attachment of context.attachments) {
-      lines.push(
-        `Attached file: ${attachment.fileName} (document ${attachment.documentId})`,
-      );
-    }
-    if (context.attachments.length > 0) {
-      lines.push(
-        "Attached files are saved to the person's documents for applications: when Job Finder fills a form it uploads the matching one to that form's file field (portfolio, transcript, cover letter). Using them for an application needs no other step.",
-      );
-    }
+    appendScreenContext(lines, context, input.resultSets);
   }
   const snapshot = input.snapshot;
   if (snapshot.profileSetupState) {
@@ -436,4 +331,85 @@ export function buildContextBlock(input: {
     lines.push(`Waiting for their answer to: ${question}`);
   }
   return `<context>\n${lines.join("\n")}\n</context>`;
+}
+
+function appendScreenContext(
+  lines: string[],
+  context: AssistantContextReference,
+  resultSets: readonly AssistantResultSet[],
+) {
+  lines.push(
+    `Screen: ${ASSISTANT_SCREEN_LABELS[context.screen] ?? context.screen} (id ${context.screen})${context.sectionLabel ? `, section ${context.sectionLabel}` : ""}; route ${context.route || "/"}`,
+  );
+  if (context.focus) {
+    lines.push(
+      `Open ${context.focus.kind}: ${context.focus.id}${context.focus.label ? ` (${context.focus.label})` : ""}`,
+    );
+  }
+  lines.push(...describeList(context, resultSets));
+  appendEditorContext(lines, context);
+  if (context.browser) {
+    lines.push(
+      `Browser tab ${context.browser.tabId} is ${context.browser.visible ? "open" : "minimized"} at ${context.browser.url}${context.browser.title ? ` ("${context.browser.title}")` : ""}. Browser observations work in this lent tab. For unrelated addresses use browser_open in a separate tab; never navigate an unfinished form away.`,
+    );
+  } else {
+    lines.push(
+      "No browser tab is lent to this message. Do not treat the Job Finder screen's list as a browser page. Apply may own separate background form tabs; use the application commands to inspect, open or send them instead of inferring they are closed.",
+    );
+  }
+  if (context.selectedText) {
+    lines.push(`Selected text: "${context.selectedText}"`);
+  }
+  for (const mention of context.mentions) {
+    lines.push(
+      `Mentioned ${mention.kind}: ${mention.id}${mention.label ? ` (${mention.label})` : ""}`,
+    );
+  }
+  for (const attachment of context.attachments) {
+    lines.push(
+      `Attached file: ${attachment.fileName} (document ${attachment.documentId})`,
+    );
+  }
+  if (context.attachments.length > 0) {
+    lines.push(
+      "Attached files are saved to the person's documents for applications: when Job Finder fills a form it uploads the matching one to that form's file field (portfolio, transcript, cover letter). Using them for an application needs no other step.",
+    );
+  }
+}
+
+function appendEditorContext(
+  lines: string[],
+  context: AssistantContextReference,
+) {
+  if (context.editor?.editor === "profile") {
+    lines.push(
+      context.editor.dirtyFields.length > 0
+        ? `Profile editor has unsaved edits in: ${context.editor.dirtyFields
+
+            .map((field) => `${plainFieldName(field)} (${field})`)
+            .join(
+              ", ",
+            )}. Changes to other fields keep them; only these exact fields would clash. Open requested tabs inside Profile as usual, including Job sites (sources). Switching Profile tabs keeps these edits. Leaving Profile asks the person to discard them. Name fields to the person by their on-screen names, not the keys in brackets.`
+        : "Profile editor: no unsaved edits.",
+    );
+    if (context.editor.section)
+      lines.push(`Profile section: ${context.editor.section}`);
+    if (context.editor.selection?.recordId) {
+      lines.push(`Selected card: ${context.editor.selection.recordId}`);
+    }
+  }
+  if (context.editor?.editor === "resume") {
+    lines.push(
+      `Resume studio for job ${context.editor.jobId}: ${context.editor.mode === "original" ? "Original (the imported file is sent)" : "editable draft"}, revision ${context.editor.savedRevision ?? "?"}${context.editor.hasUnsavedEdits ? ", with unsaved edits in the editor" : ""}.`,
+    );
+    const selection = context.editor.selection;
+    if (
+      selection &&
+      (selection.sectionId || selection.bulletIds.length || selection.text)
+    ) {
+      lines.push(
+        `Selected in the resume: section ${selection.sectionId ?? "?"}${selection.entryId ? `, entry ${selection.entryId}` : ""}${selection.bulletIds.length ? `, bullets ${selection.bulletIds.join(", ")}` : ""}${selection.text ? `, text "${selection.text}"` : ""}`,
+      );
+    }
+  }
 }

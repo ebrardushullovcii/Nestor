@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import type { AnswerFollowUp } from "./answer-progress";
-import type { useTriage } from "./use-triage";
+import type { AnswerFollowUp } from "./progress/answer-progress";
+import type { useTriage } from "./workbench/use-triage";
 
 export type NeedsYouView = "workbench" | "application" | "list";
 

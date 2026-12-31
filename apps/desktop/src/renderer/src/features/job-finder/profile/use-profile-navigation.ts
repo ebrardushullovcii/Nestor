@@ -4,14 +4,14 @@ import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
 import {
   focusProfileDeepLink,
   resetProfileSectionScroll,
-} from "./profile-deep-link-focus";
-import type { ProfileDeepLinkFocus } from "./profile-deep-link-focus";
+} from "./editing/profile-deep-link-focus";
+import type { ProfileDeepLinkFocus } from "./editing/profile-deep-link-focus";
 import {
   focusProfileImportSuggestion,
   getImportSuggestionFormRecordId,
   getNeedsYouSuggestionPath,
   getProfileImportSuggestionDestination,
-} from "./profile-import-suggestion-navigation";
+} from "./resume/profile-import-suggestion-navigation";
 import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
 import type { ProfileSection } from "./profile-screen-progress";
 

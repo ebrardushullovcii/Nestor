@@ -11,8 +11,8 @@ import {
   hasSearchPreferencesDraftChanges,
   type ProfileEditorValues,
   type SearchPreferencesEditorValues,
-} from "../profile/profile-editor";
-import { buildDraftAwareSetupReviewItems } from "../profile/profile-setup-screen-helpers";
+} from "../profile/editing/profile-editor";
+import { buildDraftAwareSetupReviewItems } from "../profile/setup/profile-setup-screen-helpers";
 import { buildProfileSetupPayload } from "./build-setup-profile-payload";
 
 export function useSetupProfileDraft(

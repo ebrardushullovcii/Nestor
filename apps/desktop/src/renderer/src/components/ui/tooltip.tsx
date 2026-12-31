@@ -8,11 +8,14 @@ const TooltipProviderPresent = React.createContext(false);
 /**
  * Shared app-level tooltip provider so scanning across adjacent toolbar
  * controls opens subsequent hints smoothly without waiting the full initial
- * delay on every button.
+ * delay on every button. A hint is words only, so it closes as the pointer
+ * leaves its control: one kept open under the pointer would cover, and take the
+ * click of, the button beneath it.
  */
 function TooltipProvider({
   delayDuration = 300,
   skipDelayDuration = 120,
+  disableHoverableContent = true,
   children,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
@@ -21,6 +24,7 @@ function TooltipProvider({
       <TooltipPrimitive.Provider
         data-slot="tooltip-provider"
         delayDuration={delayDuration}
+        disableHoverableContent={disableHoverableContent}
         skipDelayDuration={skipDelayDuration}
         {...props}
       >
@@ -40,6 +44,7 @@ function Tooltip({
     <TooltipPrimitive.Provider
       data-slot="tooltip-provider"
       delayDuration={300}
+      disableHoverableContent
       skipDelayDuration={120}
     >
       {root}

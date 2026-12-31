@@ -1,3 +1,4 @@
+import { cn } from "@renderer/lib/cn";
 import { Button } from "@renderer/components/ui/button";
 import { type ReactNode } from "react";
 import { ResumePaperSkeleton } from "./resume-paper-skeleton";
@@ -34,6 +35,7 @@ export function ResumePaper(
     label?: string;
     /** A quiet note at the toolbar's start, after the page count. */
     note?: ReactNode;
+    floating?: boolean;
     /** Click-to-edit: the part of the page the person clicked. */
     onSelectTarget?: ((target: ResumePreviewTarget) => void) | undefined;
     /** The field being edited, outlined on the page. */
@@ -62,13 +64,20 @@ export function ResumePaper(
       <span data-resume-click-hint>Click any line to edit it</span>
     ) : null);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--resume-preview-frame)">
-      <ResumePaperToolbar
-        desk={desk}
-        lighting={lighting}
-        note={note}
-        pagination={reading}
-      />
+    <div
+      className={cn(
+        "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border) bg-(--resume-preview-frame)",
+        props.floating && "relative",
+      )}
+    >
+      {!props.floating ? (
+        <ResumePaperToolbar
+          desk={desk}
+          lighting={lighting}
+          note={note}
+          pagination={reading}
+        />
+      ) : null}
       <div
         aria-label={`${props.label ?? "Resume"}, ${pages === 1 ? "1 page" : `${pages} pages`}, ${percent}. Plus and minus zoom, 0 fits the width, 1 is actual size.`}
         className="min-h-0 flex-1 overflow-auto outline-none will-change-scroll focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
@@ -77,7 +86,14 @@ export function ResumePaper(
         onScroll={onScroll}
         ref={deskRef}
         role="region"
-        style={{ padding: `4px ${DESK_PADDING}px` }}
+        style={{
+          padding: `4px ${DESK_PADDING}px ${props.floating ? 52 : 4}px`,
+        }}
+        title={
+          props.floating && props.onSelectTarget
+            ? "Click any line to edit it"
+            : undefined
+        }
         tabIndex={0}
       >
         {/* Centred when it is smaller than the desk, scrolled when larger:
@@ -117,6 +133,15 @@ export function ResumePaper(
           )}
         </div>
       </div>
+      {props.floating ? (
+        <ResumePaperToolbar
+          desk={desk}
+          lighting={lighting}
+          note={note}
+          pagination={reading}
+          floating
+        />
+      ) : null}
     </div>
   );
 }
@@ -130,6 +155,7 @@ export function ResumePreview(props: {
   stagedHtml?: string | null | undefined;
   onStagedReady?: ((html: string) => void) | undefined;
   error: string | null;
+  floating?: boolean;
   /** Draws the preview again after it failed. */
   onRetry?: () => void;
   label?: string;
@@ -144,6 +170,7 @@ export function ResumePreview(props: {
     return (
       <ResumePaper
         html={props.preview.html}
+        floating={props.floating ?? false}
         onSelectTarget={props.onSelectTarget}
         onStagedReady={props.onStagedReady}
         pageCount={props.preview.pageCount}

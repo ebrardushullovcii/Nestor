@@ -4,7 +4,6 @@ import {
   type TrackerRow,
   type TrackerStatus,
 } from "@nestor/contracts";
-import { Archive } from "lucide-react";
 import { useId } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
@@ -19,9 +18,6 @@ type StageStatusProps = {
   onUpdateRoundStatus?: (() => void) | undefined;
   onChange: (status: Exclude<TrackerStatus, "applying" | "not_sent">) => void;
   archived?: boolean;
-  canArchive?: boolean;
-  archiving?: boolean;
-  onArchive?: () => void;
   canMarkNoReply?: boolean;
   markingNoReply?: boolean;
   onMarkNoReply?: () => void;
@@ -47,7 +43,7 @@ export function StageStatus(props: StageStatusProps) {
       ? "Mark submitted"
       : props.hasFutureRoundEvent
         ? "Update status"
-        : "Log outcome";
+        : "Add outcome";
   return (
     <div className="grid gap-2" data-application-stage>
       <div className="flex flex-wrap items-center gap-2">
@@ -116,20 +112,6 @@ export function StageStatus(props: StageStatusProps) {
             variant="ghost"
           >
             Mark no reply
-          </Button>
-        ) : null}
-        {props.canArchive && props.onArchive ? (
-          <Button
-            data-archive-application
-            disabled={props.archiving}
-            onClick={props.onArchive}
-            size="toolbar"
-            title="Archive out of the active queue (receipts and history are preserved)"
-            type="button"
-            variant="ghost"
-          >
-            <Archive aria-hidden />
-            Archive
           </Button>
         ) : null}
       </div>

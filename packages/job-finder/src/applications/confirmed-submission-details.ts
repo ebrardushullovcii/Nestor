@@ -60,12 +60,7 @@ export function resolveSafeSendDestinationUrl(
   return new URL("https://application.invalid/");
 }
 
-/**
- * Builds durable `ApplyExecutionResult` and `ApplicationReviewCard` snapshots
- * immediately upon send confirmation so manual `Stop`, abort, or crash before
- * `finish` never loses the submitted receipt, answers, or verified PDF badge.
- */
-export function buildConfirmedSubmissionDetails(input: {
+type ConfirmedSubmissionInput = {
   jobId: number;
   company: string;
   targetUrl: string;
@@ -83,46 +78,79 @@ export function buildConfirmedSubmissionDetails(input: {
   durableEvidenceOptions?:
     | Parameters<typeof sanitizeDurableMailboxEvidence>[1]
     | undefined;
-}): {
+};
+
+function buildFallbackReview(
+  { attemptProgress, attemptUploadReceipts, company }: ConfirmedSubmissionInput,
+  {
+    fallbackPageUrl,
+    submittedAt,
+  }: { fallbackPageUrl: string | null; submittedAt: string },
+): ApplicationReviewCard {
+  const dedupedAnswers = new Map<string, string>();
+  for (const entry of attemptProgress?.filledValues ?? []) {
+    const field = entry.field.trim();
+    const value = entry.value.trim();
+    if (field && value) dedupedAnswers.set(field, value);
+  }
+  const attachments =
+    attemptUploadReceipts.length > 0
+      ? attemptUploadReceipts.map((entry) => ({
+          ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
+          ...(entry.documentId ? { documentId: entry.documentId } : {}),
+          label: entry.label.trim() || "Attachment",
+          fileName: entry.fileName.trim() || "attachment",
+          field: entry.field.trim() || "Attachment",
+          ...(entry.savedSha256 ? { savedSha256: entry.savedSha256 } : {}),
+          ...(entry.origin ? { origin: entry.origin } : {}),
+          ...(entry.uploadedAt ? { uploadedAt: entry.uploadedAt } : {}),
+        }))
+      : (attemptProgress?.uploadedFiles ?? []).map((entry) => ({
+          ...(entry.documentId ? { documentId: entry.documentId } : {}),
+          label: entry.field.trim() || "Attachment",
+          fileName: entry.fileName.trim() || "attachment",
+          field: entry.field.trim() || "Attachment",
+        }));
+  return ApplicationReviewCardSchema.parse({
+    siteLabel: company.trim() || "Employer",
+    pageUrl: fallbackPageUrl,
+    answers: [...dedupedAnswers.entries()].map(([question, answer]) => ({
+      question,
+      answer,
+      source: "recorded before submission",
+      written: false,
+      groundedIn: [],
+    })),
+    attachments,
+    letter: null,
+    waitingOnYou: [],
+    preparedAt: submittedAt,
+  });
+}
+
+/**
+ * Builds durable `ApplyExecutionResult` and `ApplicationReviewCard` snapshots
+ * immediately upon send confirmation so manual `Stop`, abort, or crash before
+ * `finish` never loses the submitted receipt, answers, or verified PDF badge.
+ */
+export function buildConfirmedSubmissionDetails(
+  input: ConfirmedSubmissionInput,
+): {
   execution: ApplyExecutionResult;
   reviewCard: ApplicationReviewCard | null;
 } {
   const {
     jobId,
-    company,
-    targetUrl,
-    receipt,
     sendSnapshot,
     review,
     currentReview,
     attemptProgress,
-    attemptUploadReceipts,
     previousPickerAttempts,
     applyUsageTotals,
     answerDependencies,
-    durableEvidenceOptions,
   } = input;
 
-  const submittedAt = receipt.verifiedAt ?? receipt.attemptedAt;
-  const rawEvidence =
-    receipt.evidence.map((entry) => entry.summary.trim()).find(Boolean) ??
-    receipt.browserAction?.detail?.trim() ??
-    "Application submitted.";
-  const summary =
-    sanitizeDurableMailboxEvidence(
-      rawEvidence,
-      durableEvidenceOptions,
-    ).trim() || "Application submitted.";
-
-  const receiptDestination = receipt.evidence[0]?.destination;
-  const receiptDestinationUrl = receiptDestination
-    ? safeHttpUrl(receiptDestination.origin + receiptDestination.safePath)
-    : null;
-  const fallbackPageUrl =
-    safeHttpUrl(sendSnapshot?.review.pageUrl) ??
-    safeHttpUrl(attemptProgress?.pageUrl) ??
-    receiptDestinationUrl ??
-    safeHttpUrl(targetUrl);
+  const { submittedAt, summary, fallbackPageUrl } = describeConfirmation(input);
 
   // A pre-press sendSnapshot was already filtered against pre-press upload
   // invalidations when captured; never let post-submit form clears/redirects
@@ -135,57 +163,7 @@ export function buildConfirmedSubmissionDetails(input: {
     : filterInvalidatedReviewAttachments(
         review ??
           currentReview ??
-          (() => {
-            const dedupedAnswers = new Map<string, string>();
-            for (const entry of attemptProgress?.filledValues ?? []) {
-              const field = entry.field.trim();
-              const value = entry.value.trim();
-              if (field && value) dedupedAnswers.set(field, value);
-            }
-            const attachments =
-              attemptUploadReceipts.length > 0
-                ? attemptUploadReceipts.map((entry) => ({
-                    ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
-                    ...(entry.documentId
-                      ? { documentId: entry.documentId }
-                      : {}),
-                    label: entry.label.trim() || "Attachment",
-                    fileName: entry.fileName.trim() || "attachment",
-                    field: entry.field.trim() || "Attachment",
-                    ...(entry.savedSha256
-                      ? { savedSha256: entry.savedSha256 }
-                      : {}),
-                    ...(entry.origin ? { origin: entry.origin } : {}),
-                    ...(entry.uploadedAt
-                      ? { uploadedAt: entry.uploadedAt }
-                      : {}),
-                  }))
-                : (attemptProgress?.uploadedFiles ?? []).map((entry) => ({
-                    ...(entry.documentId
-                      ? { documentId: entry.documentId }
-                      : {}),
-                    label: entry.field.trim() || "Attachment",
-                    fileName: entry.fileName.trim() || "attachment",
-                    field: entry.field.trim() || "Attachment",
-                  }));
-            return ApplicationReviewCardSchema.parse({
-              siteLabel: company.trim() || "Employer",
-              pageUrl: fallbackPageUrl,
-              answers: [...dedupedAnswers.entries()].map(
-                ([question, answer]) => ({
-                  question,
-                  answer,
-                  source: "recorded before submission",
-                  written: false,
-                  groundedIn: [],
-                }),
-              ),
-              attachments,
-              letter: null,
-              waitingOnYou: [],
-              preparedAt: submittedAt,
-            });
-          })(),
+          buildFallbackReview(input, { fallbackPageUrl, submittedAt }),
         attemptProgress?.invalidatedUploadReceipts,
         attemptProgress?.pageUrl,
       );
@@ -227,4 +205,35 @@ export function buildConfirmedSubmissionDetails(input: {
   });
 
   return { execution, reviewCard };
+}
+
+function describeConfirmation({
+  receipt,
+  durableEvidenceOptions,
+  sendSnapshot,
+  attemptProgress,
+  targetUrl,
+}: ConfirmedSubmissionInput) {
+  const submittedAt = receipt.verifiedAt ?? receipt.attemptedAt;
+  const rawEvidence =
+    receipt.evidence.map((entry) => entry.summary.trim()).find(Boolean) ??
+    receipt.browserAction?.detail?.trim() ??
+    "Application submitted.";
+  const summary =
+    sanitizeDurableMailboxEvidence(
+      rawEvidence,
+      durableEvidenceOptions,
+    ).trim() || "Application submitted.";
+
+  const receiptDestination = receipt.evidence[0]?.destination;
+  const receiptDestinationUrl = receiptDestination
+    ? safeHttpUrl(receiptDestination.origin + receiptDestination.safePath)
+    : null;
+  const fallbackPageUrl =
+    safeHttpUrl(sendSnapshot?.review.pageUrl) ??
+    safeHttpUrl(attemptProgress?.pageUrl) ??
+    receiptDestinationUrl ??
+    safeHttpUrl(targetUrl);
+
+  return { submittedAt, summary, fallbackPageUrl };
 }

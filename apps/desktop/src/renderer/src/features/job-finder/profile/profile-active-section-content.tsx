@@ -4,23 +4,23 @@ import type {
 } from "@nestor/contracts";
 import type { ReactNode } from "react";
 import type { UseFieldArrayReturn, UseFormReturn } from "react-hook-form";
-import { ProfileBackgroundTab } from "./profile-background-tab";
-import { ProfileCoreTab } from "./profile-core-tab";
-import { ProfileExperienceTab } from "./profile-experience-tab";
-import { ProfileFilesTab } from "./profile-files-tab";
-import { ProfileAnswersTab } from "../needs-you/profile-answers-tab";
+import { ProfileBackgroundTab } from "./background/profile-background-tab";
+import { ProfileCoreTab } from "./basics/profile-core-tab";
+import { ProfileExperienceTab } from "./background/profile-experience-tab";
+import { ProfileFilesTab } from "./files/profile-files-tab";
+import { ProfileAnswersTab } from "../needs-you/profile-answers/profile-answers-tab";
 import { ProfileJobSourcesTab } from "../job-sites/profile-job-sources-tab";
 import type { SiteDebugActions } from "../job-sites/profile-discovery-target-row";
-import { ProfilePreferencesTab } from "./profile-preferences-tab";
+import { ProfilePreferencesTab } from "./preferences/profile-preferences-tab";
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "./profile-editor";
+} from "./editing/profile-editor";
 import { parseListInput } from "../shared/job-finder-utils";
 import type {
   ProfileBackgroundArrays,
   ProfileFieldArrayKeyName,
-} from "./profile-field-array-types";
+} from "./basics/profile-field-array-types";
 import type { ProfileSection } from "./profile-screen-progress";
 
 interface ProfileActiveSectionContentProps {

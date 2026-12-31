@@ -6,11 +6,11 @@ import {
 import {
   useProfileResumeImportState,
   buildResumeImportActions,
-} from "./profile-resume-import-actions";
+} from "./resume/profile-resume-import-actions";
 import {
   useProfileSiteCheckState,
   useProfileSiteCheckActions,
-} from "./use-profile-site-checks";
+} from "./sites/use-profile-site-checks";
 import { useProfileWorkflowReader } from "./use-profile-workflow-reader";
 import { buildProfileWorkflowActions } from "./profile-workflow-actions";
 
@@ -52,6 +52,6 @@ export function useProfileWorkflow(
 
 export type ProfileWorkflow = ReturnType<typeof useProfileWorkflow>;
 
-export { describeBulkSiteCheck } from "./profile-site-check-store";
+export { describeBulkSiteCheck } from "./sites/profile-site-check-store";
 
-export type { BulkSiteCheckTarget } from "./profile-site-check-store";
+export type { BulkSiteCheckTarget } from "./sites/profile-site-check-store";

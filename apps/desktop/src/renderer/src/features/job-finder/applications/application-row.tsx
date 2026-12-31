@@ -1,4 +1,5 @@
 import { type TrackerRow } from "@nestor/contracts";
+import { dayName } from "@renderer/lib/day-names";
 import { memo } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
@@ -41,20 +42,19 @@ export const ApplicationRow = memo(function ApplicationRow(
   const { row } = props;
   const detailId = useListDetailRegionId();
   const shows = (column: Column) => props.columns.includes(column);
-  const status = describeStatus(row);
-  const tags = shows("tags") && row.tags.length > 0 ? row.tags.join(", ") : "";
-  // Two lines a column, so the company keeps its room beside the dates.
-  const stage = shows("status") || shows("since");
-  const timing = shows("next") || shows("applied");
+  const {
+    status,
+    statusText,
+    tags,
+    stage,
+    timing,
+    next,
+    narrowNext,
+    nextStatus,
+    overdue,
+    timingNext,
+  } = applicationRowContent(row, shows);
   const press = useRowPress(row.id, props.onActivate, props.onToggle);
-  // Wide rows fill their third column with the next step: the scheduled
-  // one, else what the stage waits on, so no row ends in empty width.
-  const next = shows("next") ? describeNext(row) : null;
-  // A narrow list has no timing column, so the status column's second line
-  // carries the next step instead of "Since": when it is due, or how long
-  // a Quiet row has gone without news.
-  const narrowNext = narrowNextStep(row, timing ? next : null);
-  const overdue = row.nextAt && Date.parse(row.nextAt) <= Date.now();
   const hasQuickNoReply = Boolean(props.onQuickMarkNoReply);
   return (
     <li
@@ -76,8 +76,8 @@ export const ApplicationRow = memo(function ApplicationRow(
         // Named from its data, the same at every width: the narrow row
         // folds its next step into the status column.
         aria-label={[
-          row.company,
           row.title,
+          row.company,
           tags,
           shows("status") ? status.label : null,
           shows("since") ? describeSince(row) : null,
@@ -98,21 +98,32 @@ export const ApplicationRow = memo(function ApplicationRow(
         tabIndex={props.active ? 0 : -1}
       >
         <span className="grid min-w-0">
-          <span className="truncate font-semibold" title={row.company}>
-            {row.company}
-          </span>
           <span
-            className="line-clamp-2 text-(length:--text-small) leading-5 text-foreground-soft"
-            title={tags ? `${row.title} (${tags})` : row.title}
+            className="line-clamp-2 text-(length:--text-item) font-semibold"
+            title={row.title}
           >
             {row.title}
-            {tags ? ` (${tags})` : ""}
           </span>
+          <span
+            className="truncate text-(length:--text-small) text-foreground-soft"
+            title={row.company}
+          >
+            {row.company}
+          </span>
+          {tags ? (
+            <span
+              className="truncate text-xs text-foreground-muted"
+              title={tags}
+            >
+              {tags}
+            </span>
+          ) : null}
         </span>
         <ApplicationRowStage
           stage={stage}
           shows={shows}
-          status={status}
+          status={statusText}
+          nextInStatus={Boolean(nextStatus)}
           narrowNext={narrowNext}
           overdue={overdue}
           row={row}
@@ -120,7 +131,7 @@ export const ApplicationRow = memo(function ApplicationRow(
         <ApplicationRowTiming
           timing={timing}
           stage={stage}
-          next={next}
+          next={timingNext}
           overdue={overdue}
           shows={shows}
           row={row}
@@ -152,10 +163,47 @@ export const ApplicationRow = memo(function ApplicationRow(
   );
 });
 
+function applicationRowContent(
+  row: TrackerRow,
+  shows: (column: Column) => boolean,
+) {
+  const status = describeStatus(row);
+  const tags = shows("tags") ? row.tags.join(", ") : "";
+  const stage = shows("status") || shows("since");
+  const timing = shows("next") || shows("applied");
+  const next = shows("next") ? describeNext(row) : null;
+  const label =
+    next?.act && row.lane !== "unconfirmed"
+      ? next.text.replace("Answer in Needs you", "Needs your answer")
+      : row.status === "applied" && row.lane === "sent"
+        ? "Waiting for a reply"
+        : status.label;
+  const statusText = { ...status, label };
+  const nextInStatus = Boolean(
+    shows("status") && next?.act && row.lane !== "unconfirmed",
+  );
+  return {
+    status,
+    statusText,
+    tags,
+    stage,
+    timing,
+    next,
+    narrowNext: nextInStatus ? null : narrowNextStep(row, next),
+    nextStatus: nextInStatus,
+    timingNext:
+      nextInStatus || (shows("status") && next && label.includes(next.text))
+        ? null
+        : next,
+    overdue: row.nextAt && Date.parse(row.nextAt) <= Date.now(),
+  };
+}
+
 function ApplicationRowStage({
   stage,
   shows,
   status,
+  nextInStatus,
   narrowNext,
   overdue,
   row,
@@ -163,13 +211,21 @@ function ApplicationRowStage({
   stage: boolean;
   shows: (column: Column) => boolean;
   status: ReturnType<typeof describeStatus>;
+  nextInStatus: boolean;
   narrowNext: { text: string; title: string } | null;
   overdue: string | boolean | null;
   row: TrackerRow;
 }) {
   return stage ? (
     <span className="grid min-w-0 justify-items-start gap-0.5 text-(length:--text-small) leading-5">
-      {shows("status") ? <TrackerBadge status={status} /> : null}
+      {shows("status") ? (
+        <span
+          className="contents"
+          data-next-step={nextInStatus ? "act" : undefined}
+        >
+          <TrackerBadge status={status} />
+        </span>
+      ) : null}
       {narrowNext ? (
         <span
           className={cn(
@@ -217,7 +273,11 @@ function ApplicationRowTiming({
     <span
       className={cn(
         "min-w-0 gap-0.5 text-(length:--text-small) leading-5",
-        stage ? "hidden @2xl/approw:grid" : "grid",
+        shows("applied")
+          ? "grid justify-items-end text-right"
+          : stage
+            ? "hidden @2xl/approw:grid"
+            : "grid",
       )}
     >
       {next ? (
@@ -233,18 +293,18 @@ function ApplicationRowTiming({
           {next.text}
         </span>
       ) : null}
-      {/* One date per row: an application still at Applied already
-        says "Since" that day. */}
-      {shows("applied") &&
-      row.appliedAt &&
-      !(
-        shows("since") &&
-        row.status === "applied" &&
-        formatDay(row.statusAt) === formatDay(row.appliedAt)
-      ) ? (
-        <span className="text-foreground-soft">
-          Applied {formatDay(row.appliedAt)}
-        </span>
+      {shows("applied") ? (
+        <time
+          className="text-foreground-soft tabular-nums"
+          dateTime={row.appliedAt ?? row.statusAt}
+          title={
+            row.appliedAt
+              ? `Applied ${formatDay(row.appliedAt)}`
+              : describeSince(row)
+          }
+        >
+          {dayName(new Date(row.appliedAt ?? row.statusAt), new Date())}
+        </time>
       ) : null}
     </span>
   ) : null;

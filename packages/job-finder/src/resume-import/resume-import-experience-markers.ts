@@ -176,41 +176,7 @@ function inferCompanyMarkerFromPageFlow(
       return null;
     }
 
-    for (
-      let previousPageIndex = pageIndex - 1;
-      previousPageIndex >= 0;
-      previousPageIndex -= 1
-    ) {
-      const previousPage = pages[previousPageIndex];
-
-      if (!previousPage?.text) {
-        continue;
-      }
-
-      const previousLines = previousPage.text
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-
-      for (
-        let previousLineIndex = previousLines.length - 1;
-        previousLineIndex >= 0;
-        previousLineIndex -= 1
-      ) {
-        const line = previousLines[previousLineIndex];
-
-        if (!line || !isCompanyMarkerText(line)) {
-          continue;
-        }
-
-        const marker = parseCompanyMarkerText(line);
-        if (marker.companyName || marker.location) {
-          return marker;
-        }
-      }
-    }
-
-    return null;
+    return findPreviousPageCompanyMarker(pages, pageIndex);
   }
 
   return null;
@@ -234,106 +200,8 @@ export function enrichExperienceCandidatesFromNearbyMarkers(
       return candidate;
     }
 
-    const sourceBlockId = candidate.sourceBlockIds[0];
-    if (sourceBlockId) {
-      const sourceIndex = bundle.blocks.findIndex(
-        (block) => block.id === sourceBlockId,
-      );
-
-      if (sourceIndex !== -1) {
-        const sourceBlock = bundle.blocks[sourceIndex];
-
-        if (sourceBlock) {
-          for (
-            let index = sourceIndex - 1;
-            index >= 0 && index >= sourceIndex - 12;
-            index -= 1
-          ) {
-            const block = bundle.blocks[index];
-
-            if (!block || block.pageNumber !== sourceBlock.pageNumber) {
-              continue;
-            }
-
-            if (!isCompanyMarkerText(block.text)) {
-              continue;
-            }
-
-            const marker = parseCompanyMarkerText(block.text);
-            if (!marker.companyName && !marker.location) {
-              break;
-            }
-
-            const nextValue = {
-              ...experienceValue,
-              companyName:
-                typeof experienceValue.companyName === "string" &&
-                experienceValue.companyName.trim()
-                  ? experienceValue.companyName
-                  : marker.companyName,
-              location:
-                typeof experienceValue.location === "string" &&
-                experienceValue.location.trim()
-                  ? experienceValue.location
-                  : marker.location,
-            };
-
-            return ResumeImportFieldCandidateSchema.parse({
-              ...candidate,
-              label:
-                typeof experienceValue.title === "string" &&
-                experienceValue.title &&
-                marker.companyName
-                  ? `${experienceValue.title} at ${marker.companyName}`
-                  : candidate.label,
-              value: nextValue,
-              valuePreview: buildValuePreview(nextValue),
-              sourceBlockIds: uniqueStrings([
-                block.id,
-                ...candidate.sourceBlockIds,
-              ]),
-              confidence: Math.min(0.78, candidate.confidence + 0.12),
-            });
-          }
-
-          const previousPageMarker =
-            inferCompanyMarkerFromPreviousPageContinuation(
-              bundle,
-              sourceBlock,
-              candidate.evidenceText,
-            );
-
-          if (previousPageMarker?.companyName || previousPageMarker?.location) {
-            const nextValue = {
-              ...experienceValue,
-              companyName:
-                typeof experienceValue.companyName === "string" &&
-                experienceValue.companyName.trim()
-                  ? experienceValue.companyName
-                  : previousPageMarker.companyName,
-              location:
-                typeof experienceValue.location === "string" &&
-                experienceValue.location.trim()
-                  ? experienceValue.location
-                  : previousPageMarker.location,
-            };
-
-            return ResumeImportFieldCandidateSchema.parse({
-              ...candidate,
-              label:
-                typeof experienceValue.title === "string" &&
-                experienceValue.title &&
-                previousPageMarker.companyName
-                  ? `${experienceValue.title} at ${previousPageMarker.companyName}`
-                  : candidate.label,
-              value: nextValue,
-              valuePreview: buildValuePreview(nextValue),
-              confidence: Math.min(0.74, candidate.confidence + 0.1),
-            });
-          }
-        }
-      }
-    }
+    const enriched = enrichFromSourceBlock(bundle, candidate, experienceValue);
+    if (enriched) return enriched;
 
     const pageFlowMarker = inferCompanyMarkerFromPageFlow(
       bundle,
@@ -371,4 +239,171 @@ export function enrichExperienceCandidatesFromNearbyMarkers(
 
     return candidate;
   });
+}
+
+function findPreviousPageCompanyMarker(
+  pages: ResumeDocumentBundle["pages"],
+  pageIndex: number,
+) {
+  for (
+    let previousPageIndex = pageIndex - 1;
+    previousPageIndex >= 0;
+    previousPageIndex -= 1
+  ) {
+    const previousPage = pages[previousPageIndex];
+
+    if (!previousPage?.text) {
+      continue;
+    }
+
+    const previousLines = previousPage.text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    for (
+      let previousLineIndex = previousLines.length - 1;
+      previousLineIndex >= 0;
+      previousLineIndex -= 1
+    ) {
+      const line = previousLines[previousLineIndex];
+
+      if (!line || !isCompanyMarkerText(line)) {
+        continue;
+      }
+
+      const marker = parseCompanyMarkerText(line);
+      if (marker.companyName || marker.location) {
+        return marker;
+      }
+    }
+  }
+  return null;
+}
+
+type ExperienceValue = { [key: string]: ResumeImportFieldCandidate["value"] };
+
+function enrichFromSourceBlock(
+  bundle: ResumeDocumentBundle,
+  candidate: ResumeImportFieldCandidate,
+  experienceValue: ExperienceValue,
+): ResumeImportFieldCandidate | undefined {
+  const sourceBlockId = candidate.sourceBlockIds[0];
+  if (sourceBlockId) {
+    const sourceIndex = bundle.blocks.findIndex(
+      (block) => block.id === sourceBlockId,
+    );
+
+    if (sourceIndex !== -1) {
+      const sourceBlock = bundle.blocks[sourceIndex];
+
+      if (sourceBlock) {
+        const nearby = enrichFromSamePageMarker(
+          bundle,
+          sourceIndex,
+          sourceBlock,
+          { candidate, experienceValue },
+        );
+        if (nearby) return nearby;
+
+        const previousPageMarker =
+          inferCompanyMarkerFromPreviousPageContinuation(
+            bundle,
+            sourceBlock,
+            candidate.evidenceText,
+          );
+
+        if (previousPageMarker?.companyName || previousPageMarker?.location) {
+          const nextValue = {
+            ...experienceValue,
+            companyName:
+              typeof experienceValue.companyName === "string" &&
+              experienceValue.companyName.trim()
+                ? experienceValue.companyName
+                : previousPageMarker.companyName,
+            location:
+              typeof experienceValue.location === "string" &&
+              experienceValue.location.trim()
+                ? experienceValue.location
+                : previousPageMarker.location,
+          };
+
+          return ResumeImportFieldCandidateSchema.parse({
+            ...candidate,
+            label:
+              typeof experienceValue.title === "string" &&
+              experienceValue.title &&
+              previousPageMarker.companyName
+                ? `${experienceValue.title} at ${previousPageMarker.companyName}`
+                : candidate.label,
+            value: nextValue,
+            valuePreview: buildValuePreview(nextValue),
+            confidence: Math.min(0.74, candidate.confidence + 0.1),
+          });
+        }
+      }
+    }
+  }
+}
+
+function enrichFromSamePageMarker(
+  bundle: ResumeDocumentBundle,
+  sourceIndex: number,
+  sourceBlock: ResumeDocumentBundle["blocks"][number],
+  {
+    candidate,
+    experienceValue,
+  }: {
+    candidate: ResumeImportFieldCandidate;
+    experienceValue: ExperienceValue;
+  },
+): ResumeImportFieldCandidate | undefined {
+  for (
+    let index = sourceIndex - 1;
+    index >= 0 && index >= sourceIndex - 12;
+    index -= 1
+  ) {
+    const block = bundle.blocks[index];
+
+    if (!block || block.pageNumber !== sourceBlock.pageNumber) {
+      continue;
+    }
+
+    if (!isCompanyMarkerText(block.text)) {
+      continue;
+    }
+
+    const marker = parseCompanyMarkerText(block.text);
+    if (!marker.companyName && !marker.location) {
+      break;
+    }
+
+    const nextValue = {
+      ...experienceValue,
+      companyName:
+        typeof experienceValue.companyName === "string" &&
+        experienceValue.companyName.trim()
+          ? experienceValue.companyName
+          : marker.companyName,
+      location:
+        typeof experienceValue.location === "string" &&
+        experienceValue.location.trim()
+          ? experienceValue.location
+          : marker.location,
+    };
+
+    return ResumeImportFieldCandidateSchema.parse({
+      ...candidate,
+      label:
+        typeof experienceValue.title === "string" &&
+        experienceValue.title &&
+        marker.companyName
+          ? `${experienceValue.title} at ${marker.companyName}`
+          : candidate.label,
+      value: nextValue,
+      valuePreview: buildValuePreview(nextValue),
+      sourceBlockIds: uniqueStrings([block.id, ...candidate.sourceBlockIds]),
+      confidence: Math.min(0.78, candidate.confidence + 0.12),
+    });
+  }
 }

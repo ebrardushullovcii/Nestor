@@ -16,7 +16,6 @@ export type ApplyActionBusy =
 
 export interface ApplyActionsProps {
   details: ApplicationDetails;
-  showStop: boolean;
   applyUrl: string | null;
   hideActionNeededLine: boolean;
   trackerStatus?: TrackerStatus | undefined;

@@ -2,14 +2,11 @@ import type { JobSiteSelection } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Input } from "@renderer/components/ui/input";
-import { type PopoverPlacement } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/cn";
-import type { Dispatch, SetStateAction } from "react";
-import type { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { SiteIcon } from "../job-sites/site-icon";
 import type { useSitePage } from "../job-sites/use-site-page";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
-import { ManageSitesLink } from "./manage-sites-link";
 import { siteDisplayName } from "./site-display-name";
 
 export interface SitePickerProps {
@@ -18,32 +15,23 @@ export interface SitePickerProps {
   /** How many sites are turned on, once known (0: none yet). */
   onEnabledTotal?: (total: number) => void;
 }
-export function renderSitePickerContents(input: {
-  navigate: ReturnType<typeof useNavigate>;
-  setPlacement: Dispatch<SetStateAction<PopoverPlacement | null>>;
+export function SitePickerContents(input: {
+  close: () => void;
   filter: string;
-  setFilter: Dispatch<SetStateAction<string>>;
+  setFilter: (filter: string) => void;
   sites: ReturnType<typeof useSitePage>;
   ids: Set<number>;
   total: number;
   props: SitePickerProps;
 }) {
-  const {
-    navigate,
-    setPlacement,
-    filter,
-    setFilter,
-    sites,
-    ids,
-    total,
-    props,
-  } = input;
+  const { close, filter, setFilter, sites, ids, total, props } = input;
+  const navigate = useNavigate();
   return total === 0 ? (
     <div className="grid gap-2 text-(length:--text-small) text-foreground-soft">
       <p>Add the job sites you use, and searches look at them.</p>
       <Button
         onClick={() => {
-          setPlacement(null);
+          close();
           void navigate(JOB_FINDER_ROUTE_PATHS.profileSources);
         }}
         size="sm"
@@ -101,7 +89,10 @@ export function renderSitePickerContents(input: {
                 }}
               />
               <SiteIcon url={site.url} />
-              <span className="min-w-0 truncate text-(length:--text-small) text-foreground">
+              <span
+                className="min-w-0 truncate text-(length:--text-small) text-foreground"
+                title={siteDisplayName(site.label, site.url)}
+              >
                 {siteDisplayName(site.label, site.url)}
               </span>
             </label>
@@ -139,7 +130,6 @@ export function renderSitePickerContents(input: {
         <p className="text-(length:--text-small) text-foreground-muted">
           Only enabled sites are shown.
         </p>
-        <ManageSitesLink onClick={() => setPlacement(null)} />
       </div>
     </>
   );

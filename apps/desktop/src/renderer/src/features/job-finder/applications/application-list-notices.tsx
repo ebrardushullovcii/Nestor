@@ -1,5 +1,4 @@
-import type { Dispatch, SetStateAction } from "react";
-import { Archive, X } from "lucide-react";
+import { Archive } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import type {
   useSetArchived,
@@ -13,7 +12,6 @@ export function renderApplicationListNotices({
   groupId,
   selecting,
   list,
-  setFilter,
   moving,
   setMoving,
   setArchived,
@@ -23,40 +21,15 @@ export function renderApplicationListNotices({
   groupId: string | null;
   selecting: boolean;
   list: ReturnType<typeof useApplicationsList>["list"];
-  setFilter: Dispatch<SetStateAction<FilterState>>;
   moving: boolean;
   setMoving: (moving: boolean) => void;
   setArchived: ReturnType<typeof useSetArchived>;
   setStatus: ReturnType<typeof useSetStatus>;
 }) {
   const canEditGroup = !filter.archived && !selecting && list.total > 0;
-  return filter.company ||
-    (groupId === "not_sent" && canEditGroup) ||
+  return (groupId === "not_sent" && canEditGroup) ||
     (filter.quietForDays !== null && canEditGroup) ? (
     <div className="grid min-w-0 gap-2">
-      {filter.company ? (
-        <div
-          className="flex min-w-0 items-center justify-between gap-2 text-(length:--text-small) text-foreground-soft"
-          data-company-filter-bar
-        >
-          <span className="min-w-0 truncate">
-            Employer:{" "}
-            <strong className="font-medium text-foreground">
-              {filter.company}
-            </strong>
-          </span>
-          <Button
-            aria-label={`Clear employer filter ${filter.company}`}
-            onClick={() => setFilter((f) => ({ ...f, company: null }))}
-            size="xs"
-            type="button"
-            variant="ghost"
-          >
-            <X aria-hidden="true" />
-            All employers
-          </Button>
-        </div>
-      ) : null}
       {groupId === "not_sent" && canEditGroup ? (
         <div
           className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-(length:--text-small) text-foreground-soft"

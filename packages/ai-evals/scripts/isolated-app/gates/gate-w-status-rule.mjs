@@ -27,6 +27,10 @@ const CHIP_FILTERS = {
   offer: ["offer"],
   closed: ["rejected", "withdrawn", "no_reply"],
   rejected: ["rejected"],
+  "tab-not-sent": ["ready", "needs_you", "unconfirmed", "awaiting_approval", "parked", "not_sent"],
+  "tab-awaiting-reply": ["applied"],
+  "tab-in-progress": ["replied", "assessment", "interview", "offer"],
+  "tab-closed": ["rejected", "withdrawn", "no_reply"],
   all: [...Object.values(FILTER_OF_LANE), ...SENT_STAGES],
 };
 
@@ -277,23 +281,47 @@ async function readSidebarSent(page) {
     .catch(() => null);
 }
 
-/** The chip counts Applications shows, by group. */
-async function readChipsDom(page) {
-  return await page
-    .evaluate(() => {
-      const main = [...document.querySelectorAll("main")].find(
-        (el) => !el.closest('[data-kept-route="hidden"], [inert]'),
-      );
-      if (!main) return null;
-      const shown = {};
-      for (const chip of main.querySelectorAll("[data-stage-count][data-count]")) {
-        if (!(chip.checkVisibility?.() ?? chip.offsetParent !== null)) continue;
-        const raw = (chip.getAttribute("data-count") || "").trim();
-        if (/^\d+$/.test(raw)) shown[chip.getAttribute("data-stage-count")] = Number(raw);
-      }
-      return shown;
-    })
-    .catch(() => null);
+/** The grouped tabs and individual stage options the Applications screen shows. */
+async function readChipsDom(page, { includeOptions = false } = {}) {
+  const trigger = page
+    .locator("main [data-application-filters-menu]:visible")
+    .first();
+  try {
+    if (includeOptions) {
+      await trigger.click({ timeout: 5_000 });
+      await page
+        .locator('[data-stage-count="ready"][data-count]:visible')
+        .first()
+        .waitFor({ timeout: 5_000 });
+    }
+    return await page
+      .evaluate((readOptions) => {
+        const main = [...document.querySelectorAll("main")].find(
+          (el) => !el.closest('[data-kept-route="hidden"], [inert]'),
+        );
+        if (!main) return null;
+        const opener = main.querySelector("[data-application-filters-menu]");
+        const panel = readOptions
+          ? document.getElementById(opener?.getAttribute("aria-controls") ?? "")
+          : null;
+        const shown = {};
+        for (const region of [main, panel]) {
+          for (const chip of region?.querySelectorAll(
+            "[data-stage-count][data-count]",
+          ) ?? []) {
+            if (!(chip.checkVisibility?.() ?? chip.offsetParent !== null))
+              continue;
+            const raw = (chip.getAttribute("data-count") || "").trim();
+            if (/^\d+$/.test(raw))
+              shown[chip.getAttribute("data-stage-count")] = Number(raw);
+          }
+        }
+        return shown;
+      }, includeOptions)
+      .catch(() => null);
+  } finally {
+    if (includeOptions) await page.keyboard.press("Escape");
+  }
 }
 
 /**
@@ -485,7 +513,7 @@ async function takeStatusSnapshot({
   await navTo(page, "Applications").catch(() => {});
   await waitForUiSettled(page, { frames: 2 });
   await ensureApplicationsAllFilter(page).catch(() => {});
-  const shown = await readChipsDom(page);
+  const shown = await readChipsDom(page, { includeOptions: true });
   if (shown)
     snapshot.chips.dom = Object.fromEntries(
       Object.entries(shown)

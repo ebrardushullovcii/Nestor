@@ -32,7 +32,7 @@ export function RescoreSavedJobs(props: RescoreSavedJobsProps) {
   const { confirm } = confirmation;
   // With no saved job the action is not offered; a preview already open
   // stays until the person closes it (it then reads 0 jobs).
-  if (!props.available && !open) return null;
+  if (!props.available && !props.reviewAction && !open) return null;
 
   const rescoreAction: MenuAction = {
     label: "Re-score saved jobs",
@@ -55,9 +55,12 @@ export function RescoreSavedJobs(props: RescoreSavedJobsProps) {
       : "Re-score jobs";
   return (
     <>
-      {props.available ? (
+      {props.available || props.reviewAction ? (
         <ActionMenu
-          actions={[rescoreAction]}
+          actions={[
+            ...(props.reviewAction ? [props.reviewAction] : []),
+            ...(props.available ? [rescoreAction] : []),
+          ]}
           data={{ "data-find-jobs-more-actions": "" }}
           label="More Find jobs actions"
           title="More Find jobs actions"

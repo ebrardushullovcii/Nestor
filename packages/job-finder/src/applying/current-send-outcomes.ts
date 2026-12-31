@@ -75,6 +75,18 @@ export async function currentSendOutcomes<
     }
   }
 
+  const { passthroughIndices, selectable } = prepareOutcomeSelection(outcomes);
+  const selected = selectEffectiveSendOutcomes(selectable, keyPointers);
+  const keptIndices = new Set<number>(passthroughIndices);
+  for (const entry of selected) {
+    keptIndices.add(entry.index);
+  }
+  return outcomes.filter((_item, index) => keptIndices.has(index));
+}
+
+function prepareOutcomeSelection<T extends CurrentSendOutcomeCandidate>(
+  outcomes: readonly T[],
+) {
   const passthroughIndices = new Set<number>();
   const selectable: SendOutcomeForSelection<{ item: T; index: number }>[] = [];
   for (const [index, item] of outcomes.entries()) {
@@ -98,10 +110,5 @@ export async function currentSendOutcomes<
     });
   }
 
-  const selected = selectEffectiveSendOutcomes(selectable, keyPointers);
-  const keptIndices = new Set<number>(passthroughIndices);
-  for (const entry of selected) {
-    keptIndices.add(entry.index);
-  }
-  return outcomes.filter((_item, index) => keptIndices.has(index));
+  return { passthroughIndices, selectable };
 }

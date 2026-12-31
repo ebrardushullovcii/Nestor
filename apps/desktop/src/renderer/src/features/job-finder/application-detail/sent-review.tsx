@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { ApplicationDetails } from "@nestor/contracts";
 import { describeRecord, pageHost } from "./record-description";
 
@@ -14,9 +15,14 @@ import { submissionReceipts } from "./current-send-receipts";
 import { SubmissionReview } from "./submission-review";
 import { FilledReview } from "./filled-review";
 
-export function SentReview(props: { details: ApplicationDetails }) {
+export function SentReview(props: {
+  details: ApplicationDetails;
+  resumeLink: ReactNode;
+  notes: ReactNode;
+  emptyRecord: ReactNode;
+}) {
   const record = describeRecord(props.details);
-  if (!record) return null;
+  if (!record) return props.emptyRecord;
   const { details } = props;
   const { card } = record;
   const recordedHost = card ? pageHost(card.pageUrl) : null;
@@ -27,11 +33,17 @@ export function SentReview(props: { details: ApplicationDetails }) {
     filledLine: recordedFormCaption(details, record, recordedHost),
     waiting: waitingForPerson(details, card),
     recordedHost,
+    notes: props.notes,
   };
   return record.sent ? (
     <SubmissionReview details={details} record={record} sections={sections} />
   ) : (
-    <FilledReview details={details} record={record} sections={sections} />
+    <FilledReview
+      details={details}
+      record={record}
+      sections={sections}
+      resumeLink={props.resumeLink}
+    />
   );
 }
 

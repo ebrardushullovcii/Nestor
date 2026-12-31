@@ -119,7 +119,7 @@ export function SettingsApplyModeSection(props: ApplyModeProps) {
   return (
     <section className="grid min-w-0 content-start gap-4">
       <SettingsSectionHeading
-        description="What Apply does. Your choice saves as soon as you pick it, and every Apply and Apply to all uses it until you change it here."
+        description="What Apply does with each application. Choices save as you make them."
         id={headingId}
         title="Applying"
       />
@@ -148,11 +148,9 @@ export function SettingsApplyModeSection(props: ApplyModeProps) {
       ) : null}
 
       <p className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft">
-        Job Finder follows your browser permissions for sign-in and account
-        creation. The vault stores and types passwords privately, including
-        generated passwords for new accounts. It can read emailed verification
-        codes in your signed-in mailbox. Steps it cannot complete stay open for
-        you.
+        Signing in and making accounts follow what you allow under AI behavior.
+        Passwords stay private in the vault, and steps Nestor can’t finish stay
+        open for you.
       </p>
 
       <PaySettings pay={pay} isSaving={isSaving} />
@@ -270,9 +268,9 @@ function PaySettings({
         id={payDescriptionId}
         className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft"
       >
-        Includes pay history. Off: optional pay fields stay blank; required
-        questions wait for you. On: answers use your saved facts. Expected pay
-        never answers current pay. Your choice saves when you change it.
+        On: answers use your saved pay facts, history included. Expected pay
+        never answers current pay. Off: optional fields stay blank and required
+        ones wait for you.
       </p>
       {payError ? (
         <p role="alert" className="text-sm text-destructive">
@@ -300,10 +298,8 @@ function PaySettings({
           id={currencyDescriptionId}
           className="max-w-[70ch] text-(length:--text-small) leading-5 text-foreground-soft"
         >
-          On (default): when a form asks for pay in another currency, Apply
-          converts your saved pay to the employer’s requested currency and notes
-          the rate used. Off: Apply pauses and asks you once instead. Your
-          choice saves when you change it.
+          On: Apply converts your saved pay when a form asks for another
+          currency, and notes the rate. Off: it asks you once instead.
         </p>
         {currencyError ? (
           <p role="alert" className="text-sm text-destructive">

@@ -78,8 +78,11 @@ export function nextSteps(
     steps.push({
       id: "unconfirmed",
       count: unconfirmed,
-      text: `Check ${plural(unconfirmed, "unconfirmed send")}`,
-      detail: "Review the receipt before retrying.",
+      text: `Check ${plural(unconfirmed, "send")} we can’t confirm`,
+      detail:
+        unconfirmed === 1
+          ? "See if it arrived before trying again"
+          : "See if they arrived before trying again",
       action: "Check",
       to: applicationsViewHref({
         activity: "unconfirmed",
@@ -169,8 +172,8 @@ function appendNeedsYouSteps(steps: NextStep[], summary: HomeSummary) {
     steps.push({
       id: "needs-you-questions",
       count: questions,
-      text: `Answer ${plural(questions, "question")} for your applications`,
-      detail: "Save your answers and see which applications can continue.",
+      text: `Answer ${plural(questions, "question")}`,
+      detail: "So your paused applications can go on",
       action: "Answer",
       // The Workbench shows these as cards; All items lists every raw item.
       to: NEEDS_YOU_PATH,
@@ -179,14 +182,11 @@ function appendNeedsYouSteps(steps: NextStep[], summary: HomeSummary) {
     steps.push({
       id: "needs-you-sign-ins",
       count: signIns,
-      text:
-        signInSites === signIns
-          ? `Sign in to ${plural(signInSites, "job site")}`
-          : `Sign in to ${plural(signInSites, "job site")} (${plural(signIns, "item")})`,
+      text: `Sign in to ${plural(signInSites, "job site")}`,
       detail:
         signInSites === signIns
-          ? "Searching or applying there waits until you do."
-          : `${signIns.toLocaleString()} sign-ins on ${signInSites === 1 ? "this site" : "these sites"}; searching or applying there waits until you sign in.`,
+          ? "Searching or applying there waits until you do"
+          : `${plural(signIns, "thing")} ${signIns === 1 ? "is" : "are"} waiting for ${signInSites === 1 ? "it" : "them"}`,
       action: "Sign in",
       to: `${NEEDS_YOU_PATH}?kind=sign_in`,
     });
@@ -209,7 +209,7 @@ function appendNeedsYouSteps(steps: NextStep[], summary: HomeSummary) {
       id: "needs-you-site-profiles",
       count: summary.needsYou.siteProfiles,
       text: `Finish setting up ${plural(summary.needsYou.siteProfiles, "job site profile")}`,
-      detail: "See which details or sign-ins are still needed.",
+      detail: "See which details or sign-ins are still needed",
       action: "Open Needs you",
       to: NEEDS_YOU_PATH,
     });
@@ -218,7 +218,10 @@ function appendNeedsYouSteps(steps: NextStep[], summary: HomeSummary) {
       id: "needs-you-checks",
       count: checks,
       text: `Pass ${plural(checks, "site check")}`,
-      detail: "A CAPTCHA or verification code only you can enter.",
+      detail:
+        checks === 1
+          ? "The site wants to see a person"
+          : "The sites want to see a person",
       action: "Open",
       to: NEEDS_YOU_PATH,
     });
@@ -227,7 +230,7 @@ function appendNeedsYouSteps(steps: NextStep[], summary: HomeSummary) {
       id: "needs-you-application-handoffs",
       count: applicationHandoffs,
       text: `Finish ${plural(applicationHandoffs, "application")} in your browser`,
-      detail: "Open your saved answers and résumé in Needs you.",
+      detail: "Your saved answers and résumé are in Needs you",
       action: "Open",
       to: NEEDS_YOU_PATH,
     });
@@ -239,7 +242,10 @@ function appendNeedsYouSteps(steps: NextStep[], summary: HomeSummary) {
       id: "needs-you-ready",
       count: readyToSend,
       text: `Send ${plural(readyToSend, "filled-in application")}`,
-      detail: "Review what went on each form, then send it.",
+      detail:
+        readyToSend === 1
+          ? "Read it over, then send"
+          : "Read them over, then send",
       action: "Review",
       to: `${NEEDS_YOU_PATH}?group=ready`,
     });

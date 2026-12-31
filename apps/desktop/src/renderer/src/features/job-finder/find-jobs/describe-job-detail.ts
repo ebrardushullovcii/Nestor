@@ -39,15 +39,14 @@ export function describeJobDetail(input: {
       ? `Listed on ${sourceCount} sites`
       : `Listed on ${job.sightings[0]?.sourceLabel ?? job.sourceLabel}`;
   const facts = [
-    job.salaryText,
     formatEmploymentType(job.employmentType),
-    job.seniority,
     postedDay
       ? `Posted ${postedDay}`
       : foundDay
         ? `Found ${foundDay} · posting date unknown`
         : null,
-    listedOn,
+    job.salaryText,
+    job.seniority,
   ].filter(Boolean);
   const description = getCleanedDescription(job);
   // The employer's weekly limit comes with the list row, not the details.

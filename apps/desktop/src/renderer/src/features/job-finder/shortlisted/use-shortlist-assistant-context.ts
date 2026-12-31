@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
 import type { ShortlistActionState } from "./shortlist-screen-model";
-import { shortlistTabCounts } from "./shortlist-counts";
+import { shortlistTabCounts } from "./list/shortlist-counts";
 import { useAssistantContextSource } from "../shared/assistant-provider";
 import { isSelected } from "../lists";
 

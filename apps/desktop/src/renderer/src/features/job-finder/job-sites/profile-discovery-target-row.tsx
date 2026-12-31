@@ -71,8 +71,9 @@ export function ProfileDiscoveryTargetRow(
       />
       <div
         // Compact rhythm plus a bottom clearance: the last control in the
-        // pane always scrolls fully clear of the panel's bottom border.
-        className="@container/site-detail grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-4 overflow-y-auto px-4 pt-4 pb-6 scroll-pb-6"
+        // pane always scrolls fully clear of the panel's bottom border. The
+        // shadow marker adds one more gap to it.
+        className="@container/site-detail grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-4 overflow-y-auto px-4 pt-4 pb-2 scroll-pb-6 scroll-edge-shadow [--scroll-edge-inset:0.5rem]"
       >
         {error ? (
           <p role="alert" className="text-sm text-(--warning-text)">

@@ -1,4 +1,4 @@
-import type { ShortlistQueue } from "./use-shortlist-queue";
+import type { ShortlistQueue } from "./list/use-shortlist-queue";
 import { useRef } from "react";
 import { NO_SELECTION } from "../lists";
 import { useListContinuity } from "../lists/use-list-continuity";

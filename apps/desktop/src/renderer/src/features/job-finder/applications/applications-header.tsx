@@ -1,3 +1,4 @@
+import type { useSavedApplicationViews } from "./use-applications-filters";
 import { PageHeader } from "../shared/page-header";
 import { NoticeStack } from "../shared/notice-stack";
 
@@ -5,6 +6,7 @@ import { ListShortcuts } from "./use-applications-list-keys";
 
 import type { useApplicationsReplyTracking } from "./use-applications-reply-tracking";
 
+import { SaveViewForm } from "./application-view-menu";
 import { ApplicationsHeaderActions } from "./applications-header-actions";
 
 import type { ReactNode, RefObject } from "react";
@@ -20,9 +22,11 @@ export function ApplicationsHeader({
   replies,
   selectionState,
   rows,
-  counts,
+  hasSentApplications,
   headerRef,
-  filters,
+  tabs,
+  below,
+  saved,
   exportCsv,
 }: {
   view: ReturnType<typeof useApplicationsView>;
@@ -30,31 +34,40 @@ export function ApplicationsHeader({
   selectionState: ReturnType<typeof useApplicationsSelection> &
     ReturnType<typeof useApplicationsSelectionEffects>;
   rows: ReturnType<typeof useApplicationsListInteractions>["rows"];
-  counts: { dueCount: number; hasSentApplications: boolean };
+  hasSentApplications: boolean;
   headerRef: RefObject<HTMLDivElement | null>;
-  filters: ReactNode;
+  tabs: ReactNode;
+  below: ReactNode;
+  saved: ReturnType<typeof useSavedApplicationViews>;
   exportCsv: () => Promise<void>;
 }) {
   const { prefs } = view;
   const { listKeys } = selectionState;
   const { boardNotice, replyCheck, replyNotices } = replies;
   return (
-    <div className="flex min-w-0 flex-col gap-1" ref={headerRef}>
+    <div
+      className="@container/apps-header flex min-w-0 flex-col gap-1"
+      ref={headerRef}
+    >
       {prefs.layout === "list" ? <ListShortcuts {...listKeys} /> : null}
-      <PageHeader
-        actions={
-          <ApplicationsHeaderActions
-            view={view}
-            replies={replies}
-            selectionState={selectionState}
-            counts={counts}
-            handleActivate={rows.handleActivate}
-            exportCsv={exportCsv}
-          />
-        }
-        description="Every application, where it stands and what is next."
-        title="Applications"
-      />
+      <div className="min-w-0 @max-[52rem]/apps-header:[&_[data-page-header]]:grid @max-[52rem]/apps-header:[&_[data-page-header]]:grid-cols-[minmax(0,1fr)_auto] @max-[52rem]/apps-header:[&_[data-page-header]]:gap-y-1 @max-[52rem]/apps-header:[&_[data-page-header]>div:first-child]:contents @max-[52rem]/apps-header:[&_[data-application-filters]]:order-last @max-[52rem]/apps-header:[&_[data-application-filters]]:col-span-2">
+        <PageHeader
+          actions={
+            <ApplicationsHeaderActions
+              view={view}
+              replies={replies}
+              selectionState={selectionState}
+              hasSentApplications={hasSentApplications}
+              saved={saved}
+              handleActivate={rows.handleActivate}
+              exportCsv={exportCsv}
+            />
+          }
+          description="Every application, where it stands and what is next."
+          title="Applications"
+          tabs={tabs}
+        />
+      </div>
       {/* One status bar for every notice (C3); the rest fold behind +N more. */}
       <NoticeStack
         animate
@@ -63,7 +76,22 @@ export function ApplicationsHeader({
           ...(replyCheck.showNotice ? replyNotices : []),
         ]}
       />
-      {filters}
+      {saved.naming !== null ? (
+        <SaveViewForm
+          name={saved.naming}
+          setName={saved.setNaming}
+          saveView={saved.saveView}
+          cancel={() => {
+            saved.setNaming(null);
+            headerRef.current
+              ?.querySelector<HTMLButtonElement>(
+                "[data-applications-view-actions]",
+              )
+              ?.focus();
+          }}
+        />
+      ) : null}
+      {below}
     </div>
   );
 }

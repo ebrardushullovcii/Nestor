@@ -11,14 +11,14 @@ import type {
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "../profile/profile-editor";
-import { buildSearchPreferencesPayload } from "../profile/profile-editor";
+} from "../profile/editing/profile-editor";
+import { buildSearchPreferencesPayload } from "../profile/editing/profile-editor";
 import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
 
 import {
   PROFILE_SETUP_VALIDATION_ALERT_ID,
   type ProfileSetupReviewItemDisplay,
-} from "../profile/profile-setup-screen-helpers";
+} from "../profile/setup/profile-setup-screen-helpers";
 
 /** A pending review item the current draft already resolved by editing its field. */
 export interface ProfileSetupResolvedReviewItem {

@@ -3,11 +3,11 @@ import {
   describeResumeIdentityOwnershipChoice,
   useResumeSourceNameForProfile,
 } from "@nestor/job-finder/resume-identity";
-import { useProfileAutosave } from "./use-profile-autosave";
+import { useProfileAutosave } from "./editing/use-profile-autosave";
 import {
   buildProfilePayload,
   buildSearchPreferencesPayload,
-} from "./profile-editor";
+} from "./editing/profile-editor";
 import type { ProfileSection } from "./profile-screen-progress";
 import { buildCanonicalAwareProfilePayload } from "./profile-screen-hooks";
 import type {

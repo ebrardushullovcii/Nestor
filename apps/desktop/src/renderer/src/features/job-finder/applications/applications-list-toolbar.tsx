@@ -1,45 +1,39 @@
-import type { Dispatch, SetStateAction, ReactNode } from "react";
-import { type TrackerSort } from "@nestor/contracts";
-import { cn } from "@renderer/lib/cn";
-import type { FilterState } from "./application-list-filter";
+import { ListSearch, ListSort, ListTools } from "../lists";
+import type { ReactNode } from "react";
+import {
+  FILTER_ID,
+  type useApplicationsView,
+} from "./application-view-preferences";
 
 export function ApplicationsListToolbar({
-  naming,
-  searchInput,
-  setFilter,
-  filter,
-  filterTools,
+  view,
+  filters,
 }: {
-  naming: string | null;
-  searchInput: ReactNode;
-  setFilter: Dispatch<SetStateAction<FilterState>>;
-  filter: FilterState;
-  filterTools: ReactNode;
+  view: ReturnType<typeof useApplicationsView>;
+  filters: ReactNode;
 }) {
+  const { filter, setFilter } = view;
   return (
-    <div
-      className={cn(
-        "@container/apptools flex min-w-0 flex-1 items-center gap-1.5",
-        naming === null ? "flex-nowrap" : "flex-wrap",
-      )}
-    >
-      {searchInput}
-      <select
-        aria-label="Sort"
-        className="h-8 shrink-0 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-(length:--text-small) outline-none focus-visible:border-(--field-focus-border) focus-visible:shadow-(--field-focus-shadow)"
-        onChange={(event) =>
-          setFilter((f) => ({
-            ...f,
-            sort: event.target.value as TrackerSort,
-          }))
-        }
+    <ListTools>
+      <ListSearch
+        id={FILTER_ID}
+        label="Find an application"
+        placeholder="Filter applications"
+        title="Filter by company or role"
+        onChange={(text) => setFilter((current) => ({ ...current, text }))}
+        value={filter.text}
+      />
+      {filters}
+      <ListSort
+        label="Sort"
+        onChange={(sort) => setFilter((current) => ({ ...current, sort }))}
+        options={[
+          { value: "recent", label: "Latest change" },
+          { value: "applied", label: "Newest applied" },
+          { value: "next", label: "Next up" },
+        ]}
         value={filter.sort}
-      >
-        <option value="recent">Latest change</option>
-        <option value="applied">Newest applied</option>
-        <option value="next">Next up</option>
-      </select>
-      {filterTools}
-    </div>
+      />
+    </ListTools>
   );
 }

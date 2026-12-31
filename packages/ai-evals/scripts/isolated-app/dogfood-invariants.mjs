@@ -208,7 +208,7 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
     bugRef: "esc-20261222-03",
     gate: "B",
     title:
-      "Applications keeps the Unconfirmed filter in the stage row while the row has room and otherwise in the Filters menu, in exactly one of the two, at 1280 and 1050",
+      "Applications keeps Unconfirmed reachable in one place in Filters at 1280 and 1050",
   },
   {
     id: "gate_b_application_send_numbering",
@@ -2501,41 +2501,37 @@ async function snapApplicationsUnconfirmedFilter(page) {
     .evaluate(() => {
       const isVis = (el) =>
         Boolean(el) &&
-        !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+        !el.closest(
+          '[data-kept-route="hidden"], [inert], [aria-hidden="true"]',
+        ) &&
         (el.checkVisibility?.() ?? el.offsetParent !== null);
-      const width = (el) => Math.round(el.getBoundingClientRect().width * 10) / 10;
-      const rowsShown = [...document.querySelectorAll("main [data-list-row-id]")].filter(
-        isVis,
-      ).length;
-      const filters = [
+      const rowsShown = [
+        ...document.querySelectorAll("main [data-list-row-id]"),
+      ].filter(isVis).length;
+      const stageTabs = [
         ...document.querySelectorAll("main [data-application-filters]"),
       ].find(isVis);
-      if (!filters) return { layout: null, rowsShown };
-      // The list ends its stage row with a slot for the chip. The board has no
-      // slot: its one filter row holds a stage menu and always the chip.
-      const slot = filters.querySelector("[data-unconfirmed-slot]");
-      const layout = slot
-        ? "list"
-        : filters.querySelector('select[aria-label="Stage"]')
-          ? "board"
-          : null;
-      const chip = [...filters.querySelectorAll("button")].find(
-        (b) => isVis(b) && /^Unconfirmed\b/i.test((b.innerText || "").trim()),
+      const holder = [
+        ...document.querySelectorAll("main [data-application-list-state]"),
+      ].find(isVis);
+      if (!stageTabs || !holder) return { layout: null, rowsShown };
+      const layout = JSON.parse(
+        holder.getAttribute("data-application-list-state"),
+      ).layout;
+      const inRow = [...stageTabs.querySelectorAll("button")].some(
+        (button) =>
+          isVis(button) && /^Unconfirmed\b/i.test(button.innerText.trim()),
       );
-      return {
-        layout,
-        rowsShown,
-        inRow: Boolean(chip),
-        roomPx: slot ? width(slot) : null,
-        chipPx: chip ? width(chip) : null,
-      };
+      return { layout, rowsShown, inRow, filtersOnly: true };
     })
     .catch(() => ({ layout: null, rowsShown: null }));
   if (!row.layout) return row;
   let inMenu = null;
   let menu = null;
   let menuChipPx = null;
-  const trigger = page.locator("main [data-application-filters-menu]:visible").first();
+  const trigger = page
+    .locator("main [data-application-filters-menu]:visible")
+    .first();
   if ((await trigger.count().catch(() => 0)) === 0) {
     menu = "The Filters button was not found";
   } else {
@@ -2543,16 +2539,25 @@ async function snapApplicationsUnconfirmedFilter(page) {
     await waitForUiSettled(page, { frames: 2 });
     const opened = await page
       .evaluate(() => {
-        const surface = [
-          ...document.querySelectorAll('[data-slot="popover"][aria-label="More filters"]'),
-        ].find((el) => el.checkVisibility?.() ?? el.offsetParent !== null);
-        if (!surface) return null;
+        const trigger = document.querySelector(
+          'main [data-application-filters-menu][aria-expanded="true"]',
+        );
+        const surface = document.getElementById(
+          trigger?.getAttribute("aria-controls") ?? "",
+        );
+        if (
+          !surface ||
+          !(surface.checkVisibility?.() ?? surface.offsetParent !== null)
+        )
+          return null;
         const chip = [...surface.querySelectorAll("button")].find((b) =>
           /^Unconfirmed\b/i.test((b.innerText || "").trim()),
         );
         return {
           inMenu: Boolean(chip),
-          chipPx: chip ? Math.round(chip.getBoundingClientRect().width * 10) / 10 : null,
+          chipPx: chip
+            ? Math.round(chip.getBoundingClientRect().width * 10) / 10
+            : null,
         };
       })
       .catch(() => null);
@@ -2565,7 +2570,7 @@ async function snapApplicationsUnconfirmedFilter(page) {
     await page.keyboard.press("Escape").catch(() => {});
     await waitForUiSettled(page, { frames: 2 });
   }
-  return { ...row, inMenu, menu, chipPx: row.chipPx ?? menuChipPx };
+  return { ...row, inMenu, menu, chipPx: menuChipPx };
 }
 
 /**
@@ -2651,7 +2656,14 @@ async function readApplicationSendLabels(page, { jobId, sends }) {
     }, jobId)
     .catch(() => {});
   await waitForUiSettled(page, { frames: 2 });
-  const labelsIn = `main [data-job-detail-id="${Number(jobId)}"] [data-send-number]`;
+  const detail = page
+    .locator(`[data-job-detail-id="${Number(jobId)}"]:visible`)
+    .first();
+  await detail
+    .getByText("Receipts", { exact: true })
+    .click({ timeout: 10_000 })
+    .catch(() => {});
+  const labelsIn = `[data-job-detail-id="${Number(jobId)}"] [data-send-number]`;
   await page
     .waitForFunction(
       ({ selector, want }) =>
@@ -2668,7 +2680,9 @@ async function readApplicationSendLabels(page, { jobId, sends }) {
         [...document.querySelectorAll(selector)]
           .filter(
             (el) =>
-              !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
+              !el.closest(
+                '[data-kept-route="hidden"], [inert], [aria-hidden="true"]',
+              ) &&
               (el.checkVisibility?.() ?? el.offsetParent !== null),
           )
           .map((el) => ({
@@ -6388,9 +6402,8 @@ export function evaluateApplicationsStageDivider({
  * not be read (`layout` or `inMenu` null, with the reason in `menu`) is a
  * finding: the check never passes on a control it did not see.
  *
- * `roomPx` is the space after the last stage chip and `chipPx` the chip's own
- * width. In the row the chip also takes a divider, gaps and room for its
- * focus ring (about 25px), so "room" is only called with clear room to spare.
+ * The grouped tabs surface uses `filtersOnly`, so the menu owns Unconfirmed
+ * at every width. The legacy snapshot format keeps its room assertion.
  */
 export function evaluateApplicationsUnconfirmedFilter({
   layout = null,
@@ -6399,6 +6412,7 @@ export function evaluateApplicationsUnconfirmedFilter({
   menu = null,
   roomPx = null,
   chipPx = null,
+  filtersOnly = false,
 } = {}) {
   const violations = [];
   if (layout !== "list" && layout !== "board") {
@@ -6414,6 +6428,13 @@ export function evaluateApplicationsUnconfirmedFilter({
       kind: "applications_filters_menu_unreadable",
       rule: "C4",
       detail: menu || "The Filters menu could not be read",
+    });
+  }
+  if (filtersOnly && inRow && inMenu !== true) {
+    violations.push({
+      kind: "applications_unconfirmed_filter_outside_menu",
+      rule: "C4",
+      detail: "Unconfirmed must be in Filters at every width.",
     });
   }
   if (inRow && inMenu === true) {
@@ -8735,13 +8756,17 @@ export async function runGateA_ActiveLoad({
     }
 
     const preferShortlistStatus = targetScreen === "Shortlisted";
-    const shortlistStatusSelect = page
-      .locator("main select[data-shortlist-status]:visible")
-      .first();
-    const selectLocator =
-      preferShortlistStatus && (await shortlistStatusSelect.count()) > 0
-        ? shortlistStatusSelect
-        : page.locator("main select:visible").first();
+    const filters = page.locator("main [data-list-filters]:visible").first();
+    const statusPanel = page.locator("[data-shortlist-status-filter]:visible");
+    const statusChoice = (value) =>
+      statusPanel.locator(`[data-shortlist-status-value="${value}"]`);
+    if (preferShortlistStatus) {
+      await filters.click({ timeout: 3_000 });
+      await statusPanel.waitFor({ timeout: 3_000 });
+    }
+    const selectLocator = preferShortlistStatus
+      ? statusPanel
+      : page.locator('main [data-list-tools] select[aria-label="Sort"]:visible').first();
     if ((await selectLocator.count()) === 0) {
       dropdownScreens.push({
         screen: targetScreen,
@@ -8760,35 +8785,36 @@ export async function runGateA_ActiveLoad({
     }
 
     const holdCheck = await page.evaluate(async (preferStatus) => {
-      const selects = [...document.querySelectorAll("main select")].filter(
+      const selects = [...document.querySelectorAll('main [data-list-tools] select[aria-label="Sort"]')].filter(
         (el) =>
           !el.closest('[data-kept-route="hidden"], [inert]') &&
           (el.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) ??
             el.offsetParent !== null),
       );
-      const sel =
-        (preferStatus
-          ? selects.find((el) => el.hasAttribute("data-shortlist-status"))
-          : null) ?? selects[0];
+      const sel = preferStatus
+        ? document.querySelector('[data-shortlist-status-filter][data-shortlist-status-held="true"]')
+        : selects[0];
       if (!sel) return null;
-      const initialValue = sel.value;
-      const enabledOptions = [...sel.options]
-        .filter((opt) => !opt.disabled)
-        .map((opt) => opt.value);
+      const panelChoices = () => [...sel.querySelectorAll("[data-shortlist-status-value]")];
+      const chosen = panelChoices().find((opt) => opt.getAttribute("aria-pressed") === "true");
+      const focusTarget = preferStatus ? chosen : sel;
+      if (!focusTarget) return null;
+      const initialValue = preferStatus ? chosen.dataset.shortlistStatusValue : sel.value;
+      const options = () => preferStatus ? panelChoices() : [...sel.options];
+      const optionValue = (opt) => preferStatus ? opt.dataset.shortlistStatusValue : opt.value;
+      const enabledOptions = options().filter((opt) => !opt.disabled).map(optionValue);
       const snapshotOptions = () =>
-        [...sel.options].map(
-          (opt) => `${opt.value}::${(opt.textContent ?? "").trim()}`,
-        );
+        options().map((opt) => `${optionValue(opt)}::${(opt.textContent ?? "").trim()}`);
       let blurCount = 0;
       const onBlur = () => {
         blurCount += 1;
       };
-      sel.addEventListener("blur", onBlur);
-      sel.focus();
-      const focusedInitially = document.activeElement === sel;
-      // Allow React `onFocus` hold state (`data-shortlist-status-held="true"`) to commit before observing mutations.
+      focusTarget.addEventListener("blur", onBlur);
+      focusTarget.focus();
+      const focusedInitially = document.activeElement === focusTarget;
+      // Give the control time to settle before observing mutations.
       await new Promise((resolve) => setTimeout(resolve, 150));
-      const hasShortlistStatusAttr = sel.hasAttribute("data-shortlist-status");
+      const hasShortlistStatusAttr = sel.hasAttribute("data-shortlist-status-filter");
       const heldInitially =
         sel.getAttribute("data-shortlist-status-held") === "true";
       const optionsBefore = snapshotOptions();
@@ -8803,15 +8829,15 @@ export async function runGateA_ActiveLoad({
       });
       await new Promise((resolve) => setTimeout(resolve, 3500));
       observer.disconnect();
-      const stillConnected = sel.isConnected;
-      const stillFocused = document.activeElement === sel;
+      const stillConnected = sel.isConnected && (!preferStatus || sel.checkVisibility());
+      const stillFocused = document.activeElement === focusTarget;
       const heldAtEnd =
         sel.getAttribute("data-shortlist-status-held") === "true";
       const optionsAfter = snapshotOptions();
       const optionsStable =
         optionMutations === 0 &&
         JSON.stringify(optionsBefore) === JSON.stringify(optionsAfter);
-      sel.removeEventListener("blur", onBlur);
+      focusTarget.removeEventListener("blur", onBlur);
       return {
         focusedInitially,
         stillConnected,
@@ -8825,7 +8851,7 @@ export async function runGateA_ActiveLoad({
         optionMutations,
         optionsStable,
         optionCount: optionsBefore.length,
-        label: sel.getAttribute("aria-label") || sel.name || "select",
+        label: preferStatus ? "Filters" : sel.getAttribute("aria-label") || sel.name || "select",
       };
     }, preferShortlistStatus);
 
@@ -8853,18 +8879,26 @@ export async function runGateA_ActiveLoad({
     );
     if (altValue !== undefined) {
       try {
-        await selectLocator.focus();
-        await selectLocator.selectOption(altValue);
-        await page.waitForTimeout(500);
-        const valueAfter = await selectLocator.inputValue().catch(() => null);
-        selectionStuck = valueAfter === altValue;
-        // Restore original option so downstream gates inspect unfiltered/default view
-        await selectLocator.selectOption(holdCheck.initialValue).catch(() => {});
+        if (preferShortlistStatus) {
+          await statusChoice(altValue).click({ timeout: 3_000 });
+          await waitForUiSettled(page, { frames: 2 });
+          await filters.click({ timeout: 3_000 });
+          selectionStuck = await statusChoice(altValue).getAttribute("aria-pressed") === "true";
+          await statusChoice(holdCheck.initialValue).click({ timeout: 3_000 });
+        } else {
+          await selectLocator.focus();
+          await selectLocator.selectOption(altValue);
+          await page.waitForTimeout(500);
+          selectionStuck = (await selectLocator.inputValue().catch(() => null)) === altValue;
+          await selectLocator.selectOption(holdCheck.initialValue).catch(() => {});
+        }
         await waitForUiSettled(page, { frames: 2 });
       } catch {
         selectionStuck = false;
       }
     }
+
+    if (preferShortlistStatus && await statusPanel.isVisible()) await page.keyboard.press("Escape");
 
     const shortlistHoldOk =
       !holdCheck.hasShortlistStatusAttr ||
@@ -8889,7 +8923,7 @@ export async function runGateA_ActiveLoad({
       heldAtEnd: holdCheck.heldAtEnd,
       optionMutations: holdCheck.optionMutations,
       optionsStable: holdCheck.optionsStable,
-      detail: `${targetScreen} <select "${holdCheck.label}">: focus=${holdCheck.focusedInitially}->${holdCheck.stillFocused}, connected=${holdCheck.stillConnected}, blurs=${holdCheck.blurCount}, held=${holdCheck.hasShortlistStatusAttr ? `${holdCheck.heldInitially}->${holdCheck.heldAtEnd}` : "n/a"}, optMut=${holdCheck.optionMutations} (stable=${holdCheck.optionsStable}), stick=${selectionStuck}`,
+      detail: `${targetScreen} "${holdCheck.label}": focus=${holdCheck.focusedInitially}->${holdCheck.stillFocused}, connected=${holdCheck.stillConnected}, blurs=${holdCheck.blurCount}, held=${holdCheck.hasShortlistStatusAttr ? `${holdCheck.heldInitially}->${holdCheck.heldAtEnd}` : "n/a"}, optMut=${holdCheck.optionMutations} (stable=${holdCheck.optionsStable}), stick=${selectionStuck}`,
     });
   }
 
@@ -9454,7 +9488,7 @@ export async function runGateA_ActiveLoad({
         screens: dropdownScreens,
       },
       threshold:
-        "both Applications and Shortlisted <select> keep focus, data-shortlist-status-held, and stable option text for 3.5s under load and selection sticks",
+        "Applications Sort and Shortlisted Filters keep focus and stable option text for 3.5s under load, and selection sticks",
       detail: dropdownScreens.map((s) => s.detail).join(" | "),
     }),
   );
@@ -9602,20 +9636,6 @@ export async function runGateB_ControlCrawler({
     await navTo(page, "Applications");
     await waitForUiSettled(page, { frames: 2 });
 
-    const ensureApplyingChip = async () => {
-      const applyingChip = page
-        .locator("main button:visible")
-        .filter({ hasText: /^Applying(?:\s*\d+)?$/i })
-        .first();
-      if ((await applyingChip.count()) === 0) return false;
-      const pressed = await applyingChip.getAttribute("aria-pressed");
-      if (pressed !== "true") {
-        await applyingChip.click();
-        await waitForUiSettled(page, { frames: 2 });
-      }
-      return true;
-    };
-
     // On synthetic seed, start the approved slowgrove replica job right now so Applying has a live
     // queued/running row when we inspect it (never already drained during Gate A).
     let applyRequested = false;
@@ -9628,16 +9648,25 @@ export async function runGateB_ControlCrawler({
         }, seedInfo.applyingJobId)
         .catch(() => {});
       applyRequested = true;
-      // Wait for the Applying filter to exist rather than sleeping a fixed 600ms.
-      await page
-        .locator("main button:visible")
-        .filter({ hasText: /^Applying(?:\s*\d+)?$/i })
-        .first()
-        .waitFor({ state: "visible", timeout: 2_000 })
-        .catch(() => {});
     }
 
-    const hasApplyingChip = await ensureApplyingChip();
+    await ensureApplicationsAllFilter(page);
+    const filters = page.locator("main [data-application-filters-menu]:visible").first();
+    await filters.click({ timeout: 3_000 });
+    const applyingChip = page.locator('[data-stage-count="applying"]:visible').first();
+    if (applyRequested) {
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll('[data-stage-count="applying"][data-count]')].some(
+          (option) => Number(option.getAttribute("data-count")) > 0,
+        ), undefined, { timeout: 2_000 },
+      ).catch(() => {});
+    }
+    const hasApplyingChip = await applyingChip.isVisible();
+    if (hasApplyingChip && await applyingChip.getAttribute("aria-pressed") !== "true") {
+      await applyingChip.click();
+      await waitForUiSettled(page, { frames: 2 });
+    }
+    await page.keyboard.press("Escape");
 
     const rowLocator = page.locator("main [data-list-row-id]:visible");
     if (applyRequested && hasApplyingChip) {
@@ -9651,49 +9680,43 @@ export async function runGateB_ControlCrawler({
 
     if (hasApplyingRow) {
       await rowLocator.first().click();
-      if (applyRequested) {
-        // The row was started moments ago: give its detail the time the old
-        // fixed sleep gave it to expose both controls, ending early once it has.
-        await waitForPageCondition(
-          page,
-          () => {
-            const main = document.querySelector("main");
-            if (!main) return false;
-            const shown = (el) =>
-              !el.closest('[data-kept-route="hidden"]') &&
-              (el.checkVisibility?.() ?? el.offsetParent !== null);
-            const buttons = [...main.querySelectorAll("button")].filter(shown);
-            const hasResume =
-              [...main.querySelectorAll("[data-open-resume]")].some(shown) ||
-              buttons.some((b) => /^Resume$/i.test((b.innerText || "").trim()));
-            const hasOpenBrowser =
-              [...main.querySelectorAll("[data-open-browser]")].some(shown) ||
-              buttons.some((b) => /Open browser/i.test(b.innerText || ""));
-            return hasResume && hasOpenBrowser;
-          },
-          null,
-          { maxMs: 1_200 },
-        );
-      }
+      // Open browser sits in the status box and Resume in its fold. The run
+      // was started moments ago and moves on by itself, so each is read as
+      // soon as it shows.
+      const openBrowser = page
+        .locator("main [data-open-browser]:visible")
+        .or(page.locator("main button:visible").filter({ hasText: /Open browser/i }))
+        .first();
+      const hasOpenBrowser = await openBrowser
+        .waitFor({ state: "visible", timeout: applyRequested ? 1_200 : 400 })
+        .then(() => true)
+        .catch(() => false);
+      await page
+        .locator("main [data-job-detail-id] summary:visible")
+        .filter({ hasText: /^\s*Resume/i })
+        .first()
+        .click({ timeout: 3_000 })
+        .catch(() => {});
       await waitForUiSettled(page, { frames: 2 });
       const hasResume =
-        (await page.locator("main [data-open-resume]:visible").count()) > 0 ||
-        (await page
-          .locator("main button:visible")
-          .filter({ hasText: /^Resume$/i })
-          .count()) > 0;
-      const hasOpenBrowser =
-        (await page.locator("main [data-open-browser]:visible").count()) > 0 ||
-        (await page
-          .locator("main button:visible")
-          .filter({ hasText: /Open browser/i })
-          .count()) > 0;
+        (await page.locator("main [data-open-resume]:visible").count()) > 0;
       const pass = hasResume && hasOpenBrowser;
+      // What the detail said when a control was missing, for the report.
+      const detailText = pass
+        ? null
+        : await page
+            .locator("main [data-job-detail-id]:visible")
+            .first()
+            .innerText({ timeout: 1_000 })
+            .then((text) => text.replace(/\s+/g, " ").slice(0, 400))
+            .catch(() => "no application detail open");
+      const evidence = path.join(screenshotsDir, "gate-b-applying.png");
+      if (!pass) await captureWindowPng(app, page, evidence).catch(() => {});
       results.push(
         makeGateResult("gate_b_01_applying_controls", {
           status: pass ? "PASS" : "FAIL",
           required: true,
-          metric: { hasApplyingRow: true, hasResume, hasOpenBrowser },
+          metric: { hasApplyingRow: true, hasResume, hasOpenBrowser, detailText },
           threshold: "Resume and Open browser both exposed on Applying row",
           detail: `hasResume=${hasResume}, hasOpenBrowser=${hasOpenBrowser}`,
         }),
@@ -10934,7 +10957,7 @@ export async function runGateB_ControlCrawler({
       .first();
     const viewScheduleLink = comingUpSection
       .locator("a:visible, button:visible")
-      .filter({ hasText: /^View schedule$/i })
+      .filter({ hasText: /^schedule$/i })
       .first();
     const viewScheduleVisible =
       (await viewScheduleLink.count().catch(() => 0)) > 0 &&
@@ -12087,6 +12110,21 @@ export async function runGateB_ControlCrawler({
       /Daily search/i.test(dailyTriggerText) &&
       (!dailyPopoverText || /Daily search/i.test(dailyPopoverText));
 
+    const ambiguousRetryLabel = await page
+      .evaluate(() => {
+        const statusEl = document.querySelector("main [data-search-status]");
+        if (!statusEl) return null;
+        for (const btn of statusEl.querySelectorAll("button")) {
+          if (!(btn.checkVisibility?.() ?? btn.offsetParent !== null)) continue;
+          const visibleText = (btn.innerText || "").replace(/\s+/g, " ").trim();
+          if (/^Retry\s*\(\d[\d,]*\)$/i.test(visibleText)) {
+            return visibleText;
+          }
+        }
+        return null;
+      })
+      .catch(() => null);
+
     const hasNoSitesCta =
       (await page
         .locator("main button:visible")
@@ -12094,17 +12132,30 @@ export async function runGateB_ControlCrawler({
         .count()
         .catch(() => 0)) > 0;
     let manageSitesVisible = false;
-    let manageSitesDirectAt1280 = false;
+    let manageSitesOptionsOpened = false;
     let manageSitesNavigatedToJobSites = false;
     if (!hasNoSitesCta) {
-      const directManageLink = page
-        .locator("main a:visible, main button:visible")
-        .filter({ hasText: /^Manage sites$/i })
+      const options = page
+        .locator("main [data-site-picker-trigger]:visible")
         .first();
-      manageSitesDirectAt1280 = (await directManageLink.count().catch(() => 0)) > 0;
-      manageSitesVisible = manageSitesDirectAt1280;
-      if (manageSitesDirectAt1280) {
-        await directManageLink.click({ timeout: 5_000 }).catch(() => {});
+      const optionsDisabled = await options.isDisabled().catch(() => false);
+      if (!optionsDisabled) {
+        await options.click({ timeout: 4_000 }).catch(() => {});
+        await waitForUiSettled(page, { frames: 2 });
+        manageSitesOptionsOpened = await page
+          .getByRole("dialog", { name: "Search options", exact: true })
+          .isVisible()
+          .catch(() => false);
+      }
+      const manageLink = (optionsDisabled
+        ? page.locator("main [data-search-status]")
+        : page.getByRole("dialog", { name: "Search options", exact: true })
+      )
+        .getByRole("link", { name: "Manage sites", exact: true })
+        .first();
+      manageSitesVisible = (await manageLink.count().catch(() => 0)) > 0;
+      if (manageSitesVisible) {
+        await manageLink.click({ timeout: 5_000 }).catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
         manageSitesNavigatedToJobSites = await page
           .evaluate(() => {
@@ -12126,21 +12177,6 @@ export async function runGateB_ControlCrawler({
       }
     }
 
-    const ambiguousRetryLabel = await page
-      .evaluate(() => {
-        const statusEl = document.querySelector("main [data-search-status]");
-        if (!statusEl) return null;
-        for (const btn of statusEl.querySelectorAll("button")) {
-          if (!(btn.checkVisibility?.() ?? btn.offsetParent !== null)) continue;
-          const visibleText = (btn.innerText || "").replace(/\s+/g, " ").trim();
-          if (/^Retry\s*\(\d[\d,]*\)$/i.test(visibleText)) {
-            return visibleText;
-          }
-        }
-        return null;
-      })
-      .catch(() => null);
-
     scheduleTelemetry.findJobsSeams = {
       dailyTriggerVisible,
       dailyTriggerText,
@@ -12148,7 +12184,7 @@ export async function runGateB_ControlCrawler({
       hasAmbiguousScheduleOff,
       hasNoSitesCta,
       manageSitesVisible,
-      manageSitesDirectAt1280,
+      manageSitesOptionsOpened,
       manageSitesNavigatedToJobSites,
       ambiguousRetryLabel,
     };
@@ -12162,7 +12198,7 @@ export async function runGateB_ControlCrawler({
         `find_jobs:ambiguous_retry_button_label("${ambiguousRetryLabel}")`,
       );
     }
-    if (!hasNoSitesCta && !manageSitesDirectAt1280) {
+    if (!hasNoSitesCta && !manageSitesVisible) {
       scheduleFailures.push("find_jobs:manage_sites_link_hidden_at_1280");
     } else if (!hasNoSitesCta && !manageSitesNavigatedToJobSites) {
       scheduleFailures.push("find_jobs:manage_sites_did_not_open_job_sites");
@@ -12177,39 +12213,12 @@ export async function runGateB_ControlCrawler({
         Boolean(el) &&
         !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
         (el.checkVisibility?.() ?? el.offsetParent !== null);
-      const isVisDecorative = (el) =>
-        Boolean(el) &&
-        !el.closest('[data-kept-route="hidden"], [inert]') &&
-        (el.checkVisibility?.() ?? el.offsetParent !== null);
-      const main = document.querySelector("main");
-      if (!main) {
-        return { hasPreSend: false, hasPostSend: false, toolbarChipTops: [] };
-      }
-      const preSendRe = /^(?:Applying|Ready(?:\s+to\s+send)?|Waiting|Needs you|Not sent)\b/i;
-      const awaitingReplyRe = /^Awaiting reply\b/i;
-      const stageChipRe =
-        /^(?:All|Applying|Ready(?:\s+to\s+send)?|Waiting|Needs you|Not sent|Awaiting reply|Heard back|Assessment|Interview|Offer|Closed|Unconfirmed)\b/i;
-      const buttons = [...main.querySelectorAll("button")].filter(
-        (b) => isVis(b) && stageChipRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
-      );
-      const awaitingBtn = buttons.find((b) =>
-        awaitingReplyRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
-      );
-      const preSendBtns = buttons.filter((b) =>
-        preSendRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
-      );
-      const toolbarContainer =
-        awaitingBtn?.closest('[role="group"], [class*="flex-wrap"], div.flex') ??
-        awaitingBtn?.parentElement?.parentElement ??
-        null;
-      const chipButtons = toolbarContainer
-        ? [...toolbarContainer.querySelectorAll("button")].filter(
-            (b) => isVis(b) && stageChipRe.test((b.innerText || "").replace(/\s+/g, " ").trim()),
-          )
-        : buttons;
-      const toolbarChipTops = chipButtons.map((b) =>
-        Math.round(b.getBoundingClientRect().top),
-      );
+      const group = [...document.querySelectorAll('main [aria-label="Which applications"]')].find(isVis);
+      const buttons = [...(group?.querySelectorAll("button") ?? [])].filter(isVis);
+      const buttonFor = (id) => group?.querySelector(`[data-stage-count="${id}"]`)?.closest("button");
+      const awaitingBtn = buttonFor("tab-awaiting-reply");
+      const prevBtn = buttonFor("tab-not-sent");
+      const toolbarChipTops = buttons.map((button) => Math.round(button.getBoundingClientRect().top));
       const toRect = (el) => {
         if (!el) return null;
         const r = el.getBoundingClientRect();
@@ -12222,21 +12231,9 @@ export async function runGateB_ControlCrawler({
           height: Math.round(r.height * 10) / 10,
         };
       };
-      let dividerEl = null;
-      if (awaitingBtn) {
-        const wrapper = awaitingBtn.parentElement;
-        if (wrapper) {
-          dividerEl =
-            [...wrapper.querySelectorAll('span[aria-hidden="true"]')].find((sp) => {
-              if (!isVisDecorative(sp)) return false;
-              const r = sp.getBoundingClientRect();
-              return r.width >= 0.5 && r.width <= 3 && r.height >= 8 && r.right <= awaitingBtn.getBoundingClientRect().left + 1;
-            }) ?? null;
-        }
-      }
-      const prevBtn = preSendBtns.at(-1) ?? null;
+      const dividerEl = group?.querySelector("[data-segment-divider]");
       return {
-        hasPreSend: preSendBtns.length > 0,
+        hasPreSend: Boolean(prevBtn),
         hasPostSend: Boolean(awaitingBtn),
         dividerRect: toRect(dividerEl),
         prevChipRect: toRect(prevBtn),
@@ -12297,7 +12294,7 @@ export async function runGateB_ControlCrawler({
 
   // --- Applications: the Unconfirmed filter is in the stage row or in the Filters menu ---
   const unconfirmedFilterThreshold =
-    "At 1280 and 1050 the Unconfirmed filter is in exactly one place: the list's stage row while the row has room for it (C4), otherwise the Filters menu; the board keeps it in its filter row. Where the board is showing, the list is shown for the check and the board put back. The filter row and the opened Filters menu must both be readable.";
+    "At 1280 and 1050 Unconfirmed is reachable only in Filters (C4). Where the board is showing, the list is shown for the check and the board put back. The tabs and opened Filters menu must both be readable.";
   if (runInv("gate_b_applications_unconfirmed_filter"))
   try {
     await ensureAssistantClosed(page);
@@ -13330,7 +13327,7 @@ export async function runGateB_ControlCrawler({
             );
             if (!form) return [];
             const out = [];
-            const queryInput = form.querySelector('input[placeholder="Anything specific?"]');
+            const queryInput = form.querySelector('input[data-find-jobs-search-note]');
             if (queryInput) {
               const r = queryInput.getBoundingClientRect();
               out.push({ key: "query_input", left: r.left, right: r.right });
@@ -13492,7 +13489,12 @@ export async function runGateB_ControlCrawler({
           .first();
         await targetRowLoc.click({ timeout: 5_000 }).catch(() => {});
         await waitForUiSettled(page, { frames: 2 });
-        const canApprove = await page
+        const approvalMenu = page.locator("main [data-resume-approval-menu]:visible");
+        const hasApprovalMenu = await approvalMenu.isVisible();
+        if (hasApprovalMenu) await approvalMenu.click({ timeout: 3_000 });
+        const canApprove = hasApprovalMenu
+          ? await page.locator("[data-resume-approve-only]:visible").isEnabled({ timeout: 3_000 }).catch(() => false)
+          : await page
           .locator("main button:visible")
           .filter({
             hasText:
@@ -13501,6 +13503,7 @@ export async function runGateB_ControlCrawler({
           .first()
           .isEnabled()
           .catch(() => false);
+        if (hasApprovalMenu) await page.keyboard.press("Escape");
         if (canApprove) {
           approveThenNextRowProbe.tested = true;
           approveThenNextRowProbe.initialJobId = targetId;
@@ -14018,33 +14021,27 @@ export async function runGateC_GeometryVisual({
       await captureWindowPng(app, page, appShot).catch(() => {});
     }
 
-    // FilterChip renders `<span>Assessment</span><span>1</span>`, so textContent is "Assessment1" (no space).
+    const filters = page.locator("main [data-application-filters-menu]:visible");
+    await filters.click({ timeout: 5_000 });
     const stageCheck = await page.evaluate(() => {
-      const buttons = [...document.querySelectorAll("main button")].filter(
-        (b) => b.checkVisibility?.() ?? b.offsetParent !== null,
+      const trigger = document.querySelector('main [data-application-filters-menu][aria-expanded="true"]');
+      const panel = document.getElementById(trigger?.getAttribute("aria-controls") ?? "");
+      const inProgress = panel?.querySelector('[aria-label="In progress"]');
+      const shown = (button) => button.checkVisibility?.() ?? button.offsetParent !== null;
+      const assessmentInline = [...(inProgress?.querySelectorAll('[data-stage-count="assessment"]') ?? [])].some(shown);
+      const interviewPills = [...(panel?.querySelectorAll('[data-stage-count="interview"]') ?? [])]
+        .filter(shown)
+        .map((button) => button.innerText.trim());
+      const hasMoreStages = [...(panel?.querySelectorAll("button") ?? [])].some(
+        (button) => /More stages/i.test(button.textContent ?? ""),
       );
-      const labels = buttons.map((b) =>
-        (b.innerText || b.textContent || "").trim().replace(/\s+/g, " "),
-      );
-      const assessmentInline = labels.some((l) =>
-        /^Assessment(?:\s*\d[\d,]*)?$/i.test(l),
-      );
-      const interviewPills = labels.filter((l) =>
-        /^Interviews?(?:\s*\d[\d,]*)?$/i.test(l),
-      );
-      const moreStagesBtn = buttons.find((b) =>
-        /More stages/i.test(b.textContent ?? ""),
-      );
-      return {
-        assessmentInline,
-        interviewPills,
-        hasMoreStages: Boolean(moreStagesBtn),
-      };
+      return { assessmentInline, interviewPills, hasMoreStages };
     });
+    await page.keyboard.press("Escape");
 
     const noDuplicateInterview = stageCheck.interviewPills.length <= 1;
     let stageStatus = "PASS";
-    if (!noDuplicateInterview) {
+    if (!noDuplicateInterview || stageCheck.hasMoreStages) {
       stageStatus = "FAIL";
     } else if (!stageCheck.assessmentInline) {
       stageStatus = isSyntheticSeed ? "FAIL" : "UNEXERCISED";
@@ -14053,10 +14050,10 @@ export async function runGateC_GeometryVisual({
     results.push(
       makeGateResult("gate_c_11_applications_stage_pills", {
         status: stageStatus,
-        required: isSyntheticSeed || !noDuplicateInterview,
+        required: isSyntheticSeed || !noDuplicateInterview || stageCheck.hasMoreStages,
         metric: stageCheck,
         threshold:
-          "Assessment visible inline (not hidden in More stages) + at most 1 Interview pill at 1280x720+",
+          "Assessment visible in the In progress group inside Filters and at most one Interview option at 1280x720+",
         detail: `assessmentInline=${stageCheck.assessmentInline}, interviewPills=${JSON.stringify(stageCheck.interviewPills)}, hasMoreStages=${stageCheck.hasMoreStages}`,
         evidence: appShot,
       }),
@@ -17737,7 +17734,7 @@ export async function runGateC_GeometryVisual({
         }
       }
 
-      // Applications: audit `Save view` rowmates AND `Board` view toolbar rowmates/dividers, then restore List view cleanly
+      // Applications: audit `Save this view` rowmates AND `Board` view toolbar rowmates/dividers, then restore List view cleanly
       if (
         screenName === "Applications" &&
         (runInv("gate_c_control_geometry_and_dividers") ||
@@ -17745,13 +17742,13 @@ export async function runGateC_GeometryVisual({
       ) {
         if (runInv("gate_c_control_geometry_and_dividers")) {
           const viewOptions = page
-            .getByRole("button", { name: "View options", exact: true })
+            .getByRole("button", { name: "Application actions", exact: true })
             .first();
           if ((await viewOptions.count().catch(() => 0)) > 0) {
             await viewOptions.click({ timeout: 5_000 });
             await page
-              .getByRole("menu", { name: "View options" })
-              .getByRole("menuitem", { name: "Save view", exact: true })
+              .getByRole("menu", { name: "Application actions" })
+              .getByRole("menuitem", { name: "Save this view", exact: true })
               .click({ timeout: 5_000 });
             await page
               .getByRole("textbox", { name: "Name this view" })
@@ -18694,21 +18691,27 @@ export async function runGateC_GeometryVisual({
           await toReviewTab.click({ timeout: 3_000 }).catch(() => {});
           await waitForUiSettled(page, { frames: 2 });
         }
+        const filters = page.locator("main [data-list-filters]:visible").first();
+        await filters.click({ timeout: 3_000 });
+        await page.locator("[data-shortlist-status-filter]:visible").waitFor({ timeout: 3_000 });
+        const optionCount = await page.locator('[data-shortlist-status-value="needs_approval"]:visible')
+          .getAttribute("data-shortlist-status-count", { timeout: 1_000 }).catch(() => null);
+        await page.keyboard.press("Escape");
         crossScreenSnapshot.shortlistedNeedsApprovalCount = await page
-          .evaluate(async () => {
+          .evaluate(async (count) => {
             const activeMain = [...document.querySelectorAll("main")].find((el) => !el.closest('[data-kept-route="hidden"], [inert]'));
             if (!activeMain) return null;
-            const optMatch = activeMain.querySelector('select[data-shortlist-status] option[value="needs_approval"]')?.textContent?.match(/\((\d[\d,]*)\)/);
+
             const bannerMatch = (activeMain.innerText || "").match(/(\d[\d,]*)\s+needs?\s+approval\s+first/i);
             const list = await window.nestor?.resumes?.run?.("list_shortlisted", { stage: "shortlisted", limit: 1 }).catch(() => null);
             // The banner shows only beside resumes that are ready to send; the
             // status menu lists the count either way.
-            const counted = (list?.bulkApplyReadyCount === 0
-              ? [bannerMatch, optMatch]
-              : [optMatch, bannerMatch]
-            ).find(Boolean);
-            return counted ? Number(counted[1].replaceAll(",", "")) : null;
-          })
+            const bannerCount = bannerMatch ? Number(bannerMatch[1].replaceAll(",", "")) : null;
+            const filterCount = count === null ? null : Number(count);
+            return list?.bulkApplyReadyCount === 0
+              ? bannerCount ?? filterCount
+              : filterCount ?? bannerCount;
+          }, optionCount)
           .catch(() => null);
 
         // Guard (SimScale escape, D3/T2): verify no unconfirmed send row displays "draft ready to apply"

@@ -1,4 +1,4 @@
-import { buildOrderedContentFingerprint } from "../profile/use-profile-form-baselines";
+import { buildOrderedContentFingerprint } from "../profile/editing/use-profile-form-baselines";
 import { useEffect, useRef, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type { JobSearchPreferences } from "@nestor/contracts";
@@ -6,12 +6,12 @@ import {
   buildSearchPreferencesPayload,
   createSearchPreferencesEditorValues,
   type SearchPreferencesEditorValues,
-} from "../profile/profile-editor";
+} from "../profile/editing/profile-editor";
 
 import {
   mergeDirtyEditorValues,
   conflictsWithDirtyEdit,
-} from "../profile/profile-dirty-editor-merge";
+} from "../profile/editing/profile-dirty-editor-merge";
 import type { useSetupBackgroundNotice } from "./use-setup-background-notice";
 import type { useSetupSaveEcho } from "./use-setup-save-echo";
 

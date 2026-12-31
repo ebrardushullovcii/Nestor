@@ -10,14 +10,14 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
+import { renderApplicationResume } from "../applying/resume-artifacts";
+import { renderReadyJobResume } from "../applying/ready-job-resume";
 import {
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
   loadOriginalResumeBytes,
   originalResumeFileName,
-  renderApplicationResume,
-  renderReadyJobResume,
-} from "../applying/resume-artifacts";
+} from "../applying/resume-file-identity";
 import { toResumeJob } from "../resumes/write-resume";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import { AggressiveApprovalInvalidatedError } from "./application-resume-approval";

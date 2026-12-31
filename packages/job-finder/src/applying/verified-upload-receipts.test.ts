@@ -8,13 +8,13 @@ import { describe, expect, it } from "vitest";
 import {
   buildAttemptUploadReceiptsFromProgress,
   buildAttemptUploadReceiptsFromReview,
-  collectVerifiedUploadReceipts,
   filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
   resolveSendResume,
   reviewWithVerifiedUploads,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
+import { collectVerifiedUploadReceipts } from "./collect-verified-upload-receipts";
 
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);

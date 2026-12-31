@@ -1,6 +1,6 @@
 import type { AssistantPersonalState } from "./store-reads";
 import type { ProfileCopilotPatchOperation } from "@nestor/contracts";
-import { plainFieldName } from "./prompt";
+import { plainFieldName } from "./profile-field-labels";
 
 const hiddenFields = new Set([
   "id",
@@ -71,29 +71,7 @@ export function profileProposalPreview(
   const profile = record(snapshot.profile);
   const preferences = record(snapshot.searchPreferences);
   if ("record" in operation || "recordId" in operation) {
-    const group =
-      recordGroups[operation.operation.replace(/^(upsert|remove)_/u, "")]!;
-    const rows = profile[group.field];
-    const id = "record" in operation ? operation.record.id : operation.recordId;
-    const before: unknown = Array.isArray(rows)
-      ? rows.find((row: unknown) => record(row).id === id)
-      : null;
-    const removing = "recordId" in operation;
-    const after = "record" in operation ? record(operation.record) : {};
-    const name = recordName(before ?? after, group.label);
-    const fields = Object.keys(after)
-      .filter((key) => !hidden(key))
-      .map((key) => plainFieldName(key).toLowerCase());
-    return {
-      label:
-        `${removing ? "Remove" : before ? "Update" : "Add"} ${removing || !before ? group.label : fields.join(", ")} ${before ? "under" : "for"} ${name}`.slice(
-          0,
-          400,
-        ),
-      detail: removing
-        ? `Current: ${text(before)}\nProposed: Remove this ${group.label}`
-        : fieldsPreview(before, after),
-    };
+    return recordProposalPreview(operation, profile);
   }
   if (operation.operation === "remove_profile_list_entries") {
     const before = profile[operation.field] ?? preferences[operation.field];
@@ -165,5 +143,37 @@ export function profileProposalPreview(
       .map((key) => plainFieldName(key).toLowerCase())
       .join(", ")}`.slice(0, 400),
     detail: fieldsPreview(targets[operation.operation], value),
+  };
+}
+
+function recordProposalPreview(
+  operation: Extract<
+    ProfileCopilotPatchOperation,
+    { record: unknown } | { recordId: unknown }
+  >,
+  profile: ReturnType<typeof record>,
+) {
+  const group =
+    recordGroups[operation.operation.replace(/^(upsert|remove)_/u, "")]!;
+  const rows = profile[group.field];
+  const id = "record" in operation ? operation.record.id : operation.recordId;
+  const before: unknown = Array.isArray(rows)
+    ? rows.find((row: unknown) => record(row).id === id)
+    : null;
+  const removing = "recordId" in operation;
+  const after = "record" in operation ? record(operation.record) : {};
+  const name = recordName(before ?? after, group.label);
+  const fields = Object.keys(after)
+    .filter((key) => !hidden(key))
+    .map((key) => plainFieldName(key).toLowerCase());
+  return {
+    label:
+      `${removing ? "Remove" : before ? "Update" : "Add"} ${removing || !before ? group.label : fields.join(", ")} ${before ? "under" : "for"} ${name}`.slice(
+        0,
+        400,
+      ),
+    detail: removing
+      ? `Current: ${text(before)}\nProposed: Remove this ${group.label}`
+      : fieldsPreview(before, after),
   };
 }

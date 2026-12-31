@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { ProfileActiveSectionContent } from "./profile-active-section-content";
-import { PROFILE_SECTION_SCROLL_AREA_ID } from "./profile-deep-link-focus";
-import { ResumeIdentityChoiceNotice } from "./resume-identity-choice-notice";
+import { PROFILE_SECTION_SCROLL_AREA_ID } from "./editing/profile-deep-link-focus";
+import { ResumeIdentityChoiceNotice } from "./resume/resume-identity-choice-notice";
 import { ProfileSectionTabs } from "./profile-section-tabs";
 import type {
   ProfileScreenProps,
@@ -83,12 +83,15 @@ export function ProfileScreenLayout({
   navigation,
   sections,
   resumePanel,
+  resumeLink,
   setTyping,
   children,
 }: {
   navigation: ProfileNavigation;
   sections: ProfileScreenForms["sections"];
   resumePanel: ReactNode;
+  /** Beside the tabs, where the tab itself does not show the resume. */
+  resumeLink: ReactNode;
   setTyping: (typing: boolean) => void;
   children: ReactNode;
 }) {
@@ -123,13 +126,16 @@ export function ProfileScreenLayout({
       <div className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] gap-2 xl:grid-rows-[auto_minmax(0,1fr)]">
         {/* Clip without creating a scroll owner between the tabs and the
               route scroller, so the tabs stay pinned as the profile moves. */}
-        <div className="sticky top-0 z-30 bg-(--background)">
-          <ProfileSectionTabs
-            activeSection={activeSection}
-            onSectionChange={handleSectionChange}
-            panelId={activeSectionPanelId}
-            sections={sections}
-          />
+        <div className="sticky top-0 z-30 flex min-w-0 items-center justify-between gap-3 bg-(--background)">
+          <div className="min-w-0">
+            <ProfileSectionTabs
+              activeSection={activeSection}
+              onSectionChange={handleSectionChange}
+              panelId={activeSectionPanelId}
+              sections={sections}
+            />
+          </div>
+          {resumeLink}
         </div>
 
         <div className="surface-panel-shell relative flex min-h-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)">

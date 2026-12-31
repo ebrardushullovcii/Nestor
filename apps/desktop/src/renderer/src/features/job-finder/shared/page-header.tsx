@@ -17,9 +17,11 @@ export function PageHeaderStack(
      */
     statusItems?: readonly PageStatusItem[];
     subnav?: ReactNode;
+    /** Off where the page's own tab row already draws the line. */
+    divider?: boolean;
   },
 ) {
-  const { statusItems, subnav, ...headerProps } = props;
+  const { statusItems, subnav, divider = true, ...headerProps } = props;
 
   return (
     // min-w-0: in a grid page the description beside the title (one line)
@@ -35,11 +37,13 @@ export function PageHeaderStack(
           {subnav}
         </div>
       ) : null}
-      <div
-        aria-hidden="true"
-        className="mt-(--gap-page-header-aux) border-b border-(--surface-panel-border)"
-        data-page-header-divider
-      />
+      {divider ? (
+        <div
+          aria-hidden="true"
+          className="mt-(--gap-page-header-aux) border-b border-(--surface-panel-border)"
+          data-page-header-divider
+        />
+      ) : null}
     </div>
   );
 }

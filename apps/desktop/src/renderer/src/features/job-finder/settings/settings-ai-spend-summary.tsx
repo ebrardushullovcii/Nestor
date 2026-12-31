@@ -3,9 +3,18 @@ import type {
   AiUsageSummary,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 
-import { AiSpendTotals, AiUsageBreakdown } from "./ai-usage-totals";
-import { AiBudgetTracker, useAiBudgetTarget } from "./ai-budget-tracker";
+import {
+  AiSpendDetails,
+  AiSpendTotals,
+  AiUsageBreakdown,
+} from "./ai-usage-totals";
+import {
+  AiBudgetTracker,
+  describeBudgetLeft,
+  useAiBudgetTarget,
+} from "./ai-budget-tracker";
 import { AiProviderQuota } from "./ai-provider-quota";
 export function SettingsAiSpendSummary(props: {
   usage: AiUsageSummary | null;
@@ -39,16 +48,8 @@ export function SettingsAiSpendSummary(props: {
       className="grid min-w-0 gap-3 border-t border-(--border) pt-4"
       data-testid="settings-ai-spend-summary"
     >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-        <div className="grid min-w-0 gap-0.5">
-          <h4 className="font-semibold text-(--text-headline)">
-            Spend, remaining budget &amp; quota
-          </h4>
-          <p className="max-w-[70ch] text-(length:--text-description) leading-5 text-foreground-soft">
-            Recorded from every live model request across discovery, fit
-            scoring, resume writing, applying, and the assistant.
-          </p>
-        </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <h4 className="font-semibold text-(--text-headline)">Spending</h4>
         <Button size="sm" variant="soft" disabled={loading} onClick={onRefresh}>
           {loading ? "Refreshing…" : "Refresh"}
         </Button>
@@ -62,19 +63,33 @@ export function SettingsAiSpendSummary(props: {
 
       {usage ? (
         <div className="grid min-w-0 gap-3">
-          <AiSpendTotals
-            usage={usage}
-            applicationsSent30d={applicationsSent30d}
-          />
-          <AiBudgetTracker usage={usage} budget={budget} />
-          <AiProviderQuota
-            providerQuota={providerQuota}
-            activeProviderLabel={activeProviderLabel}
-            testingConnection={testingConnection}
-            onCheckLiveQuota={onCheckLiveQuota}
-            billingUrl={billingUrl}
-          />
-          <AiUsageBreakdown usage={usage} />
+          <AiSpendTotals usage={usage} />
+          <Disclosure
+            className="-ml-2"
+            contentClassName="grid gap-4 pl-2"
+            summary={
+              budget.monthlyBudgetUsd === null
+                ? "Budget, credits and details"
+                : `Budget, credits and details · ${describeBudgetLeft(
+                    budget.monthlyBudgetUsd - usage.last30d.estimatedCostUsd,
+                    budget.monthlyBudgetUsd,
+                  )}`
+            }
+          >
+            <AiSpendDetails
+              usage={usage}
+              applicationsSent30d={applicationsSent30d}
+            />
+            <AiBudgetTracker usage={usage} budget={budget} />
+            <AiProviderQuota
+              providerQuota={providerQuota}
+              activeProviderLabel={activeProviderLabel}
+              testingConnection={testingConnection}
+              onCheckLiveQuota={onCheckLiveQuota}
+              billingUrl={billingUrl}
+            />
+            <AiUsageBreakdown usage={usage} />
+          </Disclosure>
           {usage.last30d.calls === 0 ? (
             <p className="text-xs text-muted-foreground">
               No live AI calls recorded in the last 30 days yet. Spend updates

@@ -15,9 +15,9 @@ import {
   isFinishBlockingReviewItem,
   isReadinessCoveredSetupReviewItem,
   isProfileSetupMissingFieldReviewItem,
-} from "../profile/profile-setup-screen-helpers";
+} from "../profile/setup/profile-setup-screen-helpers";
 
-import { formatProfileSetupStepLabel } from "../profile/profile-setup-steps";
+import { formatProfileSetupStepLabel } from "../profile/setup/profile-setup-steps";
 
 import type { useSetupStepActions } from "./use-setup-step-actions";
 export function useSetupReadiness(

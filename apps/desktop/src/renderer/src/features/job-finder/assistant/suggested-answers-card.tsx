@@ -1,5 +1,5 @@
 import { Button } from "@renderer/components/ui/button";
-import { AnswerProgress } from "../needs-you/answer-progress";
+import { AnswerProgress } from "../needs-you/progress/answer-progress";
 import { ReviewStorageWarning, type ReviewAddress } from "./card-review";
 
 import { makeReviewedAnswerCommit } from "./reviewed-answer-commit";

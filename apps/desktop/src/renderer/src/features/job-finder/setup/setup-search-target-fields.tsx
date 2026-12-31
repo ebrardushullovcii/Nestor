@@ -1,4 +1,4 @@
-import { ProfileHoursField } from "../profile/profile-hours-field";
+import { ProfileHoursField } from "../profile/preferences/profile-hours-field";
 
 import { workModeValues } from "@nestor/contracts";
 
@@ -16,13 +16,13 @@ import {
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "../profile/profile-editor";
+} from "../profile/editing/profile-editor";
 
 import {
   parseProfileLocationDraft,
   ProfileListEditor,
-} from "../profile/profile-list-editor";
-import { PROFILE_WORK_CONSTRAINT_COPY } from "../profile/profile-work-constraints-copy";
+} from "../profile/background/profile-list-editor";
+import { PROFILE_WORK_CONSTRAINT_COPY } from "../profile/preferences/profile-work-constraints-copy";
 
 import { SetupBlockHeading } from "./setup-target-block";
 export function SetupSearchTargetFields(props: {

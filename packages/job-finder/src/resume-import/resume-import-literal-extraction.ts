@@ -38,13 +38,13 @@ export function extractLiteralCandidates(
   appendLiteralLinks(documentBundle, drafts, header);
 
   return drafts.map((draft, index) =>
-    toCandidate(
+    toCandidate({
       documentBundle,
       runId,
-      "parser_literal",
+      sourceKind: "parser_literal",
       createdAt,
       draft,
       index,
-    ),
+    }),
   );
 }

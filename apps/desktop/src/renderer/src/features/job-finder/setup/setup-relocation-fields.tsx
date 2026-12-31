@@ -10,13 +10,13 @@ import { FieldLabel } from "@renderer/components/ui/field";
 import { FormSelect } from "../shared/form-select";
 
 import type { BooleanSelectValue } from "../shared/job-finder-types";
-import type { ProfileEditorValues } from "../profile/profile-editor";
+import type { ProfileEditorValues } from "../profile/editing/profile-editor";
 import {
   ProfileTextarea,
   profileSelectTriggerClassName,
 } from "../shared/profile-form-primitives";
 
-import { PROFILE_WORK_CONSTRAINT_COPY } from "../profile/profile-work-constraints-copy";
+import { PROFILE_WORK_CONSTRAINT_COPY } from "../profile/preferences/profile-work-constraints-copy";
 
 import { SETUP_BLOCK_CLASS } from "./setup-target-block";
 const booleanSelectOptions = [

@@ -32,23 +32,21 @@ function niceMax(value: number): number {
 }
 
 /**
- * Sent per day over the last 28 days, with replies under it on the same
- * days: two single-series column charts sharing one time axis, never two
- * scales on one chart. Hovering or focusing a day shows both numbers.
+ * Sent per day over the last 28 days beside the replies of the same days:
+ * two single-series column charts with one time axis each, never two scales
+ * on one chart. Hovering or focusing a day shows both numbers.
  *
- * The response rate and pipeline beside it count 30 days. Both windows are
- * named by their length in days, and when the 30-day count is higher the
- * caption says why, so the two numbers never read as a contradiction.
+ * The strip above counts 30 days. Both windows are named by their length in
+ * days, and when the 30-day count is higher a note says why, so the two
+ * numbers never read as a contradiction.
  */
 export function ActivityChart(props: {
   days: readonly HomeActivityDay[];
-  /** Applications counted by the 30-day response rate and pipeline. */
+  /** Applications counted by the 30-day figures and pipeline. */
   sentInRecentWindow?: number;
 }) {
   const { days } = props;
   const [hovered, setHovered] = useState<number | null>(null);
-  const sentMax = niceMax(Math.max(...days.map((day) => day.sent)));
-  const repliesMax = niceMax(Math.max(...days.map((day) => day.replies)));
   const totalSent = days.reduce((sum, day) => sum + day.sent, 0);
   const totalReplies = days.reduce((sum, day) => sum + day.replies, 0);
   const active = hovered === null ? days.at(-1) : days[hovered];
@@ -59,11 +57,12 @@ export function ActivityChart(props: {
     setHovered((index) =>
       Math.min(days.length - 1, Math.max(0, (index ?? days.length - 1) + by)),
     );
+  const chart = { days, hovered, onHover: setHovered };
 
   return (
     <figure
       aria-label="Sent per day. Use the arrow keys to read each day."
-      className="grid min-w-0 gap-3 rounded-(--radius-small) outline-none xl:flex-1 xl:grid-rows-[auto_minmax(0,1fr)_auto] focus-visible:outline-2 focus-visible:outline-offset-8 focus-visible:outline-ring"
+      className="grid min-w-0 gap-3 rounded-(--radius-small) outline-none focus-visible:outline-2 focus-visible:outline-offset-8 focus-visible:outline-ring"
       onBlur={() => setHovered(null)}
       onKeyDown={(event) => {
         if (event.key === "ArrowLeft") step(-1);
@@ -73,82 +72,52 @@ export function ActivityChart(props: {
       }}
       tabIndex={0}
     >
-      <ActivityCaption
-        windowDays={windowDays}
-        totalSent={totalSent}
-        totalReplies={totalReplies}
-        outsideChart={outsideChart}
-      />
-
-      <div aria-hidden className="grid min-w-0 gap-2">
-        <Columns
-          days={days}
-          height="h-16"
-          hovered={hovered}
-          max={sentMax}
-          onHover={setHovered}
+      <div
+        aria-hidden
+        className="grid min-w-0 gap-x-10 gap-y-4 @2xl/home:grid-cols-2"
+      >
+        <DayChart
+          {...chart}
+          hint="Applications on the day they were sent."
+          note={`${totalSent.toLocaleString()} in ${windowDays} days`}
           pick={(day) => day.sent}
+          title="Sent per day"
         />
-        <div className="flex items-baseline justify-between text-xs text-foreground-soft">
-          <span>Reply emails logged</span>
-        </div>
-        <Columns
-          days={days}
-          height="h-8"
-          hovered={hovered}
-          max={repliesMax}
-          onHover={setHovered}
+        <DayChart
+          {...chart}
+          hint="Each reply counts on the day it arrived, whenever its application was sent. One application can get more than one."
+          note={`${totalReplies.toLocaleString()} in ${windowDays} days`}
           pick={(day) => day.replies}
+          title="Reply emails logged"
         />
-        {/* Share the exact mr-8 plot width as Columns (pr-8) so every date
-            label sits directly under its plotted daily bar (T1, D3). */}
-        <div className="relative mr-8 h-4 text-xs text-foreground-muted">
-          {days.map((day, index) =>
-            index === days.length - 1 ||
-            (index % 7 === 0 && days.length - 1 - index >= 4) ? (
-              <span
-                className={cn(
-                  "absolute top-0 whitespace-nowrap tabular-nums",
-                  index === days.length - 1
-                    ? "right-0"
-                    : index > 0 && "-translate-x-1/2",
-                )}
-                key={day.day}
-                style={
-                  index === days.length - 1
-                    ? undefined
-                    : index === 0
-                      ? { left: 0 }
-                      : { left: `${((index + 0.5) / days.length) * 100}%` }
-                }
-              >
-                {index === days.length - 1 ? "Today" : formatDay(day.day)}
-              </span>
-            ) : null,
-          )}
-        </div>
       </div>
 
-      <p
-        aria-live="polite"
-        className="min-h-5 text-xs text-foreground-soft tabular-nums"
-      >
-        {active ? (
-          <>
-            <span className="font-semibold text-(--text-headline)">
-              {active === days.at(-1)
-                ? `Today (${formatDay(active.day)})`
-                : formatDay(active.day)}
-              :
-            </span>{" "}
-            {active.sent.toLocaleString()} sent ·{" "}
-            {active.replies.toLocaleString()}{" "}
-            {active.replies === 1 ? "reply" : "replies"}
-          </>
-        ) : (
-          "Point at a day to see its numbers."
-        )}
-      </p>
+      <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs tabular-nums text-foreground-soft">
+        <p aria-live="polite">
+          {active ? (
+            <>
+              <span className="font-semibold text-(--text-headline)">
+                {active === days.at(-1)
+                  ? `Today (${formatDay(active.day)})`
+                  : formatDay(active.day)}
+                :
+              </span>{" "}
+              {active.sent.toLocaleString()} sent ·{" "}
+              {active.replies.toLocaleString()}{" "}
+              {active.replies === 1 ? "reply" : "replies"}
+            </>
+          ) : (
+            "Point at a day to see its numbers."
+          )}
+        </p>
+        {outsideChart > 0 && windowDays < HOME_RECENT_DAYS ? (
+          <span className="text-foreground-muted" data-window-note>
+            {outsideChart.toLocaleString()} more{" "}
+            {outsideChart === 1 ? "was" : "were"} sent {windowDays + 1}–
+            {HOME_RECENT_DAYS} days ago, before these charts start.
+          </span>
+        ) : null}
+      </div>
 
       {/* The numbers for a screen reader. In a div: a table ignores the
           1px height of sr-only and kept its 30 rows' height, which added a
@@ -178,17 +147,77 @@ export function ActivityChart(props: {
   );
 }
 
+/** One series: its title and total, the columns and the days under them. */
+function DayChart(props: {
+  days: readonly HomeActivityDay[];
+  pick: (day: HomeActivityDay) => number;
+  title: string;
+  hint: string;
+  note: string;
+  hovered: number | null;
+  onHover: (index: number | null) => void;
+}) {
+  const { days } = props;
+  return (
+    <div className="grid min-w-0 content-start gap-3">
+      <div className="flex min-w-0 items-baseline justify-between gap-4">
+        <HintTip content={props.hint}>
+          <span className="text-(length:--text-small) font-semibold text-(--text-headline)">
+            {props.title}
+          </span>
+        </HintTip>
+        <span className="text-xs tabular-nums text-foreground-soft">
+          {props.note}
+        </span>
+      </div>
+      <Columns
+        days={days}
+        hovered={props.hovered}
+        max={niceMax(Math.max(...days.map(props.pick)))}
+        onHover={props.onHover}
+        pick={props.pick}
+      />
+      {/* Share the exact mr-8 plot width as Columns (pr-8) so every date
+          label sits directly under its plotted daily bar (T1, D3). */}
+      <div className="relative -mt-2 mr-8 h-4 text-xs text-foreground-muted">
+        {days.map((day, index) =>
+          index === days.length - 1 ||
+          (index % 7 === 0 && days.length - 1 - index >= 4) ? (
+            <span
+              className={cn(
+                "absolute top-0 whitespace-nowrap tabular-nums",
+                index === days.length - 1
+                  ? "right-0"
+                  : index > 0 && "-translate-x-1/2",
+              )}
+              key={day.day}
+              style={
+                index === days.length - 1
+                  ? undefined
+                  : index === 0
+                    ? { left: 0 }
+                    : { left: `${((index + 0.5) / days.length) * 100}%` }
+              }
+            >
+              {index === days.length - 1 ? "Today" : formatDay(day.day)}
+            </span>
+          ) : null,
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Columns(props: {
   days: readonly HomeActivityDay[];
   pick: (day: HomeActivityDay) => number;
   max: number;
-  height: string;
   hovered: number | null;
   onHover: (index: number | null) => void;
 }) {
   return (
     <div
-      className={cn("relative min-w-0", props.height)}
+      className="relative h-16 min-w-0"
       onPointerLeave={() => props.onHover(null)}
     >
       {/* Hairline grid at the top, the baseline and, where it is a whole
@@ -229,46 +258,5 @@ function Columns(props: {
         })}
       </div>
     </div>
-  );
-}
-
-function ActivityCaption({
-  windowDays,
-  totalSent,
-  totalReplies,
-  outsideChart,
-}: {
-  windowDays: number;
-  totalSent: number;
-  totalReplies: number;
-  outsideChart: number;
-}) {
-  return (
-    <figcaption className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-      <HintTip content="The top bars count applications on the day sent. The lower bars count reply emails on the day received. Use the arrow keys to explore each day.">
-        <span
-          tabIndex={0}
-          className="rounded-(--radius-small) text-sm font-semibold text-(--text-headline) focus-ring"
-        >
-          Sent per day
-        </span>
-      </HintTip>
-      <span
-        className="text-xs text-foreground-soft"
-        title="Each reply counts on the day it arrived, whenever its application was sent. One application can get more than one."
-      >
-        Last {windowDays} days · {totalSent.toLocaleString()} sent ·{" "}
-        {totalReplies.toLocaleString()}{" "}
-        {totalReplies === 1 ? "reply email" : "reply emails"} logged
-      </span>
-      {outsideChart > 0 && windowDays < HOME_RECENT_DAYS ? (
-        <span className="w-full text-xs text-foreground-muted" data-window-note>
-          {outsideChart.toLocaleString()} more{" "}
-          {outsideChart === 1 ? "was" : "were"} sent {windowDays + 1}–
-          {HOME_RECENT_DAYS} days ago: counted in the {HOME_RECENT_DAYS}-day
-          answered share, before this chart starts.
-        </span>
-      ) : null}
-    </figcaption>
   );
 }

@@ -1,30 +1,24 @@
 import { useState } from "react";
 import type { useToast } from "@renderer/components/ui/toast";
 import type { useTrackerChangeToast } from "../application-detail/application-detail";
-
-import { type FilterState } from "./application-list-filter";
-
-import type { useApplicationsSideReads } from "./use-application-side-reads";
-import type {
-  useApplicationsList,
-  applicationCounts,
-} from "./use-applications-list";
-
 import { applicationSavedViews } from "./application-list-commands";
-
-import { applicationSearchInput } from "./application-search-input";
-import {
-  useApplicationStageFilters,
-  applicationStageFilterBar,
-} from "./application-stage-filters";
-import { applicationFilterTools } from "./application-filter-tools";
-
-import { ApplicationsListToolbar } from "./applications-list-toolbar";
-
+import { NO_FILTER, type FilterState } from "./application-list-filter";
+import type { useApplicationsSideReads } from "./use-application-side-reads";
 import type { useApplicationsView } from "./application-view-preferences";
-import type { useApplicationsListInteractions } from "./use-applications-list-interactions";
-type ApplicationsFilterModel = ReturnType<typeof useApplicationsList> &
-  ReturnType<typeof applicationCounts> & { archivedCount: number };
+
+function viewKey(filter: FilterState) {
+  return JSON.stringify({
+    sort: filter.sort,
+    statuses: [...filter.statuses].sort(),
+    activity: filter.activity ?? null,
+    company: filter.company,
+    text: filter.text,
+    tag: filter.tag,
+    due: filter.due,
+    quietForDays: filter.quietForDays,
+    archived: filter.archived,
+  });
+}
 
 export function useSavedApplicationViews(
   view: ReturnType<typeof useApplicationsView>,
@@ -36,73 +30,31 @@ export function useSavedApplicationViews(
   },
 ) {
   const { prefs, setPrefs, setFilter } = view;
-  const { showChange, showToast } = feedback;
   const { loadSide, views } = section;
   const [naming, setNaming] = useState<string | null>(null);
   const { applyView, saveView } = applicationSavedViews({
+    ...feedback,
     query,
-    showChange,
     setNaming,
     loadSide,
-    showToast,
     prefs,
     setPrefs,
     setFilter,
   });
-
+  const key = viewKey(query);
+  const showSentCount = key === viewKey({ ...NO_FILTER, sort: query.sort });
+  const activeView = views.find(
+    (item) => viewKey({ ...item.filter, sort: item.sort }) === key,
+  );
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
-  return { applyView, saveView, naming, setNaming, singleView, views };
-}
-
-export function useApplicationsFilters(
-  view: ReturnType<typeof useApplicationsView>,
-  model: ApplicationsFilterModel,
-  chrome: ReturnType<typeof useApplicationsSideReads> &
-    ReturnType<typeof useSavedApplicationViews>,
-  visibleGroups: ReturnType<
-    typeof useApplicationsListInteractions
-  >["visibleGroups"],
-) {
-  const { prefs, filter, setFilter } = view;
-  const { list, groupId, counts, stageCounts, archivedCount, total } = model;
-  const { activityCounts, naming } = chrome;
-  const { searchInput } = applicationSearchInput({ setFilter, filter });
-  const stages = useApplicationStageFilters({
-    activityCounts,
-    prefs,
-    filter,
-    groupId,
-    setFilter,
-  });
-  const { filterTools } = applicationFilterTools(
-    view,
-    stages,
-    { counts, countsKnown: list.countsKnown, archivedCount, total },
-    chrome,
-  );
-  const { filters } = applicationStageFilterBar({
-    prefs,
-    archivedCount,
-    total,
-    filter,
-    list,
-    setFilter,
-    searchInput,
-    groupId,
-    ...stages,
-    visibleGroups,
-    stageCounts,
-    filterTools,
-  });
-
-  const toolbar = (
-    <ApplicationsListToolbar
-      naming={naming}
-      searchInput={searchInput}
-      setFilter={setFilter}
-      filter={filter}
-      filterTools={filterTools}
-    />
-  );
-  return { toolbar, filters };
+  return {
+    applyView,
+    saveView,
+    naming,
+    setNaming,
+    singleView,
+    views,
+    activeView,
+    showSentCount,
+  };
 }

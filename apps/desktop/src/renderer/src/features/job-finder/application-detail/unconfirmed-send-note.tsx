@@ -1,10 +1,15 @@
 import { type ApplicationDetails } from "@nestor/contracts";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useAiAccountRefusals } from "../shared/use-ai-account-needs";
 import { JOB_FINDER_SETTINGS_AI_HREF } from "../shared/job-finder-route-hrefs";
 import { formatWhen } from "./tracker-format";
-import { evidenceSource, isReopenedForCheck } from "./receipt-basis";
+import {
+  evidenceSource,
+  isReopenedForCheck,
+  unclearReceiptCheck,
+} from "./receipt-basis";
 
 /**
  * Why a send is unconfirmed, from the record: a send cut off mid-way, a
@@ -37,44 +42,58 @@ function unconfirmedSendReason(details: ApplicationDetails): string {
 }
 
 /**
- * An unconfirmed send, in three parts: why it is unconfirmed, when the
- * automatic receipt check runs (if one is scheduled), and not to apply
- * again before checking.
+ * An unconfirmed send: what to do about it in one breath, and why it is
+ * unconfirmed (with what the last check found) one press away.
  */
 export function UnconfirmedSendNote(props: {
   details: ApplicationDetails;
   offline: boolean;
 }) {
-  const { application } = props.details;
+  const { application, receipt } = props.details;
+  const lastCheck = unclearReceiptCheck(
+    receipt?.evidence.find((entry) => entry.receiptCheck)?.receiptCheck,
+    application.receiptCheckInterruption,
+  );
   return (
-    <div className="grid min-w-0 gap-1.5" data-unconfirmed-send>
+    <div className="grid min-w-0 gap-1" data-unconfirmed-send>
       <p
         className="min-w-0 wrap-anywhere text-sm text-foreground"
-        data-unconfirmed-why
+        data-no-blind-resend
       >
-        <span className="font-medium">Why unconfirmed: </span>
-        {unconfirmedSendReason(props.details)}
+        {application.receiptCheckPending
+          ? "Nestor is still checking if this arrived. Don’t apply again until you know."
+          : "Nestor can’t tell if this arrived. Check the employer’s site or your email before you apply again, then mark what you find."}
       </p>
       {application.receiptCheckPending ? (
         <PendingReceiptCheck
           checkAt={application.receiptCheckAt}
           offline={props.offline}
         />
-      ) : application.receiptCheckInterruption ? null : (
-        <p
-          className="min-w-0 wrap-anywhere text-sm text-foreground-soft"
-          data-receipt-check-none
-        >
-          No automatic receipt check is scheduled.
-        </p>
-      )}
-      <p
-        className="min-w-0 wrap-anywhere text-xs text-foreground-soft"
-        data-no-blind-resend
+      ) : null}
+      <Disclosure
+        className="-ml-2"
+        contentClassName="grid gap-1.5 pt-1 pb-1 pl-2 text-sm text-foreground-soft"
+        key={application.id}
+        summary="Why?"
       >
-        Don’t apply again until you’ve checked the employer’s site or your
-        email: it may already have your application.
-      </p>
+        <p className="min-w-0 wrap-anywhere" data-unconfirmed-why>
+          {unconfirmedSendReason(props.details)}
+        </p>
+        {lastCheck ? (
+          <p className="min-w-0 wrap-anywhere">
+            {lastCheck} Checking again won’t resend the application.
+          </p>
+        ) : null}
+        {application.state === "closed" ? (
+          <p>The posting has closed since. Checking won’t restart Apply.</p>
+        ) : null}
+        {application.receiptCheckPending ||
+        application.receiptCheckInterruption ? null : (
+          <p data-receipt-check-none>
+            No automatic receipt check is scheduled.
+          </p>
+        )}
+      </Disclosure>
     </div>
   );
 }

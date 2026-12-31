@@ -1,5 +1,5 @@
 import { canRetrySavedResumeImport } from "@nestor/contracts";
-import { getRunningResumeImportProgress } from "../profile/profile-resume-panel-utils";
+import { getRunningResumeImportProgress } from "../profile/resume/profile-resume-panel-utils";
 
 import { RESUME_IMPORT_INTERRUPTED_MESSAGE } from "@nestor/contracts";
 

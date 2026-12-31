@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import {
   applicationPageUrl,
@@ -71,19 +69,13 @@ const PreparedApplicationSnapshotSchema = z.object({
   preparedAt: z.string().min(1),
 });
 
-type PreparedApplicationSnapshot = z.infer<
+export type PreparedApplicationSnapshot = z.infer<
   typeof PreparedApplicationSnapshotSchema
 >;
 
 export interface PreparedTabLivenessProbe {
   status: FormReplayPreparedLiveness;
   reason: string;
-}
-
-interface VerifiedResumeArtifactCheck {
-  ok: boolean;
-  sha256?: string;
-  reason?: string;
 }
 
 function isSensitiveQuestion(question: string): boolean {
@@ -118,35 +110,8 @@ export function buildPreparedApplicationSnapshot(input: {
     sanitizeSnapshotUrl(execution.replay.lastUrl) ??
     null;
 
-  const fieldAnswersMap: Record<string, string> = {};
-  const answers: PreparedApplicationSnapshot["answers"] = [];
-  const preparedQuestions: string[] = [];
-  const seenQuestions = new Set<string>();
-
-  for (const entry of reviewCard?.answers ?? []) {
-    const question = entry.question.trim();
-    const answer = entry.answer.trim();
-    if (!question || isSensitiveQuestion(question)) continue;
-    answers.push({
-      ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
-      question,
-      answer,
-      source: entry.source,
-      ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
-    });
-    const mapKey = entry.fieldKey?.trim() || question;
-    if (answer) {
-      fieldAnswersMap[mapKey] = answer;
-      if (mapKey !== question && !Object.hasOwn(fieldAnswersMap, question)) {
-        fieldAnswersMap[question] = answer;
-      }
-    }
-    const normalizedQuestion = normalizeFormQuestionPrompt(question);
-    if (normalizedQuestion && !seenQuestions.has(normalizedQuestion)) {
-      seenQuestions.add(normalizedQuestion);
-      preparedQuestions.push(question);
-    }
-  }
+  const { fieldAnswersMap, answers, preparedQuestions } =
+    collectSnapshotAnswers(reviewCard);
 
   const { file: preparedFile } = resolveSendResume(
     resumeArtifact,
@@ -260,27 +225,7 @@ export function readPreparedApplicationSnapshot(
         JSON.parse(checkpoint.detail),
       );
       if (parsed.success) {
-        const saved = parsed.data.resumeArtifact;
-        const version = work.resumeArtifact;
-        if (version?.id === saved.id) {
-          // The store rebases paths when a workspace moves. Older checkpoints
-          // also used the PDF path for an upload of its Word companion.
-          const { file } = resolveSendResume(
-            version,
-            work.reviewCard?.attachments,
-            () => null,
-          );
-          if (
-            file.sha256 &&
-            (file.sha256.toLowerCase() === saved.sha256.toLowerCase() ||
-              (file === version.docx &&
-                version.sha256?.toLowerCase() === saved.sha256.toLowerCase()))
-          ) {
-            saved.fileName = file.fileName;
-            saved.filePath = file.filePath;
-            saved.sha256 = file.sha256.toLowerCase();
-          }
-        }
+        rebasePreparedResume(parsed.data, work);
         return parsed.data;
       }
     } catch {
@@ -305,43 +250,6 @@ export function readPreparedApplicationSnapshot(
       work.execution.checkpoints.at(-1)?.at ??
       new Date().toISOString(),
   });
-}
-
-/**
- * Verifies that the prepared résumé file recorded in the snapshot
- * still exists on disk with its exact SHA-256 hash so stale-tab replay never
- * needs to re-tailor or regenerate the resume.
- */
-export async function verifyPreparedResumeArtifact(
-  snapshot: PreparedApplicationSnapshot,
-): Promise<VerifiedResumeArtifactCheck> {
-  const expectedSha = snapshot.resumeArtifact.sha256.toLowerCase();
-  if (!expectedSha) {
-    return {
-      ok: false,
-      reason: "Prepared resume snapshot has no recorded SHA-256 hash.",
-    };
-  }
-  try {
-    const bytes = await readFile(snapshot.resumeArtifact.filePath);
-    const actualSha = createHash("sha256").update(bytes).digest("hex");
-    if (actualSha !== expectedSha) {
-      return {
-        ok: false,
-        sha256: actualSha,
-        reason: "Prepared resume bytes changed on disk.",
-      };
-    }
-    return { ok: true, sha256: actualSha };
-  } catch (error) {
-    return {
-      ok: false,
-      reason:
-        error instanceof Error
-          ? error.message
-          : "Prepared resume is unavailable on disk.",
-    };
-  }
 }
 
 /**
@@ -484,4 +392,65 @@ export function buildPreparedSnapshotSendInstruction(
     return `Prepared snapshot liveness check: live_unchanged (prepared at ${snapshot.preparedAt}, verified resume ${snapshot.resumeArtifact.fileName}). Inspect the live retained tab first: if the reviewed form is still intact and ready, submit once directly. If the retained tab instead shows an expired session, login gate, reset form, or stale CSRF/form token — or if submit_application returns a confirmed not_submitted failure — do not trap the person on "session expired": call finish with applicationClosed: true and the site’s evidence in reason if the posting expired, or navigate fresh to ${snapshot.jobUrl}, replay the saved answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}) without re-tailoring or re-asking, pause with needsPerson only if the employer added or materially changed required questions beyond preparedQuestions and profile facts, and submit once with a fresh callId (never replay after outcome_uncertain or submitted).${APPROVED_LETTER_REPLAY_NOTE}`;
   }
   return `Prepared snapshot replay (${probe.status}: ${probe.reason}). A fresh page was opened at ${snapshot.jobUrl} using the durable snapshot prepared at ${snapshot.preparedAt} (verified resume ${snapshot.resumeArtifact.fileName}, no re-tailoring). First check if the posting has expired or closed — if so, call finish with applicationClosed: true and the site’s evidence in reason so it is marked closed. Otherwise transparently replay the reviewed answers from replay.preparedSnapshot.fieldAnswersMap and upload the verified resume (${snapshot.resumeArtifact.fileName}), mapping any slightly shifted form labels or layouts without re-asking the person. Pause with needsPerson (surfacing the exact diff/questions) ONLY if the employer actually added or materially changed required questions not covered by the snapshot or profile. Once replayed and verified, call submit_application once.${APPROVED_LETTER_REPLAY_NOTE}`;
+}
+
+function collectSnapshotAnswers(reviewCard: ApplicationReviewCard | null) {
+  const fieldAnswersMap: Record<string, string> = {};
+  const answers: PreparedApplicationSnapshot["answers"] = [];
+  const preparedQuestions: string[] = [];
+  const seenQuestions = new Set<string>();
+
+  for (const entry of reviewCard?.answers ?? []) {
+    const question = entry.question.trim();
+    const answer = entry.answer.trim();
+    if (!question || isSensitiveQuestion(question)) continue;
+    answers.push({
+      ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
+      question,
+      answer,
+      source: entry.source,
+      ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
+    });
+    const mapKey = entry.fieldKey?.trim() || question;
+    if (answer) {
+      fieldAnswersMap[mapKey] = answer;
+      if (mapKey !== question && !Object.hasOwn(fieldAnswersMap, question)) {
+        fieldAnswersMap[question] = answer;
+      }
+    }
+    const normalizedQuestion = normalizeFormQuestionPrompt(question);
+    if (normalizedQuestion && !seenQuestions.has(normalizedQuestion)) {
+      seenQuestions.add(normalizedQuestion);
+      preparedQuestions.push(question);
+    }
+  }
+
+  return { fieldAnswersMap, answers, preparedQuestions };
+}
+
+function rebasePreparedResume(
+  snapshot: PreparedApplicationSnapshot,
+  work: NonNullable<Parameters<typeof readPreparedApplicationSnapshot>[0]>,
+): void {
+  const saved = snapshot.resumeArtifact;
+  const version = work.resumeArtifact;
+  if (version?.id === saved.id) {
+    // The store rebases paths when a workspace moves. Older checkpoints
+    // also used the PDF path for an upload of its Word companion.
+    const { file } = resolveSendResume(
+      version,
+      work.reviewCard?.attachments,
+      () => null,
+    );
+    if (
+      file.sha256 &&
+      (file.sha256.toLowerCase() === saved.sha256.toLowerCase() ||
+        (file === version.docx &&
+          version.sha256?.toLowerCase() === saved.sha256.toLowerCase()))
+    ) {
+      saved.fileName = file.fileName;
+      saved.filePath = file.filePath;
+      saved.sha256 = file.sha256.toLowerCase();
+    }
+  }
 }

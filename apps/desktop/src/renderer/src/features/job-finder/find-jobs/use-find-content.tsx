@@ -1,5 +1,5 @@
 import { useFindEmptyState } from "./find-empty-state";
-import { useFindHeader, useFindTabs } from "./find-header";
+import { useFindHeader } from "./find-header";
 import { useFindBulkActions, useFindToolbar } from "./find-list-actions";
 import {
   renderFindDetail,
@@ -25,7 +25,6 @@ export function useFindContent(
     fit,
     selection,
     searchControls,
-    width,
     searchError,
     results,
     viewport,
@@ -82,18 +81,6 @@ export function useFindContent(
     preferences,
     scope,
     searchControls,
-    width,
-    searchError,
-    results,
-    search,
-    emptyState,
-    topActions,
-  });
-  const tabs = useFindTabs({
-    route,
-    scope,
-    searchControls,
-    width,
     searchError,
     results,
     search,
@@ -148,7 +135,6 @@ export function useFindContent(
   });
   return {
     header,
-    tabs,
     detail,
     list,
     layout,

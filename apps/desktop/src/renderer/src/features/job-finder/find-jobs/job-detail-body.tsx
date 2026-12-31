@@ -1,4 +1,7 @@
 import type { JobDetail } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
+import { HintTip } from "@renderer/components/ui/tooltip";
+import { describeFullDay, Fit } from "../lists";
 import {
   JobEligibilityNotice,
   JobFitEvidence,
@@ -24,22 +27,18 @@ export function renderJobDetailBody(input: {
   const { listedOn, description } = input.facts;
   return (
     <div
-      className="@container/detail grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-6 py-5"
+      className="@container/detail grid min-h-0 flex-1 content-start gap-6 overflow-y-auto px-6 pt-1 scroll-edge-shadow [--scroll-edge-inset:0px]"
       data-detail-body-job-id={job.id}
       data-detail-body-state={isFallbackPreview ? "fallback" : "loaded"}
       data-locked-pane-scroll-region
     >
+      <JobFitWell input={input} />
       {isFallbackPreview ? (
         <div
           aria-label="Loading job details"
           className="grid content-start gap-4"
           data-job-detail-fallback-body
         >
-          {job.fitSummary ? (
-            <p className="max-w-prose text-(length:--text-description) leading-6 text-foreground">
-              {job.fitSummary}
-            </p>
-          ) : null}
           <div aria-hidden="true" className="grid content-start gap-3">
             {["w-full", "w-11/12", "w-4/5", "w-full", "w-3/5"].map(
               (width, index) => (
@@ -81,7 +80,6 @@ export function renderJobDetailBody(input: {
           text={props.reviewText}
         />
       ) : null}
-      <JobFitEvidence job={job} />
       {job.sightings.length > 1 ? (
         <div className="grid gap-1.5">
           <h3 className="text-(length:--text-small) font-semibold text-foreground">
@@ -112,7 +110,6 @@ export function renderJobDetailBody(input: {
           </ul>
         </div>
       ) : null}
-      <JobRequirements job={job} />
       {description.length > 0 ? (
         <div className="grid gap-1.5" data-job-description>
           <h3 className="text-(length:--text-small) font-semibold text-foreground">
@@ -127,11 +124,92 @@ export function renderJobDetailBody(input: {
           </div>
         </div>
       ) : null}
+      <JobRequirements job={job} />
       {/* Keep the multi-line eligibility explanation below the description
             so live background scoring completing never pushes "About this job"
             down mid-read; the compact status dot in the header signals it up top. */}
       {loaded && <JobEligibilityNotice job={loaded} />}
       {loaded && <PostingDates job={loaded} />}
+    </div>
+  );
+}
+
+function JobFitWell({
+  input,
+}: {
+  input: Parameters<typeof renderJobDetailBody>[0];
+}) {
+  const { job, props, isFallbackPreview } = input;
+  const { loaded } = input.detail;
+  const { score, scored, pacing, pacingHint } = input.facts;
+  return (
+    <div className="grid gap-3 rounded-(--radius-panel) bg-(--surface-well) p-4">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Fit
+          className="justify-self-start"
+          score={score}
+          size="detail"
+          stage={job.stage}
+          stale={job.fitStale === true}
+        />
+        {scored ? (
+          <span
+            className="text-(length:--text-small) tabular-nums text-foreground-muted"
+            data-fit-scored-at
+            title={`Fit worked out ${describeFullDay(job.fit?.scoredAt)}`}
+          >
+            {scored}
+          </span>
+        ) : null}
+        {loaded?.fit?.eligibility &&
+        loaded.fit.eligibility.assessment !== "compatible" ? (
+          <span
+            className="inline-flex items-center gap-1.5 text-(length:--text-small) text-foreground-soft"
+            title={loaded.fit.eligibility.explanation}
+          >
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+            />
+            {loaded.fit.eligibility.assessment === "blocked"
+              ? "Eligibility mismatch"
+              : "Eligibility unclear"}
+          </span>
+        ) : null}
+        {pacing ? (
+          <HintTip content={pacingHint}>
+            <span
+              className="text-(length:--text-small) tabular-nums text-foreground-soft"
+              data-employer-pacing
+              tabIndex={0}
+            >
+              {pacing}
+            </span>
+          </HintTip>
+        ) : null}
+        {props.reviewText !== undefined &&
+        props.onRescore &&
+        !props.bulkActive ? (
+          <HintTip content="Preview a fresh fit assessment for this job before you confirm.">
+            <Button
+              disabled={!loaded}
+              onClick={() => props.onRescore?.(job.id)}
+              size="xs"
+              type="button"
+              variant="ghost"
+            >
+              Re-score this job
+            </Button>
+          </HintTip>
+        ) : null}
+      </div>
+
+      {isFallbackPreview && job.fitSummary ? (
+        <p className="max-w-prose text-(length:--text-description) leading-6 text-foreground">
+          {job.fitSummary}
+        </p>
+      ) : null}
+      <JobFitEvidence job={job} />
     </div>
   );
 }

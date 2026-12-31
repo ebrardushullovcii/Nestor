@@ -10,7 +10,7 @@ import {
   profileFieldForEditorPath,
 } from "../shared/assistant-context-capture";
 
-import { formatProfileSetupStepLabel } from "../profile/profile-setup-steps";
+import { formatProfileSetupStepLabel } from "../profile/setup/profile-setup-steps";
 
 import type { useSetupStepActions } from "./use-setup-step-actions";
 

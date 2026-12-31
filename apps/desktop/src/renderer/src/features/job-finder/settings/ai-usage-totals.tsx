@@ -19,26 +19,10 @@ const STAGE_LABELS: Record<AiUsageStageBucket, string> = {
   other: "Other",
 };
 
-export function AiSpendTotals({
-  usage,
-  applicationsSent30d,
-}: {
-  usage: AiUsageSummary;
-  applicationsSent30d: number | null;
-}) {
-  const spent30d = usage.last30d.estimatedCostUsd;
-  // The same number as Home's "sent in the last 30 days".
-  const applicationCountLabel =
-    applicationsSent30d === null
-      ? "Sent count unavailable"
-      : applicationsSent30d > 0
-        ? `${applicationsSent30d.toLocaleString()} sent in the last 30 days`
-        : "Nothing sent in the last 30 days";
-  const costPerApplicationUsd =
-    usage && applicationsSent30d ? spent30d / applicationsSent30d : null;
-
+/** What was spent, always in view. */
+export function AiSpendTotals({ usage }: { usage: AiUsageSummary }) {
   return (
-    <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-6 sm:*:col-span-2 sm:[&>:nth-child(n+4)]:col-span-3">
+    <div className="grid min-w-0 grid-cols-3 gap-2.5">
       <PeriodSpend label="Today" totals={usage.today} testId="ai-spend-today" />
       <PeriodSpend
         label="Last 7 days"
@@ -65,11 +49,35 @@ export function AiSpendTotals({
           </span>
         </HintTip>
       </div>
+    </div>
+  );
+}
 
+/** What the money bought, for someone who wants to know more. */
+export function AiSpendDetails({
+  usage,
+  applicationsSent30d,
+}: {
+  usage: AiUsageSummary;
+  applicationsSent30d: number | null;
+}) {
+  const spent30d = usage.last30d.estimatedCostUsd;
+  // The same number as Home's "sent in the last 30 days".
+  const applicationCountLabel =
+    applicationsSent30d === null
+      ? "Sent count unavailable"
+      : applicationsSent30d > 0
+        ? `${applicationsSent30d.toLocaleString()} sent in the last 30 days`
+        : "Nothing sent in the last 30 days";
+  const costPerApplicationUsd =
+    usage && applicationsSent30d ? spent30d / applicationsSent30d : null;
+
+  return (
+    <div className="grid min-w-0 grid-cols-2 gap-2.5">
       <div className="grid min-w-0 content-start gap-1">
         <HintTip content="Share of input tokens served from the provider's prompt cache over the last 30 days. More cached input means cheaper repeat calls.">
           <span className="justify-self-start text-xs text-muted-foreground">
-            30d efficiency
+            Reused from cache
           </span>
         </HintTip>
         <strong

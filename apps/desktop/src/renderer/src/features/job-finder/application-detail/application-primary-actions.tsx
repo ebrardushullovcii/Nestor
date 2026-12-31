@@ -31,6 +31,7 @@ export function ApplicationStartButtons({
   retryLeads,
   retry,
   byHand,
+  hasWaitingTask,
 }: {
   paused: ReturnType<typeof aiAccessStep>;
   navigate: ReturnType<typeof useNavigate>;
@@ -42,6 +43,7 @@ export function ApplicationStartButtons({
   retryLeads: boolean;
   retry: () => Promise<void>;
   byHand: string | null;
+  hasWaitingTask: boolean;
 }) {
   return (
     <>
@@ -67,6 +69,7 @@ export function ApplicationStartButtons({
           disabled={busy !== null}
           onClick={() => void send()}
           pending={busy === "send"}
+          variant={paused ? "soft" : "primary"}
           size="toolbar"
         >
           <Send aria-hidden />
@@ -79,6 +82,7 @@ export function ApplicationStartButtons({
             void navigate(savedJobHref(application.jobId, "shortlisted"))
           }
           size="toolbar"
+          variant={paused || canSend ? "soft" : "primary"}
         >
           <ArrowRight aria-hidden />
           Review in Shortlisted
@@ -89,7 +93,11 @@ export function ApplicationStartButtons({
           onClick={() => void retry()}
           pending={busy === "retry"}
           size="toolbar"
-          variant={needsAggressiveResumeReview ? "soft" : "primary"}
+          variant={
+            needsAggressiveResumeReview || hasWaitingTask || canSend
+              ? "soft"
+              : "primary"
+          }
         >
           <RotateCcw aria-hidden />
           Apply again
@@ -126,7 +134,7 @@ export function UnconfirmedSendButtons({
   busy: ApplyActionBusy;
   checkWithAi: () => Promise<void>;
   act: (kind: "open" | "stop") => Promise<void>;
-  settle: (sent: boolean, ownSend?: boolean) => Promise<void>;
+  settle: (sent: boolean) => Promise<void>;
 }) {
   return (
     <>
@@ -164,11 +172,13 @@ export function UnconfirmedSendButtons({
               <>
                 {aiAlreadyChecked ? null : checkAiButton}
                 {checkSiteButton}
+                {aiAlreadyChecked ? checkAiButton : null}
                 <Button
                   disabled={busy !== null}
                   onClick={() => void settle(true)}
                   pending={busy === "sent"}
                   size="toolbar"
+                  title="Record that you verified the application went through."
                   variant="soft"
                 >
                   <Check aria-hidden />
@@ -179,12 +189,12 @@ export function UnconfirmedSendButtons({
                   onClick={() => void settle(false)}
                   pending={busy === "not_sent"}
                   size="toolbar"
+                  title="Record that you verified the application did not go through."
                   variant="soft"
                 >
                   <X aria-hidden />
                   It didn’t go through
                 </Button>
-                {aiAlreadyChecked ? checkAiButton : null}
               </>
             );
           })()
@@ -206,6 +216,7 @@ export function ApplicationHandoffButtons({
   canReportOwnSend,
   settle,
   canWatchBrowser,
+  hasEarlierPrimary,
   canStop,
   application,
 }: {
@@ -221,13 +232,18 @@ export function ApplicationHandoffButtons({
   canReportOwnSend: boolean;
   settle: (sent: boolean, ownSend?: boolean) => Promise<void>;
   canWatchBrowser: boolean;
+  hasEarlierPrimary: boolean;
   canStop: boolean;
   application: ApplicationDetails["application"];
 }) {
   return (
     <>
       {waiting && waitingOn ? (
-        <Button onClick={() => void navigate(waitingOn.route)} size="toolbar">
+        <Button
+          onClick={() => void navigate(waitingOn.route)}
+          size="toolbar"
+          variant={hasEarlierPrimary || canSend ? "soft" : "primary"}
+        >
           <ArrowRight aria-hidden />
           {waiting.kind === "question"
             ? "Answer in Needs you"
@@ -239,7 +255,11 @@ export function ApplicationHandoffButtons({
           onClick={() => void act("open")}
           pending={busy === "open"}
           size="toolbar"
-          variant={waiting || canSend || retryLeads ? "soft" : "primary"}
+          variant={
+            waiting || canSend || retryLeads || hasEarlierPrimary
+              ? "soft"
+              : "primary"
+          }
         >
           <ExternalLink aria-hidden />
           Open application
@@ -271,6 +291,7 @@ export function ApplicationHandoffButtons({
       ) : null}
       {canStop ? (
         <Button
+          data-stop-apply
           onClick={() => void act("stop")}
           pending={busy === "stop"}
           size="toolbar"

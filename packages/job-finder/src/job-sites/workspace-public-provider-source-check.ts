@@ -41,6 +41,14 @@ function resolveProviderApplyPath(
   return "unknown" as const;
 }
 
+type PublicProviderSourceCheckInput = {
+  target: JobDiscoveryTarget;
+  source: JobSource;
+  runId: string;
+  versionInfo: SourceInstructionVersionInfo;
+  signal?: AbortSignal;
+};
+
 /**
  * Validates reusable provider capabilities without launching an agent browser.
  *
@@ -49,13 +57,9 @@ function resolveProviderApplyPath(
  * Browser exploration remains the fallback when the provider probe is unavailable,
  * empty, or fails.
  */
-export async function runPublicProviderSourceCheck(input: {
-  target: JobDiscoveryTarget;
-  source: JobSource;
-  runId: string;
-  versionInfo: SourceInstructionVersionInfo;
-  signal?: AbortSignal;
-}): Promise<PublicProviderSourceCheckResult | null> {
+export async function runPublicProviderSourceCheck(
+  input: PublicProviderSourceCheckInput,
+): Promise<PublicProviderSourceCheckResult | null> {
   const intelligence = inferSourceIntelligenceFromTarget({
     target: input.target,
     currentArtifact: null,
@@ -126,36 +130,11 @@ export async function runPublicProviderSourceCheck(input: {
   });
   // The provider's own API returned the jobs: the route is proven.
   const status = "validated";
-  const evidenceRefs = [
-    SourceDebugEvidenceRefSchema.parse({
-      id: `${attemptId}_provider_api`,
-      runId: input.runId,
-      attemptId,
-      targetId: input.target.id,
-      phase: "replay_verification",
-      kind: "url",
-      label: `${provider.label} public provider API`,
-      capturedAt: completedAt,
-      url: provider.publicApiUrlTemplate,
-      storagePath: null,
-      excerpt: proofSummary,
-    }),
-    ...collection.jobs.slice(0, 3).map((job, index) =>
-      SourceDebugEvidenceRefSchema.parse({
-        id: `${attemptId}_job_${index + 1}`,
-        runId: input.runId,
-        attemptId,
-        targetId: input.target.id,
-        phase: "replay_verification",
-        kind: "url",
-        label: `${job.title} at ${job.company}`,
-        capturedAt: completedAt,
-        url: job.canonicalUrl,
-        storagePath: null,
-        excerpt: job.summary ?? job.description,
-      }),
-    ),
-  ];
+  const evidenceRefs = buildProviderEvidence(input, provider, collection, {
+    attemptId,
+    completedAt,
+    proofSummary,
+  });
   const attempt = SourceDebugWorkerAttemptSchema.parse({
     id: attemptId,
     runId: input.runId,
@@ -200,7 +179,105 @@ export async function runPublicProviderSourceCheck(input: {
     compactionState: null,
     timing: null,
   });
-  const artifact = SourceInstructionArtifactSchema.parse({
+  const artifact = buildProviderArtifact(input, intelligence, collection, {
+    status,
+    startedAt,
+    completedAt,
+    attempt,
+    proofSummary,
+    navigationGuidance,
+    searchGuidance,
+    detailGuidance,
+    applyGuidance,
+    verification,
+  });
+
+  return {
+    artifact,
+    attempt,
+    evidenceRefs,
+    proofSummary,
+    jobCount: collection.jobs.length,
+  };
+}
+
+function buildProviderEvidence(
+  input: PublicProviderSourceCheckInput,
+  provider: NonNullable<
+    ReturnType<typeof inferSourceIntelligenceFromTarget>["provider"]
+  >,
+  collection: Awaited<ReturnType<typeof collectPublicProviderJobs>>,
+  {
+    attemptId,
+    completedAt,
+    proofSummary,
+  }: {
+    attemptId: string;
+    completedAt: string;
+    proofSummary: string;
+  },
+) {
+  return [
+    SourceDebugEvidenceRefSchema.parse({
+      id: `${attemptId}_provider_api`,
+      runId: input.runId,
+      attemptId,
+      targetId: input.target.id,
+      phase: "replay_verification",
+      kind: "url",
+      label: `${provider.label} public provider API`,
+      capturedAt: completedAt,
+      url: provider.publicApiUrlTemplate,
+      storagePath: null,
+      excerpt: proofSummary,
+    }),
+    ...collection.jobs.slice(0, 3).map((job, index) =>
+      SourceDebugEvidenceRefSchema.parse({
+        id: `${attemptId}_job_${index + 1}`,
+        runId: input.runId,
+        attemptId,
+        targetId: input.target.id,
+        phase: "replay_verification",
+        kind: "url",
+        label: `${job.title} at ${job.company}`,
+        capturedAt: completedAt,
+        url: job.canonicalUrl,
+        storagePath: null,
+        excerpt: job.summary ?? job.description,
+      }),
+    ),
+  ];
+}
+
+function buildProviderArtifact(
+  input: PublicProviderSourceCheckInput,
+  intelligence: ReturnType<typeof inferSourceIntelligenceFromTarget>,
+  collection: Awaited<ReturnType<typeof collectPublicProviderJobs>>,
+  {
+    status,
+    startedAt,
+    completedAt,
+    attempt,
+    proofSummary,
+    navigationGuidance,
+    searchGuidance,
+    detailGuidance,
+    applyGuidance,
+    verification,
+  }: {
+    status: "validated";
+    startedAt: string;
+    completedAt: string;
+    attempt: SourceDebugWorkerAttempt;
+    proofSummary: string;
+    navigationGuidance: string[];
+    searchGuidance: string[];
+    detailGuidance: string[];
+    applyGuidance: string[];
+    verification: SourceInstructionArtifact["verification"];
+  },
+) {
+  return SourceInstructionArtifactSchema.parse({
     id: `source_instruction_${input.target.id}_${Date.now()}`,
     targetId: input.target.id,
     status,
@@ -241,12 +318,4 @@ export async function runPublicProviderSourceCheck(input: {
     versionInfo: input.versionInfo,
     verification,
   });
-
-  return {
-    artifact,
-    attempt,
-    evidenceRefs,
-    proofSummary,
-    jobCount: collection.jobs.length,
-  };
 }

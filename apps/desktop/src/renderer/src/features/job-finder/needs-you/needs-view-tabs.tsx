@@ -1,9 +1,10 @@
 import { Button } from "@renderer/components/ui/button";
 import { useNavigate } from "react-router-dom";
-import { CountFigure } from "../lists";
+import { CountFigure, countText } from "../lists";
+import { PageTabs } from "../shared/page-tabs";
 import { useNeedsYouCounts } from "../shared/use-needs-you-count";
 
-export const VIEW_HINTS = {
+const VIEW_HINTS = {
   workbench:
     "Counts cards. Answer a shared question once for several applications.",
   application:
@@ -39,5 +40,56 @@ export function SavedAnswersLink() {
         slot="needs-you:saved-link"
       />
     </Button>
+  );
+}
+
+type NeedsYouView = "workbench" | "application" | "list" | "saved";
+
+/** A tab's count, or null while it is still being read. */
+type NeedsYouTabCounts = Record<
+  "workbench" | "application" | "list",
+  number | null
+> & {
+  /**
+   * Saved answers live in Profile › Answers; an Assistant link to the full
+   * manager still opens it here, and only then it has a tab.
+   */
+  saved?: number | null;
+};
+
+/** The same tabs, counts and hints beside the title of every Needs you view. */
+export function NeedsYouTabs(props: {
+  view: NeedsYouView;
+  counts: NeedsYouTabCounts;
+  onView: (view: NeedsYouView) => void;
+}) {
+  const { counts } = props;
+  const tab = (value: NeedsYouView, label: string, count: number | null) => ({
+    value,
+    label,
+    count: (
+      <CountFigure
+        count={count ?? 0}
+        known={count !== null}
+        slot={`needs-you:${value === "list" ? "tasks" : value}`}
+      />
+    ),
+    ariaLabel: `${label} ${countText(count ?? 0, count !== null)}`,
+    ...(value === "saved" ? {} : { title: VIEW_HINTS[value] }),
+  });
+  return (
+    <PageTabs<NeedsYouView>
+      label="Needs you view"
+      onChange={props.onView}
+      tabs={[
+        tab("workbench", "Workbench", counts.workbench),
+        tab("application", "By application", counts.application),
+        tab("list", "All items", counts.list),
+        ...(counts.saved === undefined
+          ? []
+          : [tab("saved", "Saved answers", counts.saved)]),
+      ]}
+      value={props.view}
+    />
   );
 }

@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Popover } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/cn";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ListChecks } from "lucide-react";
 import { AskAssistantButton } from "../shared/ask-assistant-button";
 import {
   renderSiteResultOverview,
@@ -31,8 +31,13 @@ export function SiteResults(props: SiteResultsProps) {
     <>
       <Button
         aria-expanded={open}
+        aria-label="See what each site found"
+        title="See what each site found"
         aria-haspopup="dialog"
-        className={cn("shrink-0 gap-1.5", props.compact && "px-2")}
+        className={cn(
+          "shrink-0 gap-1.5 px-0 @max-[36rem]/search-status:px-2",
+          props.compact && "px-2",
+        )}
         onClick={() => {
           if (open) {
             setPlacement(null);
@@ -53,16 +58,25 @@ export function SiteResults(props: SiteResultsProps) {
         ref={trigger}
         size="toolbar"
         type="button"
-        variant="ghost"
+        variant="link"
       >
         {/* The status line beside it carries the one warning dot for failed
             sites (C3: one dot per bar, never a second on its button). */}
-        What each site found
-        <ChevronDown aria-hidden="true" />
+        <span className="@max-[36rem]/search-status:sr-only">
+          See what each site found
+        </span>
+        <ListChecks
+          aria-hidden="true"
+          className="hidden @max-[36rem]/search-status:block"
+        />
+        <ChevronDown
+          aria-hidden="true"
+          className="@max-[36rem]/search-status:hidden"
+        />
       </Button>
       <Popover
         className="grid content-start gap-3 p-3 text-sm text-foreground-soft"
-        label="What each site found"
+        label="See what each site found"
         open={open}
         placement={placement ?? { top: 0, left: 0 }}
         ref={surface}

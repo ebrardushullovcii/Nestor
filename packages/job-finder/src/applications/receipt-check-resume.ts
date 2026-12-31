@@ -9,7 +9,7 @@ import type { createResumeStore } from "@nestor/db/job-store";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
-import { originalResumeFileName } from "../applying/resume-artifacts";
+import { originalResumeFileName } from "../applying/resume-file-identity";
 
 export function createReceiptCheckResume({
   applications,

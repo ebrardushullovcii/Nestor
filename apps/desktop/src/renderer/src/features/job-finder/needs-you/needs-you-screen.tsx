@@ -6,12 +6,12 @@ import {
   type AnswerRecipient,
   type AnsweredWith,
   type RetainedAnswer,
-} from "./answer-progress";
+} from "./progress/answer-progress";
 import { failureToast } from "./needs-action-error";
 import { type NeedsYouView } from "./needs-view-props";
-import { Workbench } from "./needs-workbench";
+import { Workbench } from "./workbench/needs-workbench";
 import { NeedsYouList } from "./needs-you-list";
-import { runTriage, useTriage } from "./use-triage";
+import { runTriage, useTriage } from "./workbench/use-triage";
 
 export function NeedsYouScreen() {
   const [recent, setRecent] = useState<AnswerRecipient[]>([]);

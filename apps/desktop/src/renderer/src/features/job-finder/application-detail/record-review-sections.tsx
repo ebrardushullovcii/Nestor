@@ -124,6 +124,7 @@ export function waitingForPerson(
 
 export interface ReviewSections {
   receiptBlock: ReactNode;
+  notes: ReactNode;
   choiceNote: ReactNode;
   filledLine: ReactNode;
   otherFilesList: ReactNode;

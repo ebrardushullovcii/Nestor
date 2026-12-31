@@ -2,7 +2,6 @@ export {
   buildSourceDebugPhasePacket,
   buildSourceDebugPhaseSummary,
   classifySourceDebugAttemptOutcome,
-  composeSourceDebugInstructions,
   deriveSourceDebugStartingUrls,
   getSourceDebugTargetJobCount,
   resolveSourceDebugPhases,

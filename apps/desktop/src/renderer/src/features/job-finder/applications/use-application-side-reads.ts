@@ -5,7 +5,7 @@ import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
 import type { useApplicationsList } from "./use-applications-list";
 import { QUIET_DAYS } from "./application-list-filter";
 
-export interface ApplicationActivityCounts {
+interface ApplicationActivityCounts {
   unconfirmed: number;
   recentReplies: number;
   quiet: number;

@@ -68,7 +68,7 @@ export function AiProviderSpend({
         type="button"
       >
         <span>
-          Spend, remaining budget &amp; quota{" "}
+          Spending{" "}
           <span className="font-normal text-foreground-muted">
             · No calls yet
           </span>

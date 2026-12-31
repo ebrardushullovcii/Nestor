@@ -95,19 +95,30 @@ function resumeDocumentId(messages) {
 }
 
 function parseView(view) {
-  const fields = [
-    ...view.matchAll(/^(?: {2})?- ([ac]\S*) \[([^\]]+)\] · (.+)$/gmu),
-  ].map(([, ref, kind, rest]) => {
+  // An indented option belongs to the "[radio group] · Question" line above it.
+  let group = null;
+  const fields = [];
+  for (const line of view.split("\n")) {
+    const header = line.match(/^- \[[^\]]+ group\] · (.+)$/u);
+    if (header) {
+      group = header[1].split(" · ")[0];
+      continue;
+    }
+    const field = line.match(/^( {2})?- ([ac]\S*) \[([^\]]+)\] · (.+)$/u);
+    if (!field) continue;
+    const [, option, ref, kind, rest] = field;
+    if (!option) group = null;
     const parts = rest.split(" · ");
-    return {
+    fields.push({
+      question: group,
       ref,
       kind,
       label: parts[0] ?? "",
       required: parts.includes("required"),
       empty: parts.includes("empty"),
       editable: !rest.includes("cannot be edited"),
-    };
-  });
+    });
+  }
   const buttons = [...view.matchAll(/^- (a\S+): (.+)$/gmu)].map(
     ([, ref, label]) => ({
       ref,
@@ -220,18 +231,21 @@ export function decideApplyAction(messages) {
         stuck: true,
       },
     };
-  if (leftForPerson.length > 0)
+  if (leftForPerson.length > 0) {
+    // One question per choice group, in the form's words, not one per option.
+    const asked = new Map();
+    for (const { ref, label, question } of leftForPerson)
+      if (!asked.has(question ?? ref))
+        asked.set(question ?? ref, { ref, question: question ?? label });
     return {
       name: "finish",
       args: {
         reason: "The profile does not answer every required question.",
         needsPerson: true,
-        forPerson: leftForPerson.map(({ ref, label }) => ({
-          ref,
-          question: label,
-        })),
+        forPerson: [...asked.values()],
       },
     };
+  }
   if (page.next && !page.submit)
     return {
       name: "click",

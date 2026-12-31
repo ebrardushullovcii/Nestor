@@ -5,12 +5,12 @@ import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior
 import {
   focusProfileRecord,
   openProfileDisclosures,
-} from "../profile/profile-record-focus";
+} from "../profile/background/profile-record-focus";
 import {
   getReviewItemRecordCardId,
   getReviewItemScrollTargetId,
-} from "../profile/profile-setup-review-scroll-targets";
-import { type ProfileSetupReviewItemDisplay } from "../profile/profile-setup-screen-helpers";
+} from "../profile/setup/profile-setup-review-scroll-targets";
+import { type ProfileSetupReviewItemDisplay } from "../profile/setup/profile-setup-screen-helpers";
 
 export function useSetupReviewFocus(
   currentStep: ProfileSetupStep,

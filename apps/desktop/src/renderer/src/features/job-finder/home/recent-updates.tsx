@@ -7,14 +7,10 @@ import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { PANEL, PANEL_TITLE } from "./home-panel";
 import { formatDateTime } from "@renderer/lib/format-date";
 
-export function RecentUpdates({
-  changes,
-}: {
-  changes: TrackerReplyChange[];
-  navigate?: (to: string) => void;
-}) {
+export function RecentUpdates({ changes }: { changes: TrackerReplyChange[] }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -70,16 +66,8 @@ export function RecentUpdates({
   }
   if (!changes.length && !notice) return null;
   return (
-    <section
-      aria-label="Recent updates"
-      className="surface-panel-shell min-w-0 rounded-(--radius-panel) border border-(--surface-panel-border) px-4 py-3"
-      ref={sectionRef}
-    >
-      <h2
-        className="text-sm font-semibold text-(--text-headline)"
-        ref={headingRef}
-        tabIndex={-1}
-      >
+    <section aria-label="Recent updates" className={PANEL} ref={sectionRef}>
+      <h2 className={PANEL_TITLE} ref={headingRef} tabIndex={-1}>
         Recent updates
       </h2>
       <ul className="min-w-0 divide-y divide-(--surface-panel-border)">

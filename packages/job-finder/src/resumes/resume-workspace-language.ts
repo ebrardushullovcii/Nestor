@@ -6,20 +6,14 @@ import {
   ResumeLanguageTranslationSchema,
   type ResumeDraft,
   type CandidateProfile,
-  type ResumeDraftSourceRef,
   type SavedJob,
   type AgentTaskValidationIssue,
 } from "@nestor/contracts";
 import { RESUME_ROLE_TRANSLATION_GUIDANCE } from "@nestor/core";
-import { formatEntryDateRange } from "./resume-entry-dates";
-
-const ENTRY_LANGUAGE_FIELDS = [
-  "title",
-  "subtitle",
-  "location",
-  "dateRange",
-  "summary",
-] as const;
+import {
+  ENTRY_LANGUAGE_FIELDS,
+  resumeLanguageFields,
+} from "./resume-language-fields";
 
 const PERSONAL_CV_TITLE_LOCALIZATION_GUIDANCE =
   "Translate role titles naturally for a single person’s CV — never attach German or job-ad gender-inclusive hiring suffixes such as :in, *in, /in, (m/w/d), (w/m/d), (f/m/d) or (f/m/x) to the applicant’s own headline, past or current job titles, or summary, and never assign a gender the person did not state.";
@@ -136,16 +130,7 @@ export async function tightenLocalizedResumeLanguage(input: {
     return { draft: input.draft, changed: false };
   }
   const { fields } = resumeLanguageFields(input.draft);
-  const overDetails = [
-    `It rendered to ${input.pageCount} pages; the target is ${input.targetPageCount}.`,
-    typeof input.lastPageFillRatio === "number"
-      ? `Page ${input.pageCount} is ${Math.round(input.lastPageFillRatio * 100)}% full${typeof input.lastPageLineCount === "number" ? ` and holds ${input.lastPageLineCount} line${input.lastPageLineCount === 1 ? "" : "s"} of text` : ""}.`
-      : typeof input.lastPageLineCount === "number"
-        ? `Page ${input.pageCount} holds ${input.lastPageLineCount} line${input.lastPageLineCount === 1 ? "" : "s"} of text.`
-        : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const overDetails = describeLocalizedOverflow(input);
   const staticTightenSystem = [
     "The localized resume overflowed its page target after translation.",
     'Tighten wording concisely in the SAME language so the resume fits within targetPageCount pages. Return JSON {"language":"the language name","listingLanguage":"the actual listing language, or null if unknown","translations":[{"id":"exact field id","text":"final concise text"}]}. Return ONLY the fields you shortened using exact supplied ids (omit unchanged fields such as proper names, section labels, dates, and already-concise lines; return "translations": [] if nothing can be tightened further without losing essential facts). Shorten verbose bullets, summary phrasing, or older less-relevant phrasing first while preserving every fact, number, distinct prior achievement, skill proficiency, seasonal date qualifier, certification and renewal year; never merge a role-specific tool into a whole-career years phrase, keep ended roles in past tense, keep recorded metrics attached to the recorded actions that produced them, and preserve accurate headline wording.',
@@ -196,18 +181,7 @@ export async function tightenLocalizedResumeLanguage(input: {
   let result: ReturnType<typeof ResumeLanguageTranslationSchema.parse>;
   try {
     const parsed = parseModelJsonResponse(response.content);
-    const fallbackLanguage =
-      input.draft.writtenLanguage ?? input.draft.language ?? "English";
-    const normalizedInput =
-      parsed &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      !(
-        typeof (parsed as { language?: unknown }).language === "string" &&
-        (parsed as { language: string }).language.trim()
-      )
-        ? { ...(parsed as Record<string, unknown>), language: fallbackLanguage }
-        : parsed;
+    const normalizedInput = normalizeTightenedLanguage(parsed, input.draft);
     result = ResumeLanguageTranslationSchema.parse(normalizedInput);
   } catch (error) {
     throw new ResumeTighteningOutputError(
@@ -239,130 +213,6 @@ export async function tightenLocalizedResumeLanguage(input: {
     }),
     changed: true,
   };
-}
-
-function resumeLanguageFields(source: ResumeDraft, forRevision = false) {
-  const draft = structuredClone(source);
-  const fields: Array<{
-    id: string;
-    text: string;
-    write: (text: string) => void;
-  }> = [];
-  function add(
-    id: string,
-    text: string | null | undefined,
-    write: (text: string) => void,
-  ) {
-    // A blank field needs no translation but can be filled by a revision.
-    if (text?.trim() || forRevision)
-      fields.push({ id, text: text ?? "", write });
-  }
-  if (draft.identity) {
-    const identity = draft.identity;
-    add("headline", identity.headline, (text) => {
-      identity.headline = text;
-    });
-  }
-  function keepOriginal(
-    id: string,
-    text: string | null,
-    refs: ResumeDraftSourceRef[],
-  ) {
-    if (!text) return;
-    const sourceId = `draft:${draft.id}:field:${id}`;
-    if (!refs.some((ref) => ref.sourceId === sourceId))
-      refs.push({
-        id: sourceId,
-        sourceKind: "resume",
-        sourceId,
-        snippet: text,
-      });
-  }
-  for (const section of draft.sections) {
-    add(`${section.id}:label`, section.label, (text) => {
-      section.label = text;
-    });
-    add(`${section.id}:text`, section.text, (text) => {
-      keepOriginal(`${section.id}:text`, section.text, section.sourceRefs);
-      section.text = text;
-      section.origin = "ai_generated";
-    });
-    for (const bullet of section.bullets)
-      add(bullet.id, bullet.text, (text) => {
-        keepOriginal(bullet.id, bullet.text, bullet.sourceRefs);
-        bullet.text = text;
-        bullet.origin = "ai_generated";
-      });
-    for (const entry of section.entries) {
-      for (const key of ENTRY_LANGUAGE_FIELDS) {
-        const displayed =
-          forRevision && key === "dateRange"
-            ? formatEntryDateRange(entry, draft)
-            : entry[key];
-        add(`${entry.id}:${key}`, displayed, (text) => {
-          if (
-            key === "summary" ||
-            key === "title" ||
-            (forRevision && key === "dateRange")
-          )
-            keepOriginal(`${entry.id}:${key}`, displayed, entry.sourceRefs);
-          entry[key] = text;
-          entry.origin = "ai_generated";
-        });
-      }
-      for (const bullet of entry.bullets)
-        add(bullet.id, bullet.text, (text) => {
-          keepOriginal(bullet.id, bullet.text, bullet.sourceRefs);
-          bullet.text = text;
-          bullet.origin = "ai_generated";
-        });
-    }
-  }
-  return { draft, fields };
-}
-
-/** Apply the writer's named replacements to the existing draft. Reuse the
- * stable text addresses without running a translation or rebuilding sections. */
-export function applyResumeFieldEdits(
-  source: ResumeDraft,
-  edits: readonly { fieldId: string; text: string }[],
-): ResumeDraft {
-  const { draft, fields } = resumeLanguageFields(source, true);
-  const targets = new Map(fields.map((field) => [field.id, field]));
-  const changes = new Map<string, string>();
-  edits.forEach(({ fieldId, text }, index) => {
-    const field = targets.get(fieldId);
-    if (!field) {
-      const message = `Unknown resume field '${fieldId}'. Use a currentResume.editableFieldIds value.`;
-      throw new ResumeProposalValidationError(message, [
-        {
-          code: "resume_field_unknown",
-          message,
-          path: ["edits", index, "fieldId"],
-        },
-      ]);
-    }
-    changes.set(fieldId, text);
-  });
-  for (const [id, text] of changes) {
-    const field = targets.get(id)!;
-    if (field.text !== text) field.write(text);
-  }
-  return draft;
-}
-
-export function collectResumeRevisionFields(draft: ResumeDraft) {
-  return resumeLanguageFields(draft, true).fields.map(({ id, text }) => ({
-    id,
-    text,
-  }));
-}
-
-export function collectResumeLanguageFields(draft: ResumeDraft) {
-  return resumeLanguageFields(draft).fields.map(({ id, text }) => ({
-    id,
-    text,
-  }));
 }
 
 export function applyResumeLanguage(
@@ -422,24 +272,7 @@ export function applyResumeLanguage(
     if (!target) continue;
     if (translation.text !== target.text) target.write(translation.text);
   }
-  // Choosing core skills can create an additional-skills section after the
-  // writer received its language fields. Both render as one skills list;
-  // reuse its translated heading rather than introducing an English label.
-  const skills = draft.sections.find(
-    (section) => section.id === "section_skills",
-  );
-  const additional = draft.sections.find(
-    (section) => section.id === "section_additional_skills",
-  );
-  if (
-    additional?.label === "Additional Skills" &&
-    !seen.has("section_additional_skills:label") &&
-    skills &&
-    seen.has("section_skills:label") &&
-    skills.label !== "Core Skills"
-  ) {
-    additional.label = skills.label;
-  }
+  reuseTranslatedSkillsHeading(draft, seen);
   return {
     ...draft,
     writtenLanguage: result.language,
@@ -497,4 +330,59 @@ export function hasUntranslatedResumeSourceProse(
     (text) =>
       text && originals.some((original) => text.includes(original.trim())),
   );
+}
+
+function describeLocalizedOverflow(
+  input: Parameters<typeof tightenLocalizedResumeLanguage>[0],
+): string {
+  return [
+    `It rendered to ${input.pageCount} pages; the target is ${input.targetPageCount}.`,
+    typeof input.lastPageFillRatio === "number"
+      ? `Page ${input.pageCount} is ${Math.round(input.lastPageFillRatio * 100)}% full${typeof input.lastPageLineCount === "number" ? ` and holds ${input.lastPageLineCount} line${input.lastPageLineCount === 1 ? "" : "s"} of text` : ""}.`
+      : typeof input.lastPageLineCount === "number"
+        ? `Page ${input.pageCount} holds ${input.lastPageLineCount} line${input.lastPageLineCount === 1 ? "" : "s"} of text.`
+        : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function normalizeTightenedLanguage(
+  parsed: unknown,
+  draft: ResumeDraft,
+): unknown {
+  const fallbackLanguage = draft.writtenLanguage ?? draft.language ?? "English";
+  return parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    !(
+      typeof (parsed as { language?: unknown }).language === "string" &&
+      (parsed as { language: string }).language.trim()
+    )
+    ? { ...(parsed as Record<string, unknown>), language: fallbackLanguage }
+    : parsed;
+}
+
+function reuseTranslatedSkillsHeading(
+  draft: ResumeDraft,
+  seen: ReadonlySet<string>,
+): void {
+  // Choosing core skills can create an additional-skills section after the
+  // writer received its language fields. Both render as one skills list;
+  // reuse its translated heading rather than introducing an English label.
+  const skills = draft.sections.find(
+    (section) => section.id === "section_skills",
+  );
+  const additional = draft.sections.find(
+    (section) => section.id === "section_additional_skills",
+  );
+  if (
+    additional?.label === "Additional Skills" &&
+    !seen.has("section_additional_skills:label") &&
+    skills &&
+    seen.has("section_skills:label") &&
+    skills.label !== "Core Skills"
+  ) {
+    additional.label = skills.label;
+  }
 }

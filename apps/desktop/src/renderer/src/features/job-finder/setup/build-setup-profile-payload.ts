@@ -1,7 +1,7 @@
 import type { CandidateProfile } from "@nestor/contracts";
 import { hasProfileSetupPlaceholderValue } from "@nestor/contracts";
-import type { ProfileEditorValues } from "../profile/profile-editor";
-import { buildProfilePayload } from "../profile/profile-editor";
+import type { ProfileEditorValues } from "../profile/editing/profile-editor";
+import { buildProfilePayload } from "../profile/editing/profile-editor";
 
 /**
  * Guided setup keeps its essentials intentionally compact: location and the

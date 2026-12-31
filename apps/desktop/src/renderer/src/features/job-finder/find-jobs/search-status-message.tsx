@@ -74,7 +74,7 @@ export function useSearchStatusFocus(input: {
       adjacentButton.focus();
       return;
     }
-    const form = container.closest("form");
+    const form = container.closest("section")?.querySelector("form");
     const formControl = form?.querySelector<HTMLElement>(
       'button[type="submit"]:not([disabled]), button:not([disabled])',
     );
@@ -132,11 +132,14 @@ export function renderSearchStatusMessage(input: {
 }) {
   const { dismissButtonRef, dismissActionError } = input.focus;
   const { running, fitting, progress } = input.phase;
-  const { failedCount, failed, hasFitAction } = input.recovery;
+  const { failedCount, failed } = input.recovery;
   const { actionError, errorSummary } = input.error;
   const { lines, idle, summaryHint } = input.idleSearch;
   const { progressParts, standaloneStatus, standaloneCandidates } =
     input.activity;
+  const idleCandidates = fitting
+    ? [`${failedCount.toLocaleString()} failed · ${standaloneStatus}`, ...lines]
+    : [...new Set(idle)];
   return errorSummary ? (
     <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5">
       <span
@@ -193,11 +196,8 @@ export function renderSearchStatusMessage(input: {
     >
       <span
         className={cn(
-          "flex flex-1 items-center gap-1.5 rounded-(--radius-small) focus-ring",
+          "flex items-center gap-1.5 rounded-(--radius-small) focus-ring",
           failed ? "min-w-24" : "min-w-0",
-          failed &&
-            hasFitAction &&
-            "rounded-r-none border-r border-(--surface-panel-border) pr-2",
         )}
         tabIndex={0}
       >
@@ -207,23 +207,27 @@ export function renderSearchStatusMessage(input: {
             className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
           />
         ) : null}
-        <FitText
-          candidates={
-            fitting
-              ? [
-                  `${failedCount.toLocaleString()} failed · ${standaloneStatus}`,
-                  ...lines,
-                ]
-              : [...new Set(idle)]
-          }
-          className={cn(
-            "text-(length:--text-small) tabular-nums",
-            failed ? "text-foreground" : "text-foreground-muted",
-          )}
-          keepShortest={failed}
-          lineProps={fitting ? { role: "status" } : {}}
-          title={null}
-        />
+        <span className="grid min-w-0 flex-1 overflow-hidden">
+          {/* Reserve the natural width of the full line so FitText can
+              shorten it when needed without leaving a gap before the link. */}
+          <span
+            aria-hidden="true"
+            className="invisible col-start-1 row-start-1 whitespace-nowrap text-(length:--text-small) tabular-nums"
+          >
+            {idleCandidates[0]}
+          </span>
+          <FitText
+            boxClassName="col-start-1 row-start-1 min-w-0"
+            candidates={idleCandidates}
+            className={cn(
+              "text-(length:--text-small) tabular-nums",
+              failed ? "text-foreground" : "text-foreground-muted",
+            )}
+            keepShortest={failed}
+            lineProps={fitting ? { role: "status" } : {}}
+            title={null}
+          />
+        </span>
       </span>
     </HintTip>
   );

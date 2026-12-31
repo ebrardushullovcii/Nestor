@@ -57,13 +57,22 @@ export function ScheduleScreenBody({
   } else {
     body = (
       <div className="relative flex min-h-0 min-w-0 flex-1">
-        <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_18rem] min-[1400px]:grid-cols-[minmax(0,1fr)_19.5rem]">
+        {/* The open sheet takes the calendar's place, and the agenda keeps
+            clear of it, so no row action sits half under its edge. */}
+        <div
+          className={cn(
+            "grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-4",
+            sheet
+              ? "lg:pr-[29rem]"
+              : "xl:grid-cols-[minmax(0,1fr)_18rem] min-[1400px]:grid-cols-[minmax(0,1fr)_19.5rem]",
+          )}
+        >
           {/* pt-2 inside each scroller: rows scroll away right at the
               header's hairline, 8px clear of it at rest (S3, S5), and a soft
               fade inside the final 24px of bottom padding. Both tabs
               reserve the same scrollbar gutter, even when one is short. */}
           <div
-            className="min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pb-6 xl:pr-1 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
+            className="@container min-h-0 min-w-0 overflow-y-auto overscroll-contain pt-2 pb-6 xl:pr-1 [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]"
             data-locked-pane-scroll-region
             data-schedule-agenda
             ref={agendaRef}
@@ -99,7 +108,10 @@ export function ScheduleScreenBody({
           </div>
           <aside
             aria-label="Calendar"
-            className="hidden min-h-0 min-w-0 flex-col gap-3 pt-2 pb-3 xl:flex"
+            className={cn(
+              "hidden min-h-0 min-w-0 flex-col gap-3 pt-2 pb-3",
+              !sheet && "xl:flex",
+            )}
             data-schedule-rail
           >
             <div className={cn(SCHEDULE_CARD_CLASS, "shrink-0 p-3")}>

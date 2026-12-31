@@ -16,17 +16,19 @@ import {
   buildProfileSectionReview,
   getReviewDisabledReason,
   ProfileSectionImportSuggestions,
-} from "./profile-section-import-suggestions";
+} from "./resume/profile-section-import-suggestions";
 import {
   buildProfileResumeImportState,
   buildProfileResumePanel,
+  getProfileResumePlacement,
+  ProfileResumeLink,
 } from "./profile-screen-resume";
 import {
   useProfileStatusItems,
   buildProfileSaveStatus,
   ProfileScreenHeader,
 } from "./profile-screen-header";
-import { useProfileEditorAssistant } from "./use-profile-editor-assistant";
+import { useProfileEditorAssistant } from "./editing/use-profile-editor-assistant";
 import {
   buildProfileSaveActions,
   useProfileDraftPersistence,
@@ -78,14 +80,20 @@ export function ProfileScreen(props: ProfileScreenProps) {
     importState.importPending,
   );
   useProfileMergeToast(forms);
+  const resumePlacement = getProfileResumePlacement(
+    props,
+    activeSection,
+    importState.importPending,
+  );
+  const toggleResumeDetails = () =>
+    navigation.setResumeDetailsOpen((open) => !open);
   const resumePanel = buildProfileResumePanel(
     props,
     {
-      activeSection,
+      placement: resumePlacement,
       open: navigation.resumeDetailsOpen,
-      toggle: () => navigation.setResumeDetailsOpen((open) => !open),
+      toggle: toggleResumeDetails,
       onReview: navigation.handleReviewImportSuggestion,
-      candidateCount: review.actionableReviewCandidateCount,
     },
     importState,
     forms,
@@ -124,6 +132,15 @@ export function ProfileScreen(props: ProfileScreenProps) {
         navigation={navigation}
         sections={sections}
         resumePanel={resumePanel}
+        resumeLink={
+          resumePlacement === "link" ? (
+            <ProfileResumeLink
+              open={navigation.resumeDetailsOpen}
+              onToggle={toggleResumeDetails}
+              reviewCount={review.actionableReviewCandidateCount}
+            />
+          ) : null
+        }
         setTyping={persistence.setTyping}
       >
         <ProfileSectionImportSuggestions

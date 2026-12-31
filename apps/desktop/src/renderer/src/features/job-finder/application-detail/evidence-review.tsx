@@ -78,9 +78,9 @@ function attachmentLabel(details: ApplicationDetails) {
     return isSharedProfileResume(details.reviewCard?.attachmentReceipt)
       ? "Shared site profile résumé"
       : "Saved résumé on the site";
-  if (mode === "no_file_input") return "No upload field observed";
+  if (mode === "no_file_input") return "No resume upload on the form";
   if (mode === "file_uploaded") return "Upload recorded · file unverified";
-  return "Upload not observed";
+  return "Resume upload not confirmed";
 }
 
 /** Keep the archived page in sight while reading the listing and answers.
@@ -119,9 +119,8 @@ export function EvidenceReview({
   const attachment = attachmentLabel(details);
   const verifiedAttachment =
     verified || file?.provenance === "verified_sent_docx";
-  const deliveryHint = uncertain
-    ? "Apply couldn’t confirm delivery. Check the site or your email before sending again."
-    : delivery === "Send recorded by AI"
+  const deliveryHint =
+    delivery === "Send recorded by AI"
       ? "The AI recorded a send. Employer confirmation, when available, appears in the submission record."
       : null;
   // What was sent, then one row of where to look: the section links and
@@ -132,8 +131,8 @@ export function EvidenceReview({
     <Button
       aria-label="Review side by side"
       title="Review resume, posting and answers side by side"
-      variant={jumps ? "ghost" : "soft"}
-      size={jumps ? "xs" : "compact"}
+      variant="ghost"
+      size="xs"
       onClick={() => setOpen(true)}
     >
       {jumps ? "Compare" : "Review side by side"}
@@ -220,18 +219,19 @@ function SendEvidenceBadges({
 }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-      <HintTip content={deliveryHint}>
-        <span
-          className="inline-flex max-w-full rounded-(--radius-badge) focus-ring"
-          tabIndex={deliveryHint ? 0 : undefined}
-        >
-          <StatusBadge
-            tone={uncertain ? "warning" : confirmed ? "positive" : "neutral"}
+      {/* The status above already says an uncertain send is unconfirmed. */}
+      {uncertain ? null : (
+        <HintTip content={deliveryHint}>
+          <span
+            className="inline-flex max-w-full rounded-(--radius-badge) focus-ring"
+            tabIndex={deliveryHint ? 0 : undefined}
           >
-            {delivery}
-          </StatusBadge>
-        </span>
-      </HintTip>
+            <StatusBadge tone={confirmed ? "positive" : "neutral"}>
+              {delivery}
+            </StatusBadge>
+          </span>
+        </HintTip>
+      )}
       <HintTip
         content={
           verifiedAttachment

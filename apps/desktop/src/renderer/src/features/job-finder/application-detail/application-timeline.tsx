@@ -2,8 +2,6 @@ import {
   TRACKER_STATUS_LABEL,
   type TrackedApplication,
 } from "@nestor/contracts";
-import { cn } from "@renderer/lib/cn";
-import { SECTION_RULE_CLASS } from "./application-detail-style";
 import { ApplicationEventComposer } from "./application-event-composer";
 import { ApplicationTimelineHistory } from "./application-timeline-history";
 import type { useTimelineFocus } from "./use-timeline-focus";
@@ -40,7 +38,7 @@ export function ApplicationTimeline({
   return (
     <section
       aria-labelledby={timelineHeadingId}
-      className={cn(SECTION_RULE_CLASS, "grid gap-3")}
+      className="grid gap-3"
       data-record-section="timeline"
     >
       <h3

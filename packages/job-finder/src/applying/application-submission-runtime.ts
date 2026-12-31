@@ -23,13 +23,13 @@ import {
   type SubmissionPreflightCapacityFacts,
   type SubmissionPreflightLineageFacts,
 } from "./application-submission-preflight";
+import { runSyntheticApplicationSubmission } from "./application-submission-orchestrator";
 import {
-  runSyntheticApplicationSubmission,
   type CurrentApplicationSubmissionPolicyFacts,
   type SyntheticSubmissionAuthorityRepository,
   type SyntheticSubmissionExecutorResult,
   type SyntheticSubmissionOrchestrationResult,
-} from "./application-submission-orchestrator";
+} from "./submission-records-and-results";
 
 /**
  * The browser capability required by this composition seam. It is deliberately
@@ -280,7 +280,41 @@ export async function runApplicationSubmissionRuntime(
     );
   }
   const preflightOrigin = preflight.origin;
-  const execute = async (executorInput: {
+  const execute = createFinalActionExecutor(input, preflightOrigin);
+
+  return runSyntheticApplicationSubmission({
+    repository: input.repository,
+    preflight,
+    savedMode: input.savedMode,
+    jobId: input.lineage.jobId,
+    campaignId: input.lineage.campaignId,
+    observation: {
+      origin: preflight.origin,
+      formObservation: preflight.formObservation,
+      resumeSha256: preflight.resumeSha256,
+      answers: preflight.answers,
+      finalControl: preflight.finalControl,
+      remainingRunCapacity: preflight.remainingRunCapacityBefore,
+      currentPolicyFacts: input.currentPolicyFacts,
+    },
+    now: input.now,
+    ...(input.executionGrantId !== undefined
+      ? { executionGrantId: input.executionGrantId }
+      : {}),
+    ...(input.personConfirmation
+      ? { personConfirmation: input.personConfirmation }
+      : {}),
+    executor: {
+      execute: async () => execute({ preflight }),
+    },
+  });
+}
+
+function createFinalActionExecutor(
+  input: ApplicationSubmissionRuntimeInput,
+  preflightOrigin: NonNullable<SubmissionPreflightRecord["origin"]>,
+) {
+  return async (executorInput: {
     preflight: SubmissionPreflightRecord;
   }): Promise<SyntheticSubmissionExecutorResult> => {
     if (input.signal?.aborted) {
@@ -337,31 +371,4 @@ export async function runApplicationSubmissionRuntime(
       };
     }
   };
-
-  return runSyntheticApplicationSubmission({
-    repository: input.repository,
-    preflight,
-    savedMode: input.savedMode,
-    jobId: input.lineage.jobId,
-    campaignId: input.lineage.campaignId,
-    observation: {
-      origin: preflight.origin,
-      formObservation: preflight.formObservation,
-      resumeSha256: preflight.resumeSha256,
-      answers: preflight.answers,
-      finalControl: preflight.finalControl,
-      remainingRunCapacity: preflight.remainingRunCapacityBefore,
-      currentPolicyFacts: input.currentPolicyFacts,
-    },
-    now: input.now,
-    ...(input.executionGrantId !== undefined
-      ? { executionGrantId: input.executionGrantId }
-      : {}),
-    ...(input.personConfirmation
-      ? { personConfirmation: input.personConfirmation }
-      : {}),
-    executor: {
-      execute: async () => execute({ preflight }),
-    },
-  });
 }

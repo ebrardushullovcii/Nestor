@@ -1,11 +1,8 @@
 import type { ResumeRenderDocument } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
 
-import {
-  buildResumeDocxParts,
-  escapeXml,
-  stripInvalidXmlChars,
-} from "./resume-docx";
+import { buildResumeDocxParts } from "./resume-docx";
+import { escapeXml, stripInvalidXmlChars } from "./resume-docx-paragraphs";
 
 function fullResumeDocument(): ResumeRenderDocument {
   return {

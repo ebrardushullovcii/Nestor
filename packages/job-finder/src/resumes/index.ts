@@ -13,23 +13,22 @@ export {
   type ResumeServiceDeps,
 } from "./resume-service";
 export { writeResume, type ResumeWriterInputs } from "./write-resume";
+export { annotateDraftWithChangeReasons } from "./resume-change-diff";
 export {
   TAILOR_APPLIED_NOTE_SOURCE_ID,
   TAILOR_BASE_PREFIX,
   TAILOR_REASON_PREFIX,
   TAILOR_REWRITE_NOTE_SOURCE_ID,
-  annotateDraftWithChangeReasons,
+} from "./resume-tailoring-metadata";
+export {
   attachUserRewriteNoteToDraft,
-  buildAllModesResumeCraftContext,
   extractUserRewriteNoteFromDraft,
   stripPendingUserRewriteNote,
-} from "./resume-change-diff";
+} from "./resume-rewrite-note";
+export { buildAllModesResumeCraftContext } from "./resume-writer-craft-context";
 
-export {
-  buildResumeDocxParts,
-  escapeXml,
-  stripInvalidXmlChars,
-} from "./resume-docx";
+export { buildResumeDocxParts } from "./resume-docx";
+export { escapeXml, stripInvalidXmlChars } from "./resume-docx-paragraphs";
 export { createResumeCommandReads } from "./resume-command-reads";
 // The key a written line's claim check is stored under, for evals that read
 // which checked lines a finished draft still shows.

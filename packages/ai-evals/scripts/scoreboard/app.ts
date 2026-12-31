@@ -285,9 +285,18 @@ export class App {
     if (!approve) return job;
     const pane = await this.selectResume(job, false);
     this.log("approve Original resume in app", { job: job.id });
-    await pane
-      .getByRole("button", { name: "Approve Original", exact: true })
-      .click();
+    const approvalOptions = pane.getByRole("button", {
+      name: "Approval options",
+    });
+    if (await approvalOptions.isVisible()) {
+      await approvalOptions.click();
+      const page = await this.ctx.page;
+      await page.getByRole("menuitem", { name: /^Approve only/u }).click();
+    } else {
+      await pane
+        .getByRole("button", { name: "Approve Original", exact: true })
+        .click();
+    }
     await this.until(
       () =>
         this.read<{ approved_at: number | null }>(

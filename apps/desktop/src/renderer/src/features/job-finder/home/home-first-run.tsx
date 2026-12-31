@@ -244,7 +244,7 @@ function FirstRunNextStep({
   return nextInPath && later.length === 0 ? null : (
     <section aria-labelledby="home-next" className={cn(PANEL, "p-6")}>
       <h2 className="text-xs font-medium text-foreground-soft" id="home-next">
-        {nextInPath ? "Also waiting" : "Next up"}
+        {nextInPath ? "Also waiting" : "What to do next"}
       </h2>
       {nextInPath ? null : next ? (
         <div

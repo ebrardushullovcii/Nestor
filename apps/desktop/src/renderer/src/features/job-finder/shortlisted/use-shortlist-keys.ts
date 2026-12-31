@@ -1,8 +1,8 @@
-import type { useShortlistTab } from "./use-shortlist-tab";
+import type { useShortlistTab } from "./list/use-shortlist-tab";
 import type { ShortlistActionState } from "./shortlist-screen-model";
 import type { useDetailSheet } from "../lists";
 import type { RefObject, Dispatch, SetStateAction } from "react";
-import { FILTER_ID } from "./shortlist-list-search";
+import { FILTER_ID } from "./list/shortlist-list-search";
 import { useCallback } from "react";
 import {
   ASSISTANT_PANEL,

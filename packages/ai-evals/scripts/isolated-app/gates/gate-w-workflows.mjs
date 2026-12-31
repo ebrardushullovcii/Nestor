@@ -755,7 +755,9 @@ async function runW3DirtyKeptAliveDeepLinkStress({
       await waitForUiSettled(page, { frames: 2 });
       const clearCompanyBtn = page
         .locator(
-          'main [data-company-filter-bar] button[aria-label^="Clear employer filter"]:visible, main [data-company-filter-bar] button:visible',
+          screenName === "Shortlisted"
+            ? 'main [data-company-filter-bar][data-active-filter] button[aria-label^="Clear employer filter"]:visible'
+            : 'main [data-company-filter-bar] button[aria-label^="Clear employer filter"]:visible, main [data-company-filter-bar] button:visible',
         )
         .first();
       if ((await clearCompanyBtn.count().catch(() => 0)) > 0) {
@@ -1643,47 +1645,29 @@ async function runW6TruthEquationSweep({
       .catch(() => null);
   }
 
-  // 4) Observe Applications Ready stage chip via `[data-stage-count="ready"][data-count]`
+  // 4) Read Ready from the Applications Filters menu.
   let applicationsReadyDomCount = null;
   let applicationsVisited = false;
   if (inScope("applications") || !areas) {
     await navTo(page, "Applications").catch(() => {});
     await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page).catch(() => {});
-    // The chips read their numbers together; a stage with none has no chip.
-    await waitForShownCount(page, { selector: "main [data-stage-count]" });
+    const filters = page
+      .locator("main [data-application-filters-menu]:visible")
+      .first();
+    await filters.click({ timeout: 5_000 });
+    const ready = page
+      .locator('[data-stage-count="ready"][data-count]:visible')
+      .first();
     applicationsVisited = true;
-    applicationsReadyDomCount = await page
-      .evaluate(() => {
-        const isVis = (el) =>
-          Boolean(
-            el &&
-              !el.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]') &&
-              (el.checkVisibility?.() ?? el.offsetParent !== null),
-          );
-        const directChip = [
-          ...document.querySelectorAll('main [data-stage-count="ready"]'),
-        ].find(isVis);
-        const chip =
-          directChip ??
-          [...document.querySelectorAll("main button")].find(
-            (b) =>
-              isVis(b) &&
-              /^Ready(?:\s+to\s+send)?(?:\s|\d|$)/i.test(
-                (b.textContent || "").trim(),
-              ),
-          );
-        if (!chip) return null;
-        const dataCount =
-          chip.getAttribute("data-count") ??
-          chip.querySelector("[data-count]")?.getAttribute("data-count");
-        if (dataCount && /^\d+$/.test(dataCount.trim())) {
-          return Number(dataCount.trim());
-        }
-        const m = (chip.textContent || "").trim().match(/(\d[\d,]*)/);
-        return m ? Number(m[1].replaceAll(",", "")) : 0;
-      })
-      .catch(() => null);
+    try {
+      await ready.waitFor({ timeout: 5_000 });
+      const count = await ready.getAttribute("data-count");
+      applicationsReadyDomCount =
+        count !== null && /^\d+$/.test(count) ? Number(count) : null;
+    } finally {
+      await page.keyboard.press("Escape");
+    }
   }
 
   const homeSummary = preloadState.homeSummary;

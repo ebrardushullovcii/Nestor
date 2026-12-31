@@ -1,5 +1,7 @@
 import { Button } from "@renderer/components/ui/button";
 
+import { openDetailFolds } from "./reveal-in-detail";
+
 const JUMP_LABEL = {
   resume: "Resume",
   letter: "Cover letter",
@@ -28,6 +30,7 @@ export function RecordJumps(props: { letter: boolean; answers: number }) {
       .closest("[data-job-detail-id]")
       ?.querySelector<HTMLElement>(`[data-record-section="${section}"]`);
     if (!node) return;
+    openDetailFolds(node);
     const reduce = window.matchMedia?.(
       "(prefers-reduced-motion: reduce)",
     ).matches;

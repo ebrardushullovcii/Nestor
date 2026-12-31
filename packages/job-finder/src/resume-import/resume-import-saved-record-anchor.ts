@@ -118,19 +118,7 @@ export function anchorImportedRecordsToSavedRecords(
   const claimsBySection = new Map<string, Map<string, number>>();
   const explicitBySection = new Map<string, Set<string>>();
 
-  for (const candidate of candidates) {
-    if (!isRecordCandidate(candidate) || candidate.resolution === "rejected") {
-      continue;
-    }
-    const records = savedRecordsForSection(profile, candidate.target.section);
-    const recordId = candidate.target.recordId;
-    if (records && recordId && records.some((saved) => saved.id === recordId)) {
-      const explicit =
-        explicitBySection.get(candidate.target.section) ?? new Set<string>();
-      explicit.add(recordId);
-      explicitBySection.set(candidate.target.section, explicit);
-    }
-  }
+  collectExplicitRecordClaims(profile, candidates, explicitBySection);
 
   for (const candidate of candidates) {
     if (!isRecordCandidate(candidate) || !isObject(candidate.value)) {
@@ -187,4 +175,24 @@ export function anchorImportedRecordsToSavedRecords(
       target: { ...candidate.target, recordId: savedId },
     };
   });
+}
+
+function collectExplicitRecordClaims(
+  profile: CandidateProfile,
+  candidates: readonly ResumeImportFieldCandidate[],
+  explicitBySection: Map<string, Set<string>>,
+) {
+  for (const candidate of candidates) {
+    if (!isRecordCandidate(candidate) || candidate.resolution === "rejected") {
+      continue;
+    }
+    const records = savedRecordsForSection(profile, candidate.target.section);
+    const recordId = candidate.target.recordId;
+    if (records && recordId && records.some((saved) => saved.id === recordId)) {
+      const explicit =
+        explicitBySection.get(candidate.target.section) ?? new Set<string>();
+      explicit.add(recordId);
+      explicitBySection.set(candidate.target.section, explicit);
+    }
+  }
 }

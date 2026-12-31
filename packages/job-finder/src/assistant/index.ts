@@ -17,10 +17,8 @@ export {
   createScriptedAssistantModelHandle,
 } from "./model-handle";
 export { createScriptedAssistantModel } from "./scripted-model";
-export {
-  ACTION_INVENTORY,
-  type ActionInventoryEntry,
-} from "./action-inventory";
+export { ACTION_INVENTORY } from "./action-inventory";
+export type { ActionInventoryEntry } from "./action-coverage";
 export {
   buildAssistantToolCatalog,
   listAllAssistantToolNames,

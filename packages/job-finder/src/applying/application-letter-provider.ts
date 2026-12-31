@@ -75,14 +75,6 @@ export interface ApplicationLetterDependencies {
 export function createApplicationLetterProvider(
   dependencies: ApplicationLetterDependencies,
 ): ApplyLetterProvider {
-  type WrittenVersion = {
-    purpose: NonNullable<
-      Parameters<ApplyLetterProvider["provide"]>[0]["purpose"]
-    >;
-    version: number;
-    text: string;
-    renderedByType: Map<string, ApplyDocument>;
-  };
   const versionsByRequest = new Map<string, WrittenVersion>();
   const versionCounts = new Map<WrittenVersion["purpose"], number>();
   const latestByPurpose = new Map<WrittenVersion["purpose"], WrittenVersion>();
@@ -90,19 +82,12 @@ export function createApplicationLetterProvider(
   return {
     preference: dependencies.preference,
     provide: async (request) => {
-      const signal =
-        request.signal && dependencies.signal
-          ? AbortSignal.any([request.signal, dependencies.signal])
-          : (request.signal ?? dependencies.signal);
+      const signal = letterRequestSignal(request, dependencies);
       signal?.throwIfAborted();
-      const purpose = request.purpose ?? "cover_letter";
-      // A supporting statement answers other questions; a letter is the
-      // person's letter whether or not the request named its field.
-      const approvedText =
-        request.approvedText ??
-        (purpose !== "supporting_statement" && dependencies.approvedText?.trim()
-          ? dependencies.approvedText
-          : undefined);
+      const { purpose, approvedText } = describeLetterRequest(
+        request,
+        dependencies,
+      );
       const requestKey = `${purpose}\n${request.prompt.trim()}\n${approvedText ?? ""}`;
       let writtenVersion = versionsByRequest.get(requestKey) ?? null;
       if (!writtenVersion) {
@@ -110,28 +95,13 @@ export function createApplicationLetterProvider(
         try {
           written =
             approvedText ??
-            (await dependencies.writeLetter({
-              prompt: request.prompt,
-              purpose,
-              groundedIn: request.groundedIn,
-              language: request.language,
-              preference: dependencies.preference,
-              priorText: latestByPurpose.get(purpose)?.text ?? null,
-              ...(request.formControl
-                ? {
-                    formField: {
-                      question: request.formControl.question,
-                      ...(request.formControl.hint
-                        ? { hint: request.formControl.hint }
-                        : {}),
-                      ...(request.formControl.maxLength
-                        ? { maxLength: request.formControl.maxLength }
-                        : {}),
-                    },
-                  }
-                : {}),
-              ...(signal ? { signal } : {}),
-            }));
+            (await dependencies.writeLetter(
+              buildLetterWriteInput(request, dependencies, {
+                purpose,
+                signal,
+                latestByPurpose,
+              }),
+            ));
           signal?.throwIfAborted();
         } catch {
           return {
@@ -189,23 +159,113 @@ export function createApplicationLetterProvider(
         return { ok: true, text: writtenVersion.text, document: null };
       }
 
-      const purposeLabel = writtenVersion.purpose.replace(/_/gu, " ");
-      const document: ApplyDocument = {
-        id: `document_${writtenVersion.purpose}_${dependencies.application.jobId}_v${writtenVersion.version}_${typeKey}`,
-        fileName: rendered.fileName,
-        mimeType: rendered.mimeType,
-        // A version number counts letters written in this run; the letter
-        // the person approved is named as theirs, never "v1" again.
-        label: `${purposeLabel.charAt(0).toUpperCase()}${purposeLabel.slice(1)}${
-          approvedText !== undefined
-            ? " you approved"
-            : ` v${writtenVersion.version}`
-        }`,
-        kind: "cover_letter",
-        loadBytes: rendered.loadBytes,
-      };
+      const document = buildLetterDocument(
+        writtenVersion,
+        rendered,
+        dependencies,
+        { typeKey, approvedText },
+      );
       writtenVersion.renderedByType.set(typeKey, document);
       return { ok: true, text: writtenVersion.text, document };
     },
+  };
+}
+type WrittenVersion = {
+  purpose: NonNullable<
+    Parameters<ApplyLetterProvider["provide"]>[0]["purpose"]
+  >;
+  version: number;
+  text: string;
+  renderedByType: Map<string, ApplyDocument>;
+};
+
+type LetterRequest = Parameters<ApplyLetterProvider["provide"]>[0];
+
+function letterRequestSignal(
+  request: LetterRequest,
+  dependencies: ApplicationLetterDependencies,
+) {
+  const signal =
+    request.signal && dependencies.signal
+      ? AbortSignal.any([request.signal, dependencies.signal])
+      : (request.signal ?? dependencies.signal);
+  return signal;
+}
+
+function describeLetterRequest(
+  request: LetterRequest,
+  dependencies: ApplicationLetterDependencies,
+) {
+  const purpose = request.purpose ?? "cover_letter";
+  // A supporting statement answers other questions; a letter is the
+  // person's letter whether or not the request named its field.
+  const approvedText =
+    request.approvedText ??
+    (purpose !== "supporting_statement" && dependencies.approvedText?.trim()
+      ? dependencies.approvedText
+      : undefined);
+  return { purpose, approvedText };
+}
+
+function buildLetterWriteInput(
+  request: LetterRequest,
+  dependencies: ApplicationLetterDependencies,
+  {
+    purpose,
+    signal,
+    latestByPurpose,
+  }: {
+    purpose: WrittenVersion["purpose"];
+    signal: AbortSignal | undefined;
+    latestByPurpose: Map<WrittenVersion["purpose"], WrittenVersion>;
+  },
+): Parameters<ApplicationLetterDependencies["writeLetter"]>[0] {
+  return {
+    prompt: request.prompt,
+    purpose,
+    groundedIn: request.groundedIn,
+    language: request.language,
+    preference: dependencies.preference,
+    priorText: latestByPurpose.get(purpose)?.text ?? null,
+    ...(request.formControl
+      ? {
+          formField: {
+            question: request.formControl.question,
+            ...(request.formControl.hint
+              ? { hint: request.formControl.hint }
+              : {}),
+            ...(request.formControl.maxLength
+              ? { maxLength: request.formControl.maxLength }
+              : {}),
+          },
+        }
+      : {}),
+    ...(signal ? { signal } : {}),
+  };
+}
+
+function buildLetterDocument(
+  writtenVersion: WrittenVersion,
+  rendered: Extract<ApplicationLetterRenderResult, { ok: true }>,
+  dependencies: ApplicationLetterDependencies,
+  {
+    typeKey,
+    approvedText,
+  }: { typeKey: string; approvedText: LetterRequest["approvedText"] },
+): ApplyDocument {
+  const purposeLabel = writtenVersion.purpose.replace(/_/gu, " ");
+  return {
+    id: `document_${writtenVersion.purpose}_${dependencies.application.jobId}_v${writtenVersion.version}_${typeKey}`,
+    fileName: rendered.fileName,
+    mimeType: rendered.mimeType,
+    // A version number counts letters written in this run; the letter
+    // the person approved is named as theirs, never "v1" again.
+    label: `${purposeLabel.charAt(0).toUpperCase()}${purposeLabel.slice(1)}${
+      approvedText !== undefined
+        ? " you approved"
+        : ` v${writtenVersion.version}`
+    }`,
+    kind: "cover_letter",
+    loadBytes: rendered.loadBytes,
   };
 }

@@ -186,5 +186,13 @@ export function applicationDetailState(
   const outcome = applicationOutcomeBadge({ ...current, ...stop, row, work });
   // The record already links to Resume and Job posting when there is a send.
   const recordJumpsShown = Boolean(work && current.record?.sent);
-  return { ...current, ...stop, ...outcome, recordJumpsShown };
+  const hideActionNeededLine =
+    stop.handedToOwnBrowser && Boolean(row.workError?.trim());
+  return {
+    ...current,
+    ...stop,
+    ...outcome,
+    recordJumpsShown,
+    hideActionNeededLine,
+  };
 }

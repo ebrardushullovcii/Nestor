@@ -1,8 +1,8 @@
 import type { useToast } from "@renderer/components/ui/toast";
-import type { ShortlistQueue } from "./use-shortlist-queue";
+import type { ShortlistQueue } from "./list/use-shortlist-queue";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { describeError } from "./resume-command-error";
+import { describeError } from "./resume/resume-command-error";
 import { useAssistantListView } from "../lists/use-assistant-list-view";
 import { savedJobHref } from "../shared/job-finder-route-hrefs";
 import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";

@@ -1,9 +1,7 @@
 import type { SavedJobReview, TriageStage } from "@nestor/contracts";
-import { Button } from "@renderer/components/ui/button";
 import { describeFloor } from "./find-jobs-list";
-import { SummaryPart } from "./find-summary-part";
 
-export function renderFindScope(input: {
+export function describeFindScope(input: {
   scope: { matching: number; found: number; below: number; unscored: number };
   totalCapped: boolean;
   review: SavedJobReview | undefined;
@@ -12,68 +10,7 @@ export function renderFindScope(input: {
   floor: number | null;
   stage: TriageStage;
   belowFloorCapped: boolean | undefined;
-  chooseFloor: (floor: number | null) => void;
 }) {
-  const { scope, chooseFloor } = input;
-  const { matchingText, floorScope, scopeText, belowPart } =
-    describeFindScope(input);
-  const scopeParts = (parts: (string | null)[]) =>
-    parts
-      .filter((part): part is string => part !== null)
-      .map((part, index) => (
-        <SummaryPart first={index === 0} key={index}>
-          {part}
-        </SummaryPart>
-      ));
-  return (
-    <span className="contents tabular-nums" data-list-scope>
-      {floorScope && floorScope.unscored > 0 ? (
-        <>
-          <span className="hidden @lg/listbar:contents">
-            {scopeParts([
-              scopeText,
-              belowPart,
-              `${floorScope.unscored.toLocaleString()} not scored yet`,
-            ])}
-          </span>
-          {/* A narrow list says every part in short, so the parts still add
-                up to the total ("14 of 27 · 9 below · 4 unscored"). */}
-          <span className="contents @lg/listbar:hidden">
-            {scopeParts([
-              floorScope.ofAll
-                ? `${matchingText} of ${scope.found.toLocaleString()}`
-                : scopeText,
-              belowPart === null ? null : `${floorScope.belowText} below`,
-              `${floorScope.unscored.toLocaleString()} unscored`,
-            ])}
-          </span>
-        </>
-      ) : (
-        scopeParts([scopeText, belowPart])
-      )}
-      {floorScope && (floorScope.ofAll || floorScope.below > 0) ? (
-        <SummaryPart className="shrink-0">
-          <Button
-            className="px-0 font-medium underline-offset-2"
-            onClick={() => chooseFloor(null)}
-            size="xs"
-            type="button"
-            variant="link"
-          >
-            {/* A nearly empty list out of many found says how many
-                    "Show all" brings back. */}
-            {scope.matching <= 3 && scope.found > scope.matching
-              ? `Show all ${scope.found.toLocaleString()}`
-              : "Show all"}
-          </Button>
-        </SummaryPart>
-      ) : null}
-    </span>
-  );
-}
-function describeFindScope(
-  input: Omit<Parameters<typeof renderFindScope>[0], "chooseFloor">,
-) {
   const {
     scope,
     totalCapped,
@@ -99,14 +36,27 @@ function describeFindScope(
       ? scope.found - scope.matching
       : null;
   const floorScope = describeFloorScope(input, exactRest);
-  const scopeText = floorScope?.ofAll
-    ? `${matchingText} of ${scope.found.toLocaleString()} jobs`
-    : `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
+  const scopeText = `${matchingText} ${scope.matching === 1 ? "job" : "jobs"}`;
   const belowPart =
     floorScope && floorScope.below > 0 && floor !== null
       ? `${floorScope.belowText} below ${describeFloor(floor).toLowerCase()}${floorScope.belowIncludesUnscored ? " or not scored" : ""}`
       : null;
-  return { matchingText, floorScope, scopeText, belowPart };
+  const fitDetails = [
+    floorScope?.ofAll
+      ? `${matchingText} of ${scope.found.toLocaleString()} jobs`
+      : null,
+    belowPart,
+    floorScope && floorScope.unscored > 0
+      ? `${floorScope.unscored.toLocaleString()} not scored yet`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const showAll =
+    scope.matching <= 3 && scope.found > scope.matching
+      ? `Show all ${scope.found.toLocaleString()}`
+      : "Show all";
+  return { scopeText, fitDetails, showAll };
 }
 
 function describeFloorScope(

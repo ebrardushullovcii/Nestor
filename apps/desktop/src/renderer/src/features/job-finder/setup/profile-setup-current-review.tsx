@@ -1,5 +1,5 @@
-import { summarizeSavedSetupReviewValue } from "../profile/profile-setup-screen-helpers";
-import { ProfileSetupReviewQueueCard } from "../profile/profile-setup-screen-sections";
+import { summarizeSavedSetupReviewValue } from "../profile/setup/profile-setup-screen-helpers";
+import { ProfileSetupReviewQueueCard } from "../profile/setup/profile-setup-screen-sections";
 
 import type { ProfileSetupScreenProps } from "./profile-setup-props";
 import type { useSetupStepActions } from "./use-setup-step-actions";

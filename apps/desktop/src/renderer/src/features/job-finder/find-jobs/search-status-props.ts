@@ -6,5 +6,4 @@ export interface SearchStatusProps {
   noSites: boolean;
   onDismissError?: (() => void) | undefined;
   onRescoreMissingStale?: (() => void) | undefined;
-  className?: string;
 }

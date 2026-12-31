@@ -1,4 +1,4 @@
-import { collectVerifiedUploadReceipts } from "../applying/verified-upload-receipts";
+import { collectVerifiedUploadReceipts } from "../applying/collect-verified-upload-receipts";
 import { compactAfterPressObservations } from "@nestor/browser-agent";
 import {
   SubmissionOutcomeRecordSchema,

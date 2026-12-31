@@ -7,42 +7,19 @@ import {
   CandidateProfileSchema,
   type CandidateProfile,
 } from "@nestor/contracts";
-import {
-  areEquivalentEducationRecords,
-  areEquivalentCertificationReadings,
-  areEquivalentExperienceRecords,
-  scoreEducationRecordCompleteness,
-  scoreExperienceRecordCompleteness,
-} from "./resume-record-identity";
-import {
-  inferAdministrativeAreaCountry,
-  resolveCountryName,
-} from "../shared/location-normalization";
-import { normalizeText, uniqueStrings } from "../shared/shared";
+import { areEquivalentCertificationReadings } from "./resume-record-identity";
 
-const KNOWN_COUNTRY_LIKE_LOCATION_PARTS = new Set([
-  "kosovo",
-  "albania",
-  "germany",
-  "france",
-  "italy",
-  "spain",
-  "portugal",
-  "netherlands",
-  "belgium",
-  "switzerland",
-  "austria",
-  "uk",
-  "united kingdom",
-  "england",
-  "usa",
-  "united states",
-  "canada",
-  "australia",
-  "japan",
-  "india",
-  "singapore",
-]);
+import { uniqueStrings } from "../shared/shared";
+import {
+  normalizeRecordKey,
+  uniqueRecordId,
+  buildExtractionId,
+  safeStringArray,
+} from "./profile-record-merge-identity";
+export { buildExtractionId } from "./profile-record-merge-identity";
+export { parseLocationParts } from "./profile-import-location";
+export { mergeExperienceRecords } from "./profile-career-record-merge";
+export { mergeEducationRecords } from "./profile-career-record-merge";
 
 export function normalizeProfileBeforeSave(
   currentProfile: CandidateProfile,
@@ -74,110 +51,6 @@ export function normalizeProfileBeforeSave(
   });
 }
 
-export function buildExtractionId(
-  prefix: string,
-  index: number,
-  parts: ReadonlyArray<string | null | undefined>,
-): string {
-  const slug = parts
-    .map((part) => normalizeText(part ?? "").replaceAll(" ", "_"))
-    .filter(Boolean)
-    .join("_")
-    .slice(0, 48);
-
-  return `${prefix}_${slug || index + 1}`;
-}
-
-/**
- * An id no other card in the list already has. Ids are built from the
- * record's own words, so a card the person reworded (a split role keeps its
- * old id) and the resume's original reading of it used to get the same id,
- * and the Profile editor could no longer tell the two cards apart.
- */
-function uniqueRecordId(
-  records: ReadonlyArray<{ id: string }>,
-  id: string,
-): string {
-  const taken = new Set(records.map((record) => record.id));
-  if (!taken.has(id)) {
-    return id;
-  }
-  let suffix = 2;
-  while (taken.has(`${id}_${suffix}`)) {
-    suffix += 1;
-  }
-  return `${id}_${suffix}`;
-}
-
-function keepMostCompleteInPlace<TRecord>(
-  records: readonly TRecord[],
-  isSameRecord: (left: TRecord, right: TRecord) => boolean,
-  completeness: (record: TRecord) => number,
-): TRecord[] {
-  const kept: TRecord[] = [];
-  for (const record of records) {
-    const duplicateIndex = kept.findIndex((existing) =>
-      isSameRecord(existing, record),
-    );
-    if (duplicateIndex === -1) {
-      kept.push(record);
-      continue;
-    }
-    const existing = kept[duplicateIndex];
-    if (
-      existing !== undefined &&
-      completeness(record) > completeness(existing)
-    ) {
-      kept[duplicateIndex] = record;
-    }
-  }
-  return kept;
-}
-
-function normalizeRecordKey(
-  parts: ReadonlyArray<string | null | undefined>,
-): string {
-  return parts
-    .map((part) => normalizeText(part ?? ""))
-    .filter(Boolean)
-    .join("|");
-}
-
-function safeStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.flatMap((entry) =>
-    typeof entry === "string" && entry.trim().length > 0 ? [entry] : [],
-  );
-}
-
-function preferLongerText(
-  existing: string | null | undefined,
-  incoming: string | null | undefined,
-): string | null {
-  const current = existing?.trim() ?? "";
-  const next = incoming?.trim() ?? "";
-
-  if (!current) {
-    return next || null;
-  }
-
-  if (!next) {
-    return current;
-  }
-
-  return next.length > current.length ? next : current;
-}
-
-function mergeWorkModes(
-  existing: CandidateProfile["experiences"][number]["workMode"] | undefined,
-  incoming: CandidateProfile["experiences"][number]["workMode"] | undefined,
-): CandidateProfile["experiences"][number]["workMode"] {
-  return [...new Set([...(existing ?? []), ...(incoming ?? [])])];
-}
-
 function toValidUrlOrNull(value: string | null | undefined): string | null {
   if (!value) {
     return null;
@@ -188,247 +61,6 @@ function toValidUrlOrNull(value: string | null | undefined): string | null {
   } catch {
     return null;
   }
-}
-
-const POSTAL_CODE_SUFFIX_PATTERN =
-  /\s+(?:\d{5}(?:-\d{4})?|[A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d|\d{4,6})$/;
-
-/**
- * Removes a trailing postal code from an administrative-area token so an
- * imported line such as "Cedar Park, TX 78613" yields the region "TX" instead
- * of "TX 78613". The unsplit line stays available as the displayed location.
- */
-function stripPostalCodeSuffix(part: string | null | undefined): string | null {
-  if (!part) {
-    return part ?? null;
-  }
-
-  const stripped = part.replace(POSTAL_CODE_SUFFIX_PATTERN, "").trim();
-  return stripped.length > 0 ? stripped : part;
-}
-
-export function parseLocationParts(location: string | null | undefined): {
-  currentCity: string | null;
-  currentRegion: string | null;
-  currentCountry: string | null;
-} {
-  if (!location) {
-    return {
-      currentCity: null,
-      currentRegion: null,
-      currentCountry: null,
-    };
-  }
-
-  const parts = location
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-
-  if (parts.length === 0) {
-    return {
-      currentCity: null,
-      currentRegion: null,
-      currentCountry: null,
-    };
-  }
-
-  if (parts.length === 1) {
-    return {
-      currentCity: parts[0] ?? null,
-      currentRegion: null,
-      currentCountry: null,
-    };
-  }
-
-  if (parts.length === 2) {
-    const secondPart = parts[1] ?? "";
-    const normalizedSecondPart = secondPart.toLowerCase();
-    const region = stripPostalCodeSuffix(secondPart);
-    const administrativeCountry = inferAdministrativeAreaCountry([region]);
-
-    if (
-      KNOWN_COUNTRY_LIKE_LOCATION_PARTS.has(normalizedSecondPart) ||
-      (!administrativeCountry &&
-        normalizedSecondPart !== "georgia" &&
-        !/^[a-z]{2}$/i.test(normalizedSecondPart) &&
-        resolveCountryName(secondPart) !== null)
-    ) {
-      return {
-        currentCity: parts[0] ?? null,
-        currentRegion: null,
-        currentCountry: parts[1] ?? null,
-      };
-    }
-
-    return {
-      currentCity: parts[0] ?? null,
-      currentRegion: region,
-      currentCountry: administrativeCountry,
-    };
-  }
-
-  return {
-    currentCity: parts[0] ?? null,
-    currentRegion: stripPostalCodeSuffix(parts[1]),
-    currentCountry: parts[parts.length - 1] ?? null,
-  };
-}
-
-export function mergeExperienceRecords(
-  existing: CandidateProfile["experiences"],
-  extracted: ResumeProfileExtraction["experiences"],
-  options: { replaceAchievementsForRecordIds?: readonly string[] } = {},
-): CandidateProfile["experiences"] {
-  // Duplicate saved cards collapse into the more complete one, in the place
-  // the first of them held: sorting by completeness first reordered the
-  // person's whole work history on every import.
-  const merged = keepMostCompleteInPlace(
-    existing,
-    areEquivalentExperienceRecords,
-    scoreExperienceRecordCompleteness,
-  );
-
-  extracted.forEach((entry, index) => {
-    const key = normalizeRecordKey([
-      entry.companyName,
-      entry.title,
-      entry.startDate,
-    ]);
-    const matchIndex = merged.findIndex(
-      (existingEntry) =>
-        ("id" in entry && entry.id === existingEntry.id) ||
-        normalizeRecordKey([
-          existingEntry.companyName,
-          existingEntry.title,
-          existingEntry.startDate,
-        ]) === key ||
-        areEquivalentExperienceRecords(existingEntry, entry),
-    );
-    const match = matchIndex === -1 ? null : (merged[matchIndex] ?? null);
-    const nextEntry = {
-      id:
-        match?.id ??
-        uniqueRecordId(
-          merged,
-          buildExtractionId("experience", index, [
-            entry.companyName,
-            entry.title,
-            entry.startDate,
-          ]),
-        ),
-      companyName: entry.companyName ?? match?.companyName ?? null,
-      companyUrl: entry.companyUrl ?? match?.companyUrl ?? null,
-      title: entry.title ?? match?.title ?? null,
-      employmentType: entry.employmentType ?? match?.employmentType ?? null,
-      location: entry.location ?? match?.location ?? null,
-      workMode: mergeWorkModes(match?.workMode, entry.workMode),
-      startDate: entry.startDate ?? match?.startDate ?? null,
-      endDate: entry.endDate ?? match?.endDate ?? null,
-      isCurrent: entry.isCurrent,
-      isDraft:
-        !(entry.companyName ?? match?.companyName) &&
-        !(entry.title ?? match?.title),
-      summary: preferLongerText(match?.summary, entry.summary),
-      achievements:
-        match && options.replaceAchievementsForRecordIds?.includes(match.id)
-          ? uniqueStrings(safeStringArray(entry.achievements))
-          : uniqueStrings([
-              ...safeStringArray(match?.achievements),
-              ...safeStringArray(entry.achievements),
-            ]),
-      skills: uniqueStrings([
-        ...safeStringArray(match?.skills),
-        ...safeStringArray(entry.skills),
-      ]),
-      domainTags: uniqueStrings([
-        ...safeStringArray(match?.domainTags),
-        ...safeStringArray(entry.domainTags),
-      ]),
-      peopleManagementScope:
-        entry.peopleManagementScope ?? match?.peopleManagementScope ?? null,
-      ownershipScope: entry.ownershipScope ?? match?.ownershipScope ?? null,
-    };
-
-    if (matchIndex === -1) {
-      merged.push(nextEntry);
-      return;
-    }
-
-    merged.splice(matchIndex, 1, nextEntry);
-  });
-
-  return merged;
-}
-
-export function mergeEducationRecords(
-  existing: CandidateProfile["education"],
-  extracted: ResumeProfileExtraction["education"],
-): CandidateProfile["education"] {
-  const merged = keepMostCompleteInPlace(
-    existing,
-    areEquivalentEducationRecords,
-    scoreEducationRecordCompleteness,
-  );
-
-  // The identity rules need a school. A record without one (a degree read
-  // without its school) still matches the very same reading on re-import.
-  const sameReading = (
-    left: CandidateProfile["education"][number],
-    right: ResumeProfileExtraction["education"][number],
-  ) => {
-    const key = (record: typeof left | typeof right) =>
-      [
-        record.schoolName,
-        record.degree,
-        record.fieldOfStudy,
-        record.startDate,
-        record.endDate,
-      ]
-        .map((part) => normalizeText(part ?? ""))
-        .join("|");
-    return (
-      Boolean(left.degree || left.fieldOfStudy) && key(left) === key(right)
-    );
-  };
-
-  extracted.forEach((entry, index) => {
-    const matchIndex = merged.findIndex(
-      (existingEntry) =>
-        areEquivalentEducationRecords(existingEntry, entry) ||
-        sameReading(existingEntry, entry),
-    );
-    const match = matchIndex === -1 ? null : (merged[matchIndex] ?? null);
-    const nextEntry = {
-      id:
-        match?.id ??
-        uniqueRecordId(
-          merged,
-          buildExtractionId("education", index, [
-            entry.schoolName,
-            entry.degree,
-            entry.startDate,
-          ]),
-        ),
-      schoolName: entry.schoolName ?? match?.schoolName ?? null,
-      degree: entry.degree ?? match?.degree ?? null,
-      fieldOfStudy: preferLongerText(match?.fieldOfStudy, entry.fieldOfStudy),
-      location: entry.location ?? match?.location ?? null,
-      startDate: entry.startDate ?? match?.startDate ?? null,
-      endDate: entry.endDate ?? match?.endDate ?? null,
-      isDraft: !(entry.schoolName ?? match?.schoolName),
-      summary: preferLongerText(match?.summary, entry.summary),
-    };
-
-    if (matchIndex === -1) {
-      merged.push(nextEntry);
-      return;
-    }
-
-    merged.splice(matchIndex, 1, nextEntry);
-  });
-
-  return merged;
 }
 
 /**
@@ -497,11 +129,7 @@ export function mergeCertificationRecords(
           ]),
         ),
       name,
-      issuer: entry.issuer ?? match?.issuer ?? null,
-      issueDate: entry.issueDate ?? match?.issueDate ?? null,
-      expiryDate: entry.expiryDate ?? match?.expiryDate ?? null,
-      credentialUrl:
-        toValidUrlOrNull(entry.credentialUrl) ?? match?.credentialUrl ?? null,
+      ...mergeCertificationFields(entry, match),
       isDraft: !name,
     };
     if (matchIndex === -1) {
@@ -585,17 +213,7 @@ export function mergeProjectRecords(
           buildExtractionId("project", index, [entry.name, entry.role]),
         ),
       name: entry.name,
-      projectType: entry.projectType ?? match?.projectType ?? null,
-      summary: entry.summary ?? match?.summary ?? null,
-      role: entry.role ?? match?.role ?? null,
-      skills: uniqueStrings([
-        ...safeStringArray(match?.skills),
-        ...safeStringArray(entry.skills),
-      ]),
-      outcome: entry.outcome ?? match?.outcome ?? null,
-      projectUrl: entry.projectUrl ?? match?.projectUrl ?? null,
-      repositoryUrl: entry.repositoryUrl ?? match?.repositoryUrl ?? null,
-      caseStudyUrl: entry.caseStudyUrl ?? match?.caseStudyUrl ?? null,
+      ...mergeProjectFields(entry, match),
     };
     if (matchIndex === -1) {
       claimed.add(next.length);
@@ -652,4 +270,45 @@ export function mergeLanguageRecords(
   });
 
   return next;
+}
+
+function mergeCertificationFields(
+  entry: ResumeProfileExtraction["certifications"][number],
+  match: CandidateProfile["certifications"][number] | null,
+) {
+  return {
+    issuer: entry.issuer ?? match?.issuer ?? null,
+    issueDate: entry.issueDate ?? match?.issueDate ?? null,
+    expiryDate: entry.expiryDate ?? match?.expiryDate ?? null,
+    credentialUrl:
+      toValidUrlOrNull(entry.credentialUrl) ?? match?.credentialUrl ?? null,
+  };
+}
+
+function mergeProjectFields(
+  entry: ResumeProfileExtraction["projects"][number],
+  match: CandidateProfile["projects"][number] | null,
+) {
+  return {
+    projectType: entry.projectType ?? match?.projectType ?? null,
+    summary: entry.summary ?? match?.summary ?? null,
+    role: entry.role ?? match?.role ?? null,
+    skills: uniqueStrings([
+      ...safeStringArray(match?.skills),
+      ...safeStringArray(entry.skills),
+    ]),
+    outcome: entry.outcome ?? match?.outcome ?? null,
+    ...mergeProjectLinks(entry, match),
+  };
+}
+
+function mergeProjectLinks(
+  entry: ResumeProfileExtraction["projects"][number],
+  match: CandidateProfile["projects"][number] | null,
+) {
+  return {
+    projectUrl: entry.projectUrl ?? match?.projectUrl ?? null,
+    repositoryUrl: entry.repositoryUrl ?? match?.repositoryUrl ?? null,
+    caseStudyUrl: entry.caseStudyUrl ?? match?.caseStudyUrl ?? null,
+  };
 }

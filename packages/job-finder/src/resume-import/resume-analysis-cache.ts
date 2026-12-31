@@ -294,15 +294,10 @@ export async function readResumeSourceHistory(
     // this file, so it always joins the history a fresh reading is checked
     // against.
     if (
-      sameBytes &&
-      !candidates.some(hasDocumentIdentityHold) &&
-      sameText &&
-      input.identity &&
-      resumeAnalysisSourceIdentitiesMatch(
-        run.analysisCacheIdentity,
-        input.identity,
-      ) &&
-      isReusableCompletedImportRun(run, input.identity)
+      canReuseHistoryAnalysis(run, candidates, input.identity, {
+        sameBytes,
+        sameText,
+      })
     ) {
       return {
         cachedAnalysis: { run, bundle, candidates },
@@ -355,4 +350,20 @@ export function cloneCachedResumeAnalysisArtifacts(input: {
   );
 
   return { bundle, candidates };
+}
+
+function canReuseHistoryAnalysis(
+  run: ResumeImportRun,
+  candidates: readonly ResumeImportFieldCandidate[],
+  identity: ResumeAnalysisCacheIdentity | null,
+  { sameBytes, sameText }: { sameBytes: boolean; sameText: boolean },
+) {
+  return (
+    sameBytes &&
+    !candidates.some(hasDocumentIdentityHold) &&
+    sameText &&
+    identity &&
+    resumeAnalysisSourceIdentitiesMatch(run.analysisCacheIdentity, identity) &&
+    isReusableCompletedImportRun(run, identity)
+  );
 }

@@ -1,3 +1,4 @@
+import { composeSourceDebugInstructions } from "./source-debug-instructions";
 import type { SourceDebugPhasePorts } from "./source-debug-run-state";
 import {
   type SourceDebugPhase,
@@ -8,7 +9,6 @@ import {
   buildSourceDebugPhasePacket,
   deriveSourceDebugStartingUrls,
   getSourceDebugTargetJobCount,
-  composeSourceDebugInstructions,
 } from "./workspace-service-helpers";
 import { uniqueStrings } from "../shared/shared";
 import { discoveryAdapters, DEFAULT_ROLE } from "../shared/workspace-defaults";
@@ -130,13 +130,13 @@ export function sourceDebugBrowserRequest(
       targetUrl.hostname,
       ...phaseStartingUrls.map((url) => new URL(url).hostname),
     ]),
-    siteInstructions: composeSourceDebugInstructions(
-      normalizedTarget,
+    siteInstructions: composeSourceDebugInstructions({
+      target: normalizedTarget,
       adapter,
       phase,
-      phaseInstructionArtifact,
+      instructionArtifact: phaseInstructionArtifact,
       phasePacket,
-    ),
+    }),
     toolUsageNotes: uniqueStrings([
       ...adapter.toolUsageNotes,
       "Prefer concise, high-confidence evidence over broad exploration.",

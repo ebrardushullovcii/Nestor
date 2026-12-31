@@ -1,4 +1,4 @@
-import type { collectVerifiedUploadReceipts } from "../applying/verified-upload-receipts";
+import type { collectVerifiedUploadReceipts } from "../applying/collect-verified-upload-receipts";
 import { isWaitingSendOutcome } from "./uncertain-send-settlement";
 import { stripPreparedSnapshotCheckpoints } from "../applying/prepared-application-snapshot";
 import type { compactAfterPressObservations } from "@nestor/browser-agent";

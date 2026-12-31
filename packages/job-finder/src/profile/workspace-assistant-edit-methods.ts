@@ -107,7 +107,7 @@ function labelFromPath(
   return base;
 }
 
-export function createWorkspaceAssistantEditMethods(input: {
+type AssistantEditInput = {
   ctx: ProfileContext;
   applyAssistantProfilePatchGroup: (
     patchGroup: ReturnType<typeof ProfileCopilotPatchGroupSchema.parse>,
@@ -115,81 +115,10 @@ export function createWorkspaceAssistantEditMethods(input: {
   ) => Promise<AppliedProfilePatchGroup>;
   commitResumeApplicationMode: (mode: ResumeApplicationMode) => Promise<void>;
   saveSettings: (settings: JobFinderSettings) => Promise<unknown>;
-}) {
-  const { ctx } = input;
+};
 
-  async function applyAssistantProfileOperations(request: {
-    operations: readonly ProfileCopilotPatchOperation[];
-    summary: string;
-    messageId: string | null;
-  }): Promise<AssistantProfileEditResult> {
-    const patchGroup = ProfileCopilotPatchGroupSchema.parse({
-      id: createUniqueId("assistant_patch_group"),
-      summary: request.summary,
-      applyMode: "applied",
-      operations: request.operations,
-      createdAt: new Date().toISOString(),
-    });
-    const approvedBefore = ctx.approvedResumeJobIds?.() ?? [];
-    const applied = await input.applyAssistantProfilePatchGroup(patchGroup, {
-      messageId: request.messageId,
-      reason: `Assistant change: ${request.summary}`,
-    });
-    const changes: AssistantEditChange[] = [];
-    const profileEntries = diffValues(
-      applied.profileBefore,
-      applied.profileAfter,
-      { labelFor: labelFromPath },
-    );
-    if (profileEntries.length > 0) {
-      changes.push({
-        target: "profile",
-        targetId: null,
-        entries: profileEntries,
-      });
-    }
-    const preferenceEntries = diffValues(
-      applied.searchPreferencesBefore,
-      applied.searchPreferencesAfter,
-      { labelFor: labelFromPath },
-    );
-    if (preferenceEntries.length > 0) {
-      changes.push({
-        target: "search_preferences",
-        targetId: null,
-        entries: preferenceEntries,
-      });
-    }
-    if (
-      applied.resumeApplicationMode &&
-      applied.resumeApplicationMode.before !==
-        applied.resumeApplicationMode.after
-    ) {
-      changes.push({
-        target: "settings",
-        targetId: null,
-        entries: [
-          {
-            path: ["resumeApplicationMode"],
-            kind: "set",
-            ...(applied.resumeApplicationMode.before === null
-              ? {}
-              : { before: applied.resumeApplicationMode.before }),
-            after: applied.resumeApplicationMode.after,
-            index: null,
-            label: "Resume level",
-          },
-        ],
-      });
-    }
-    // The job store sends a resume back for review in the same write that
-    // changes a fact it was built on.
-    const approvedAfter = new Set(ctx.approvedResumeJobIds?.() ?? []);
-    const invalidatedApprovedResumeJobIds = approvedBefore.filter(
-      (jobId) => !approvedAfter.has(jobId),
-    );
-    return { changes, invalidatedApprovedResumeJobIds };
-  }
+export function createWorkspaceAssistantEditMethods(input: AssistantEditInput) {
+  const { ctx } = input;
 
   /**
    * Undoes exactly one assistant change to the profile and preferences,
@@ -286,8 +215,86 @@ export function createWorkspaceAssistantEditMethods(input: {
   }
 
   return {
-    applyAssistantProfileOperations,
+    applyAssistantProfileOperations: createAssistantProfileOperations(input),
     undoAssistantProfileChange,
     undoAssistantSettingsChange,
+  };
+}
+
+function createAssistantProfileOperations(
+  input: Pick<AssistantEditInput, "ctx" | "applyAssistantProfilePatchGroup">,
+) {
+  const { ctx } = input;
+  return async function applyAssistantProfileOperations(request: {
+    operations: readonly ProfileCopilotPatchOperation[];
+    summary: string;
+    messageId: string | null;
+  }): Promise<AssistantProfileEditResult> {
+    const patchGroup = ProfileCopilotPatchGroupSchema.parse({
+      id: createUniqueId("assistant_patch_group"),
+      summary: request.summary,
+      applyMode: "applied",
+      operations: request.operations,
+      createdAt: new Date().toISOString(),
+    });
+    const approvedBefore = ctx.approvedResumeJobIds?.() ?? [];
+    const applied = await input.applyAssistantProfilePatchGroup(patchGroup, {
+      messageId: request.messageId,
+      reason: `Assistant change: ${request.summary}`,
+    });
+    const changes: AssistantEditChange[] = [];
+    const profileEntries = diffValues(
+      applied.profileBefore,
+      applied.profileAfter,
+      { labelFor: labelFromPath },
+    );
+    if (profileEntries.length > 0) {
+      changes.push({
+        target: "profile",
+        targetId: null,
+        entries: profileEntries,
+      });
+    }
+    const preferenceEntries = diffValues(
+      applied.searchPreferencesBefore,
+      applied.searchPreferencesAfter,
+      { labelFor: labelFromPath },
+    );
+    if (preferenceEntries.length > 0) {
+      changes.push({
+        target: "search_preferences",
+        targetId: null,
+        entries: preferenceEntries,
+      });
+    }
+    if (
+      applied.resumeApplicationMode &&
+      applied.resumeApplicationMode.before !==
+        applied.resumeApplicationMode.after
+    ) {
+      changes.push({
+        target: "settings",
+        targetId: null,
+        entries: [
+          {
+            path: ["resumeApplicationMode"],
+            kind: "set",
+            ...(applied.resumeApplicationMode.before === null
+              ? {}
+              : { before: applied.resumeApplicationMode.before }),
+            after: applied.resumeApplicationMode.after,
+            index: null,
+            label: "Resume level",
+          },
+        ],
+      });
+    }
+    // The job store sends a resume back for review in the same write that
+    // changes a fact it was built on.
+    const approvedAfter = new Set(ctx.approvedResumeJobIds?.() ?? []);
+    const invalidatedApprovedResumeJobIds = approvedBefore.filter(
+      (jobId) => !approvedAfter.has(jobId),
+    );
+    return { changes, invalidatedApprovedResumeJobIds };
   };
 }

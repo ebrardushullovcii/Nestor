@@ -1,5 +1,5 @@
 import { WaitingQuestionSchema } from "@nestor/contracts";
-import { reviewedAnswerError } from "../needs-you/reviewed-answer-error";
+import { reviewedAnswerError } from "../needs-you/answers/reviewed-answer-error";
 import { describeFailure } from "../shared/describe-failure";
 
 import type { useAnswerReview, useReviewedAnswers } from "./use-answer-review";

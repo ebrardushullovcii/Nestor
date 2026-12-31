@@ -13,7 +13,7 @@ import { cn } from "@renderer/lib/cn";
 import { ActionMenu } from "../shared/action-menu";
 import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
 
-export type Tone = "positive" | "warning" | "neutral" | "danger";
+type Tone = "positive" | "warning" | "neutral" | "danger";
 export type Feedback = { tone: Tone; text: string } | null;
 
 const STATUS_DOT_CLASS: Record<Tone, string> = {

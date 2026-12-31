@@ -11,7 +11,7 @@ import {
   createSearchPreferencesEditorValues,
   type ProfileEditorValues,
   type SearchPreferencesEditorValues,
-} from "../profile/profile-editor";
+} from "../profile/editing/profile-editor";
 import { useSetupBackgroundNotice } from "./use-setup-background-notice";
 import { useSetupDraftEdits } from "./use-setup-draft-edits";
 import { useSetupFieldArrays } from "./use-setup-field-arrays";

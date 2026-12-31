@@ -1,4 +1,7 @@
-import type { FitCompanyApplicationHistory, JobDetail } from "@nestor/contracts";
+import type {
+  FitCompanyApplicationHistory,
+  JobDetail,
+} from "@nestor/contracts";
 import {
   expiredPostingDeadlineDate,
   fitInputFingerprint,
@@ -28,6 +31,10 @@ export function isFactuallyStaleDailyCandidate(
     const scoredDate = job.fit?.scoredAt?.slice(0, 10) ?? null;
     if (!scoredDate || scoredDate <= expiredDeadline) return true;
   }
+  return hasNewerAvailabilityEvidence(job);
+}
+
+function hasNewerAvailabilityEvidence(job: JobDetail): boolean {
   const scoredAtMs = job.fit?.scoredAt ? Date.parse(job.fit.scoredAt) : NaN;
   const availabilityTimestamps = [
     job.facts.atsAvailabilityEvidence?.observedAt,

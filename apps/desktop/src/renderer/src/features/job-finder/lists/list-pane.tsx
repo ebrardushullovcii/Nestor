@@ -122,6 +122,14 @@ export function ListPane<Row extends { id: number }>(
           </div>
         ) : null}
         <ListStatusBar props={props} status={status} barFocus={barFocus} />
+        {props.noticeAfterSummary ? (
+          <div
+            className="shrink-0 border-b border-(--surface-panel-border) px-3 py-1"
+            data-list-notice
+          >
+            {props.noticeAfterSummary}
+          </div>
+        ) : null}
         {/* The first row starts at scroll offset zero. Keep fixed content
             outside the viewport measured by the virtualizer and scrollbar. */}
         {props.error && props.onRetry && !showEmpty && !showSkeleton ? (

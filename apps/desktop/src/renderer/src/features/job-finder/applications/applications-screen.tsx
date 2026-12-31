@@ -1,3 +1,12 @@
+import { Button } from "@renderer/components/ui/button";
+import { plural } from "../lists";
+import { NO_FILTER } from "./application-list-filter";
+import { ApplicationStageTabs } from "./application-stage-filters";
+import {
+  ApplicationFilterMenu,
+  ApplicationFilterSummary,
+} from "./application-filter-tools";
+import { ApplicationsListToolbar } from "./applications-list-toolbar";
 import { useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useToast } from "@renderer/components/ui/toast";
@@ -39,10 +48,7 @@ import {
   useApplicationsSelectionEffects,
 } from "./use-applications-selection";
 import { useApplicationsListInteractions } from "./use-applications-list-interactions";
-import {
-  useApplicationsFilters,
-  useSavedApplicationViews,
-} from "./use-applications-filters";
+import { useSavedApplicationViews } from "./use-applications-filters";
 
 /** Applications in the list or board, with the same details beside either view. */
 export function ApplicationsScreen() {
@@ -89,11 +95,17 @@ export function ApplicationsScreen() {
     selectionState,
     setStatus,
   );
-  const { toolbar, filters } = useApplicationsFilters(
-    view,
-    list,
-    { ...side, ...saved },
-    interactions.visibleGroups,
+  const chrome = { ...side, ...saved };
+  const toolbar = (
+    <ApplicationsListToolbar
+      view={view}
+      filters={
+        <ApplicationFilterMenu view={view} model={list} chrome={chrome} />
+      }
+    />
+  );
+  const summary = (
+    <ApplicationFilterSummary view={view} model={list} chrome={chrome} />
   );
   const { handleFilterCompany } = useCompanyFilter({
     setFilter: view.setFilter,
@@ -106,6 +118,7 @@ export function ApplicationsScreen() {
     handleFilterCompany,
   });
   const { exportCsv } = applicationExport({ query: model.query, showToast });
+  const followUp = followUpNotice(view, side.dueCount);
   const board = view.prefs.layout === "board";
 
   return (
@@ -123,9 +136,27 @@ export function ApplicationsScreen() {
           replies={replies}
           selectionState={selectionState}
           rows={interactions.rows}
-          counts={{ ...counts, dueCount: side.dueCount }}
+          hasSentApplications={counts.hasSentApplications}
           headerRef={headerRef}
-          filters={filters}
+          tabs={
+            <ApplicationStageTabs
+              view={view}
+              counts={counts.stageCounts}
+              known={model.list.countsKnown}
+              total={counts.total}
+              archivedCount={archivedCount}
+            />
+          }
+          saved={saved}
+          below={
+            board ? (
+              <>
+                {toolbar}
+                {summary}
+                {followUp}
+              </>
+            ) : null
+          }
           exportCsv={exportCsv}
         />
       }
@@ -153,8 +184,39 @@ export function ApplicationsScreen() {
           tracker={{ setArchived, setStatus }}
           details={details}
           toolbar={toolbar}
+          summary={summary}
+          followUp={followUp}
         />
       )}
     </LockedScreenLayout>
+  );
+}
+
+function followUpNotice(
+  view: ReturnType<typeof useApplicationsView>,
+  dueCount: number,
+) {
+  if (dueCount === 0 || view.filter.due) return null;
+  const applications = plural(dueCount, "application");
+  return (
+    <div className="flex items-center gap-2 text-(length:--text-small)">
+      <span
+        aria-hidden
+        className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
+      />
+      <span className="min-w-0 flex-1">
+        {applications} {dueCount === 1 ? "is" : "are"} due a follow-up
+      </span>
+      <Button
+        onClick={() =>
+          view.setFilter({ ...NO_FILTER, due: true, sort: "next" })
+        }
+        size="toolbar"
+        title={`Follow up on ${applications}`}
+        variant="ghost"
+      >
+        Follow up
+      </Button>
+    </div>
   );
 }

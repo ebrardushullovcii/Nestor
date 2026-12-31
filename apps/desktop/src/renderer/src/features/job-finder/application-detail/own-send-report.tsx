@@ -66,12 +66,12 @@ export async function undoOwnSend(
  * announces both, so the pane reads the application again.
  */
 export function useOwnSendUndo(
-  details: ApplicationDetails,
+  details: ApplicationDetails | null,
   sent: boolean,
   trackerStatus: TrackerStatus | undefined,
 ): boolean {
   const [undoable, setUndoable] = useState<number | null>(null);
-  const { id } = details.application;
+  const id = details?.application.id;
   // Each question to the store is numbered. One still on its way is never
   // dropped because the application was read again, and an answer that
   // lands late never replaces a newer one. The last answer stays up
@@ -81,7 +81,7 @@ export function useOwnSendUndo(
   const answered = useRef(0);
   useEffect(() => {
     const question = ++asked.current;
-    if (!sent) {
+    if (!sent || id === undefined) {
       answered.current = question;
       setUndoable(null);
       return;

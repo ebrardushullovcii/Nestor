@@ -72,24 +72,7 @@ function describeLegacyFormQuestion(
       question.answerOptions.map((value) => value.trim()).filter(Boolean),
     ),
   ];
-  // A Yes/No checkbox group still takes the list of ticked options.
-  const yesNo =
-    question.answerControlType !== "multi_choice" &&
-    options.length === 2 &&
-    options.some((v) => /^yes$/iu.test(v)) &&
-    options.some((v) => /^no$/iu.test(v));
-  const input: RequestNeedsYouInput["input"] =
-    yesNo || question.answerControlType === "boolean"
-      ? "boolean"
-      : question.inputConstraints?.type === "number"
-        ? "number"
-        : question.answerControlType === "file"
-          ? "file"
-          : options.length > 0
-            ? question.answerControlType === "multi_choice"
-              ? "multi_choice"
-              : "choice"
-            : "text";
+  const { input, yesNo } = describeLegacyQuestionInput(question, options);
   const format =
     input === "choice" || input === "multi_choice"
       ? `${input}:${options.map(normalize).sort().join("|")}`
@@ -252,4 +235,29 @@ export function toKnownFormAnswer(
         }
       : {}),
   };
+}
+
+function describeLegacyQuestionInput(
+  question: FormQuestion,
+  options: string[],
+) {
+  // A Yes/No checkbox group still takes the list of ticked options.
+  const yesNo =
+    question.answerControlType !== "multi_choice" &&
+    options.length === 2 &&
+    options.some((v) => /^yes$/iu.test(v)) &&
+    options.some((v) => /^no$/iu.test(v));
+  const input: RequestNeedsYouInput["input"] =
+    yesNo || question.answerControlType === "boolean"
+      ? "boolean"
+      : question.inputConstraints?.type === "number"
+        ? "number"
+        : question.answerControlType === "file"
+          ? "file"
+          : options.length > 0
+            ? question.answerControlType === "multi_choice"
+              ? "multi_choice"
+              : "choice"
+            : "text";
+  return { input, yesNo };
 }

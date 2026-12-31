@@ -28,7 +28,7 @@ export function useApplicationsListInteractions(
   setStatus: ReturnType<typeof useSetStatus>,
 ) {
   const { filter, prefs } = view;
-  const { list, groupId, stageCounts } = model;
+  const { list, groupId } = model;
   const { setActiveId, listSheet, latest, selection, toggle } = state;
   const [moving, setMoving] = useState(false);
   const selectedCount = countSelected(selection, list.total);
@@ -36,12 +36,10 @@ export function useApplicationsListInteractions(
   const showColumns = prefs.columns;
   const {
     showQuickNoReply,
-    visibleGroups,
     showBulkMarkNoReply,
     showBulkArchive,
     showBulkMove,
   } = applicationSelectionActions({
-    stageCounts,
     filter,
     selecting,
     groupId,
@@ -91,6 +89,5 @@ export function useApplicationsListInteractions(
       showColumns,
       showQuickNoReply,
     },
-    visibleGroups,
   };
 }

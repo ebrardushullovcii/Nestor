@@ -68,12 +68,18 @@ function mergeExperienceBullets(input: {
         ? sourceKey
         : `${input.entryId}_bullet_${index + 1}`;
     assignedIds.add(id);
-    const bullet = createBullet(id, text, input.updatedAt, input.origin, [
-      ...input.sharedRefs,
-      ...refs.map((source) =>
-        createSourceRef("profile", source.id, source.text),
-      ),
-    ]);
+    const bullet = createBullet({
+      id,
+      text,
+      updatedAt: input.updatedAt,
+      origin: input.origin,
+      sourceRefs: [
+        ...input.sharedRefs,
+        ...refs.map((source) =>
+          createSourceRef("profile", source.id, source.text),
+        ),
+      ],
+    });
     return shownCount > 0 && index >= shownCount
       ? { ...bullet, included: false }
       : bullet;

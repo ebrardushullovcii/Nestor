@@ -7,6 +7,7 @@ import { formatSentClause, type ActionNeeded } from "./action-needed";
 export function ActionNeededLine(props: {
   line: ActionNeeded;
   parked?: boolean;
+  compact?: boolean;
 }) {
   const { line } = props;
   const sentClause = line.sent === null ? null : formatSentClause(line.sent);
@@ -19,7 +20,7 @@ export function ActionNeededLine(props: {
         {props.parked ? "Parked" : "Action needed"} — {line.site}:
       </span>{" "}
       {line.action}
-      {line.done === null ? null : (
+      {props.compact || line.done === null ? null : (
         <>
           {" "}
           <span className="font-medium">Done so far:</span> {line.done}

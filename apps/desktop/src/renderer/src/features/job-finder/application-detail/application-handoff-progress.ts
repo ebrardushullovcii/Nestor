@@ -79,17 +79,17 @@ export function sentStatus(details: ApplicationDetails): string {
 
 /**
  * Formats the delivery clause for a handoff line without printing a
- * contradictory "Sent: no application send recorded." prefix when nothing was
+ * contradictory "Sent: not recorded as sent." prefix when nothing was
  * sent.
  */
 export function formatSentClause(sent: string): {
   label: string | null;
   text: string;
 } {
-  if (/^no application send recorded\b/u.test(sent)) {
+  if (/^not recorded as sent\b/u.test(sent)) {
     return {
       label: null,
-      text: `No${sent.slice(2)}`,
+      text: `Not${sent.slice(3)}`,
     };
   }
   if (/^no, the application was not sent\b/u.test(sent)) {
@@ -106,8 +106,8 @@ export function formatSentClause(sent: string): {
 
 function unrecordedSendStatus(card: ApplicationDetails["reviewCard"]): string {
   if (card?.intermediateSaved)
-    return "no application send recorded. The site saved some answers or files while Nestor filled the form.";
+    return "not recorded as sent. The site saved some answers or files while Nestor filled the form.";
   if (card)
-    return "no application send recorded. Whether the site saved answers on its own is not verified.";
-  return "no application send recorded.";
+    return "not recorded as sent. The site may have kept some of the answers.";
+  return "not recorded as sent.";
 }

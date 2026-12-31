@@ -75,136 +75,185 @@ export function promoteGroundedSharedMemoryCandidates(
       }),
   );
 
-  return candidates.map((candidate) => {
-    // A story or self-introduction identical to the summary is dropped
-    // even when reconciliation already applied it into the empty field:
-    // the summary itself lands in Professional summary, and copying the
-    // same paragraph into a second field leaves two copies to edit.
-    if (
-      (candidate.resolution === "needs_review" ||
-        candidate.resolution === "auto_applied") &&
-      typeof candidate.value === "string" &&
-      summaryValues.has(normalizeText(candidate.value)) &&
-      ((candidate.target.section === "narrative" &&
-        candidate.target.key === "professionalStory") ||
-        (candidate.target.section === "answer_bank" &&
-          candidate.target.key === "selfIntroduction"))
-    ) {
-      return {
-        ...candidate,
-        resolution: "rejected" as const,
-        resolutionReason: "redundant_with_professional_summary",
-        resolvedAt: new Date().toISOString(),
-      };
-    }
+  return candidates.map((candidate) =>
+    promoteSharedMemoryCandidate(candidate, {
+      summaryValues,
+      emailValues,
+      phoneValues,
+      groundedLinkUrls,
+    }),
+  );
+}
 
-    // A value held because it differs from what the person already saved
-    // (for example a phone they corrected after the first reading) stays
-    // theirs to settle; matching the resume does not overrule their edit.
-    if (
-      candidate.resolution !== "needs_review" ||
-      isHeldAgainstSavedProfile(candidate)
-    ) {
-      return candidate;
-    }
+function rejectDuplicateSummary(
+  candidate: ResumeImportFieldCandidate,
+  summaryValues: ReadonlySet<string>,
+): ResumeImportFieldCandidate | undefined {
+  // A story or self-introduction identical to the summary is dropped
+  // even when reconciliation already applied it into the empty field:
+  // the summary itself lands in Professional summary, and copying the
+  // same paragraph into a second field leaves two copies to edit.
+  if (
+    (candidate.resolution === "needs_review" ||
+      candidate.resolution === "auto_applied") &&
+    typeof candidate.value === "string" &&
+    summaryValues.has(normalizeText(candidate.value)) &&
+    ((candidate.target.section === "narrative" &&
+      candidate.target.key === "professionalStory") ||
+      (candidate.target.section === "answer_bank" &&
+        candidate.target.key === "selfIntroduction"))
+  ) {
+    return {
+      ...candidate,
+      resolution: "rejected" as const,
+      resolutionReason: "redundant_with_professional_summary",
+      resolvedAt: new Date().toISOString(),
+    };
+  }
+}
 
-    if (
-      candidate.target.section === "narrative" &&
-      candidate.target.key === "professionalStory" &&
-      typeof candidate.value === "string" &&
-      (summaryValues.has(normalizeText(candidate.value)) ||
-        (candidate.confidence >= 0.9 &&
-          typeof candidate.evidenceText === "string" &&
-          summaryValues.has(normalizeText(candidate.evidenceText))))
-    ) {
-      // The resume summary already lands in the professional summary, which is
-      // the field resumes read. Copying the identical paragraph into the
-      // professional story too left the user editing one summary in three
-      // places, so an identical value is dropped instead of duplicated.
-      return {
-        ...candidate,
-        resolution: "rejected",
-        resolutionReason: "redundant_with_professional_summary",
-        resolvedAt: new Date().toISOString(),
-      };
-    }
+function promoteSharedMemoryCandidate(
+  candidate: ResumeImportFieldCandidate,
+  {
+    summaryValues,
+    emailValues,
+    phoneValues,
+    groundedLinkUrls,
+  }: {
+    summaryValues: ReadonlySet<string>;
+    emailValues: ReadonlySet<string>;
+    phoneValues: ReadonlySet<string>;
+    groundedLinkUrls: ReadonlySet<string>;
+  },
+): ResumeImportFieldCandidate {
+  const duplicate = rejectDuplicateSummary(candidate, summaryValues);
+  if (duplicate) return duplicate;
 
-    if (
-      candidate.target.section === "answer_bank" &&
-      candidate.target.key === "selfIntroduction" &&
-      typeof candidate.value === "string" &&
-      summaryValues.has(normalizeText(candidate.value))
-    ) {
-      // "How would you introduce yourself?" is a spoken answer that goes into
-      // application forms. Pre-filling it with the written resume paragraph
-      // put text the user was told to rewrite into their applications. Setup
-      // offers the summary as a one-click suggestion instead, so the
-      // identical paragraph is dropped rather than silently applied.
-      return {
-        ...candidate,
-        resolution: "rejected",
-        resolutionReason: "redundant_with_professional_summary",
-        resolvedAt: new Date().toISOString(),
-      };
-    }
-
-    if (
-      candidate.target.section === "application_identity" &&
-      candidate.target.key === "preferredEmail" &&
-      typeof candidate.value === "string" &&
-      emailValues.has(normalizeText(candidate.value))
-    ) {
-      return {
-        ...candidate,
-        resolution: "auto_applied",
-        resolvedAt: new Date().toISOString(),
-      };
-    }
-
-    if (
-      candidate.target.section === "application_identity" &&
-      candidate.target.key === "preferredPhone" &&
-      typeof candidate.value === "string" &&
-      phoneValues.has(normalizeText(candidate.value))
-    ) {
-      return {
-        ...candidate,
-        resolution: "auto_applied",
-        resolvedAt: new Date().toISOString(),
-      };
-    }
-
-    if (
-      candidate.target.section === "application_identity" &&
-      candidate.target.key === "preferredLinkUrls" &&
-      toStringArray(candidate.value).length > 0 &&
-      toStringArray(candidate.value).every((url) =>
-        groundedLinkUrls.has(normalizeText(url)),
-      )
-    ) {
-      return {
-        ...candidate,
-        resolution: "auto_applied",
-        resolvedAt: new Date().toISOString(),
-      };
-    }
-
-    if (
-      candidate.target.section === "narrative" &&
-      candidate.target.key === "careerTransitionSummary" &&
-      typeof candidate.value === "string" &&
-      candidate.confidence >= 0.9 &&
-      candidate.sourceBlockIds.length > 0
-    ) {
-      return {
-        ...candidate,
-        resolution: "auto_applied",
-        resolvedAt: new Date().toISOString(),
-      };
-    }
-
+  // A value held because it differs from what the person already saved
+  // (for example a phone they corrected after the first reading) stays
+  // theirs to settle; matching the resume does not overrule their edit.
+  if (
+    candidate.resolution !== "needs_review" ||
+    isHeldAgainstSavedProfile(candidate)
+  ) {
     return candidate;
+  }
+
+  if (
+    candidate.target.section === "narrative" &&
+    candidate.target.key === "professionalStory" &&
+    typeof candidate.value === "string" &&
+    (summaryValues.has(normalizeText(candidate.value)) ||
+      (candidate.confidence >= 0.9 &&
+        typeof candidate.evidenceText === "string" &&
+        summaryValues.has(normalizeText(candidate.evidenceText))))
+  ) {
+    // The resume summary already lands in the professional summary, which is
+    // the field resumes read. Copying the identical paragraph into the
+    // professional story too left the user editing one summary in three
+    // places, so an identical value is dropped instead of duplicated.
+    return {
+      ...candidate,
+      resolution: "rejected",
+      resolutionReason: "redundant_with_professional_summary",
+      resolvedAt: new Date().toISOString(),
+    };
+  }
+
+  if (
+    candidate.target.section === "answer_bank" &&
+    candidate.target.key === "selfIntroduction" &&
+    typeof candidate.value === "string" &&
+    summaryValues.has(normalizeText(candidate.value))
+  ) {
+    // "How would you introduce yourself?" is a spoken answer that goes into
+    // application forms. Pre-filling it with the written resume paragraph
+    // put text the user was told to rewrite into their applications. Setup
+    // offers the summary as a one-click suggestion instead, so the
+    // identical paragraph is dropped rather than silently applied.
+    return {
+      ...candidate,
+      resolution: "rejected",
+      resolutionReason: "redundant_with_professional_summary",
+      resolvedAt: new Date().toISOString(),
+    };
+  }
+
+  return promoteGroundedIdentityAndTransition(candidate, {
+    emailValues,
+    phoneValues,
+    groundedLinkUrls,
   });
+}
+
+function promoteGroundedIdentityAndTransition(
+  candidate: ResumeImportFieldCandidate,
+  {
+    emailValues,
+    phoneValues,
+    groundedLinkUrls,
+  }: {
+    emailValues: ReadonlySet<string>;
+    phoneValues: ReadonlySet<string>;
+    groundedLinkUrls: ReadonlySet<string>;
+  },
+): ResumeImportFieldCandidate {
+  if (
+    candidate.target.section === "application_identity" &&
+    candidate.target.key === "preferredEmail" &&
+    typeof candidate.value === "string" &&
+    emailValues.has(normalizeText(candidate.value))
+  ) {
+    return {
+      ...candidate,
+      resolution: "auto_applied",
+      resolvedAt: new Date().toISOString(),
+    };
+  }
+
+  if (
+    candidate.target.section === "application_identity" &&
+    candidate.target.key === "preferredPhone" &&
+    typeof candidate.value === "string" &&
+    phoneValues.has(normalizeText(candidate.value))
+  ) {
+    return {
+      ...candidate,
+      resolution: "auto_applied",
+      resolvedAt: new Date().toISOString(),
+    };
+  }
+
+  if (
+    candidate.target.section === "application_identity" &&
+    candidate.target.key === "preferredLinkUrls" &&
+    toStringArray(candidate.value).length > 0 &&
+    toStringArray(candidate.value).every((url) =>
+      groundedLinkUrls.has(normalizeText(url)),
+    )
+  ) {
+    return {
+      ...candidate,
+      resolution: "auto_applied",
+      resolvedAt: new Date().toISOString(),
+    };
+  }
+
+  if (
+    candidate.target.section === "narrative" &&
+    candidate.target.key === "careerTransitionSummary" &&
+    typeof candidate.value === "string" &&
+    candidate.confidence >= 0.9 &&
+    candidate.sourceBlockIds.length > 0
+  ) {
+    return {
+      ...candidate,
+      resolution: "auto_applied",
+      resolvedAt: new Date().toISOString(),
+    };
+  }
+
+  return candidate;
 }
 
 export function normalizeSharedMemoryCandidates(

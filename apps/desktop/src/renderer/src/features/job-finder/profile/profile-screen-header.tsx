@@ -1,16 +1,16 @@
 import { Button } from "@renderer/components/ui/button";
 import { ProfileReadyBanner } from "./profile-ready-banner";
-import type { useProfileAutosave } from "./use-profile-autosave";
-import { useProfileSetupStatusItem } from "./profile-setup-reminder";
+import type { useProfileAutosave } from "./editing/use-profile-autosave";
+import { useProfileSetupStatusItem } from "./setup/profile-setup-reminder";
 import { PageHeaderStack } from "../shared/page-header";
 import type { PageStatusItem } from "../shared/page-header";
 import { AskAssistantButton } from "../shared/ask-assistant-button";
-import type { ProfileSetupReviewItem } from "./profile-setup-screen-helpers";
+import type { ProfileSetupReviewItem } from "./setup/profile-setup-screen-helpers";
 import type {
   ProfileScreenProps,
   ProfileScreenForms,
 } from "./profile-screen-props";
-import type { ProfileEditorAssistant } from "./use-profile-editor-assistant";
+import type { ProfileEditorAssistant } from "./editing/use-profile-editor-assistant";
 
 export function useProfileStatusItems(
   {
@@ -101,6 +101,8 @@ export function ProfileScreenHeader({
     <>
       <PageHeaderStack
         title="Profile"
+        descriptionHidden
+        divider={false}
         description="Everything Job Finder knows about you. Edit any field or ask the assistant."
         statusItems={profileStatusItems}
         actions={

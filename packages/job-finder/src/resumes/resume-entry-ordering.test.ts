@@ -1,13 +1,13 @@
 import { describe, expect, test } from "vitest";
 import type { ResumeDraftEntry, ResumeDraftSection } from "@nestor/contracts";
 import {
-  buildResumeEntryDateQualityIssues,
   moveSectionEntry,
   normalizeResumeDraftSectionEntryOrdering,
   orderEntriesNewestFirst,
-  parseResumeEntryDateRange,
   resetSectionEntryOrderToChronology,
 } from "./resume-entry-ordering";
+import { buildResumeEntryDateQualityIssues } from "./resume-entry-date-quality";
+import { parseResumeEntryDateRange } from "./resume-entry-date-range";
 
 const now = "2026-03-20T00:00:00.000Z";
 

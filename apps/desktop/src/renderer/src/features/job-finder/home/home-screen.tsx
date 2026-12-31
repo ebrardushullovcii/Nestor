@@ -15,16 +15,12 @@ import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
 import { useLaunchReads } from "../shared/launch-reads";
 import { PageHeader } from "../shared/page-header";
 import { useAiAccountNeeds } from "../shared/use-ai-account-needs";
-import {
-  useNeedsYouCount,
-  useNeedsYouCounts,
-} from "../shared/use-needs-you-count";
 import { useSearchStatus } from "../shared/use-search-status";
 import { useHomeSummary } from "./use-home-summary";
 
 import { HomeDashboard } from "./home-dashboard";
 import { FirstRunHome } from "./home-first-run";
-import { HomeHeader, homeHeaderStatus } from "./home-header";
+import { HomeHeader } from "./home-header";
 import { nextSteps } from "./home-next-steps";
 import { PANEL } from "./home-panel";
 import { HomeSkeleton } from "./home-skeleton";
@@ -36,18 +32,10 @@ const HOME_SHOWN_MARK = "job-finder:home:numbers-shown";
  */
 export function HomeScreen() {
   const { summary, error, retry } = useHomeSummary();
-  const needsYouCounts = useNeedsYouCounts();
-  const liveNeedsYouBadge = useNeedsYouCount();
   const setupStatus =
     useLaunchReads().context?.profileSetupState?.status ?? null;
   const searchStatus = useSearchStatus();
   const aiAccount = useAiAccountNeeds();
-  // On Frame 0 before `needs_you_counts` resolves, the summary carries the
-  // badge's own number, so Home never briefly omits or miscounts Needs you.
-  const needsYouBadge =
-    needsYouCounts !== null || !summary
-      ? liveNeedsYouBadge
-      : summary.needsYou.total + aiAccount.length;
   const navigate = useNavigate();
   const hasSentApplications = hasSentHistory(summary);
   const replyCheck = useReplyCheck(hasSentApplications);
@@ -102,14 +90,13 @@ export function HomeScreen() {
     sentRecently > 0 ||
     Object.values(summary.tracker).some((count) => count > 0);
 
-  const header = homeHeaderStatus(summary, hasApplications, needsYouBadge);
   return (
     <section aria-label="Home" className="grid min-w-0 gap-4">
       <HomeHeader
         setupDone={setupDone}
         hasSentApplications={hasSentApplications}
         replyCheck={replyCheck}
-        status={header}
+        summary={summary}
         navigate={(to) => void navigate(to)}
       />
       {replyCheck.showNotice &&
@@ -127,9 +114,8 @@ export function HomeScreen() {
       {hasApplications ? (
         <HomeDashboard
           heardBack={heardBack}
-          needsYouBadge={needsYouBadge}
           lastWeek={lastWeek}
-          navigate={(to) => void navigate(to)}
+          navigate={(to, state) => void navigate(to, { state })}
           sentRecently={sentRecently}
           steps={steps}
           summary={summary}
@@ -154,6 +140,7 @@ function HomeReadError({ error, retry }: { error: string; retry: () => void }) {
     <section aria-label="Home" className="grid gap-4">
       <PageHeader
         description="Your next step, and how your search is going."
+        descriptionHidden
         title="Home"
       />
       <div

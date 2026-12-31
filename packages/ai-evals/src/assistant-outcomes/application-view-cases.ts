@@ -22,11 +22,11 @@ async function applications(page: Page) {
   });
   if (await clear.isVisible()) await clear.click();
   await page
-    .getByRole("textbox", { name: "Find an application", exact: true })
+    .getByRole("searchbox", { name: "Find an application", exact: true })
     .fill("");
   await page
     .getByRole("group", { name: "Which applications", exact: true })
-    .getByRole("button", { name: /^All\s+\d/u })
+    .getByRole("button", { name: /^All\s*\d/u })
     .click();
   await checkbox(page, 1).waitFor();
   await checkbox(page, 2).waitFor();
@@ -63,7 +63,7 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
               "Text filter control",
               "Find an application input",
               await page
-                .getByRole("textbox", {
+                .getByRole("searchbox", {
                   name: "Find an application",
                   exact: true,
                 })
@@ -100,10 +100,10 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
             equalOutcome(
               "visible_state",
               "Applied filter selected",
-              "Which applications Applied button aria-pressed",
+              "Which applications Waiting for a reply tab aria-pressed",
               await page
                 .getByRole("group", { name: "Which applications", exact: true })
-                .getByRole("button", { name: /^Applied\s+\d/u })
+                .getByRole("button", { name: /^Waiting for a reply\s*\d/u })
                 .getAttribute("aria-pressed"),
               "true",
             ),
@@ -113,7 +113,7 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
               "Which applications All button aria-pressed",
               await page
                 .getByRole("group", { name: "Which applications", exact: true })
-                .getByRole("button", { name: /^All\s+\d/u })
+                .getByRole("button", { name: /^All\s*\d/u })
                 .getAttribute("aria-pressed"),
               "false",
             ),
@@ -203,15 +203,16 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
       prepare: async (page) => {
         await applications(page);
         await page
-          .getByRole("button", { name: "Columns", exact: true })
+          .getByRole("button", { name: "Application actions", exact: true })
           .click();
         await page
-          .getByRole("group", { name: "Density", exact: true })
+          .getByRole("menuitem", { name: "Columns", exact: true })
+          .click();
+        await page
+          .getByRole("group", { name: "Row size", exact: true })
           .getByRole("button", { name: "Roomy", exact: true })
           .click();
-        await page
-          .getByRole("button", { name: "Columns", exact: true })
-          .click();
+        await page.keyboard.press("Escape");
       },
       request: "Use compact density for the Applications list.",
       actions: [
@@ -224,7 +225,7 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
               "Computed padding on Applications row button",
               await page
                 .locator(
-                  "[data-application-list-state] [data-list-row-id] button[aria-controls='list-detail']",
+                  "[data-application-list-state] [data-list-row-id] button[aria-controls='applications-list-detail']",
                 )
                 .first()
                 .evaluate((element) => getComputedStyle(element).paddingTop),
