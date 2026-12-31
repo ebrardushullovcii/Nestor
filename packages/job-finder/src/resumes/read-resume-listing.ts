@@ -11,12 +11,12 @@ import {
   type ResumePostingResult,
 } from "@nestor/contracts";
 import type { JobStore, ResumeStore } from "@nestor/db/job-store";
+import { listingIdentity } from "../job-search/listing-read-identity";
+import type { PostingReader } from "../job-search/browser-posting-reader";
 import {
-  listingIdentity,
   PostingAccessBlockedError,
   PostingAiAccessError,
-  type PostingReader,
-} from "../job-search/browser-listing-read";
+} from "../job-search/posting-read-errors";
 import { recordEmployerPageLocation } from "../job-search/employer-page-location";
 
 export { PostingAccessBlockedError, PostingAiAccessError };

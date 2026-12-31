@@ -10,7 +10,7 @@ import {
   createResumeListingReader,
   hasPostingText,
 } from "./read-resume-listing";
-import { createBrowserPostingReader } from "../job-search/browser-listing-read";
+import { createBrowserPostingReader } from "../job-search/browser-posting-reader";
 import {
   readFitCompanyApplicationHistory,
   readSameUrlSendLedgerMatches,
