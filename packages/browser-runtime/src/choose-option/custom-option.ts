@@ -3,10 +3,6 @@ import type { Frame, Locator, Page } from "playwright";
 import { collectCustomComboboxStates } from "../custom-combobox-state";
 import type { ListsBefore } from "../listbox-relation";
 import { readCommittedOwnListboxItems } from "../picker-selection-helpers";
-import {
-  resolveBoundLocatorFromFacts,
-  type PreOpenPickerSnapshot,
-} from "../picker-state-bundle";
 import type { ControlRequests } from "../control-requests";
 import { normalizeOptionLabel } from "./labels";
 import { type ListReport, uncertain } from "./results";
@@ -15,6 +11,8 @@ import { isEditablePicker, attribute, shownChoices } from "./picker-facts";
 import { closeList } from "./close-list";
 import { boundList } from "./open-list";
 import { chooseFromList } from "./choose-from-list";
+import type { PreOpenPickerSnapshot } from "../picker-state/picker-facts";
+import { resolveBoundLocatorFromFacts } from "../picker-state/bound-list";
 
 /**
  * Confirms that a custom combobox's live DOM state still reflects the selected

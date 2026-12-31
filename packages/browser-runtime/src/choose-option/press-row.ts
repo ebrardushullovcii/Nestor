@@ -1,7 +1,5 @@
 import type { ApplyWriteResult } from "@nestor/contracts";
 import type { Locator } from "playwright";
-import { readShownChoicesCombined } from "../picker-state-bundle";
-
 import { IDLE_MS, STABLE_MS, POLL_MS, pause } from "./timing";
 import { normalizeOptionLabel, exactName } from "./labels";
 import { OPTION_ROW_SELECTOR, withOptionReaders } from "./option-readers";
@@ -9,6 +7,7 @@ import { LIST_MARK, readList } from "./read-list";
 import { attribute } from "./picker-facts";
 import { closeList } from "./close-list";
 import { evaluatePresent } from "../present-control/evaluate-present";
+import { readShownChoicesCombined } from "../picker-state/shown-choices";
 
 /**
  * Presses the row by what it says, not where it sits: a list that redraws as

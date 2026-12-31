@@ -1,5 +1,4 @@
 import { redactAccountUrl, trackAccountFlowEntry } from "./account-flow-entry";
-import { inheritTaskPageOwner } from "./task-page-tabs";
 import type {
   ApplyNavigationResult,
   ApplyPageSession,
@@ -8,6 +7,7 @@ import type {
 } from "@nestor/contracts";
 import type { Locator, Page } from "playwright";
 import type { ApplicationRunServiceWorkerSentinel } from "./playwright-application-flow";
+import { inheritTaskPageOwner } from "./task-tabs/task-pages";
 
 type AccountSession = ApplyPageSession & {
   closeAccountWindow(): Promise<void>;

@@ -1,6 +1,5 @@
 import type { Frame, Locator, Page } from "playwright";
 import type { ListsBefore } from "../listbox-relation";
-import { resolveBoundListCombined } from "../picker-state-bundle";
 import { clickPresent } from "../present-control";
 import { OPTION_ROW_SELECTOR } from "./option-readers";
 import { LIST_MARK, type ListProbe, EMPTY_PROBE, probeList } from "./read-list";
@@ -9,6 +8,7 @@ import {
   presentControl,
   evaluatePresent,
 } from "../present-control/evaluate-present";
+import { resolveBoundListCombined } from "../picker-state/bound-list";
 
 /**
  * What each open list shows just before an action, so the list the action

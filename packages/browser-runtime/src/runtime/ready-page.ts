@@ -6,7 +6,7 @@ import {
   type JobSource,
 } from "@nestor/contracts";
 import type { AgentDiscoveryOptions } from "../runtime-types";
-import { isHttpUrlLike } from "../playwright-browser-runtime-utils";
+
 import type { RuntimeState } from "./runtime-state";
 import { classifyBrowserNavigationFailure } from "./navigation-failure";
 import { captureVisualSnapshotForPage } from "./visual-snapshots";
@@ -21,6 +21,7 @@ import {
   rebindPreparedApplicationPage,
   getProtectedApplicationPages,
 } from "./prepared-pages";
+import { isHttpUrlLike } from "./reusable-page";
 
 export async function getReadyPage(
   runtime: RuntimeState,

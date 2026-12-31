@@ -30,10 +30,12 @@ export {
   isApplicationNavigationError,
 } from "./application-navigation-error";
 
+export { executeExactlyOneFinalAction } from "./application-submission-browser-hands";
 export {
   APPLICATION_FINAL_CONTROL_SELECTOR,
-  executeExactlyOneFinalAction,
   observeApplicationForm,
+} from "./submission-hands/read-form";
+export {
   type ApplicationExternalActionFacts,
   type ApplicationFinalActionBlockReason,
   type ApplicationFinalActionResult,
@@ -43,7 +45,7 @@ export {
   type ApplicationSafePageUrl,
   type ExecuteExactlyOneFinalActionInput,
   type ObserveApplicationFormOptions,
-} from "./application-submission-browser-hands";
+} from "./submission-hands/submission-types";
 
 export { createBrowserAgentRuntime } from "./playwright-browser-runtime";
 export {

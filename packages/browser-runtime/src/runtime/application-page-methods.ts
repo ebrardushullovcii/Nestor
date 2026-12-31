@@ -10,7 +10,6 @@ import {
   openPrepareOnlyFinalActionWindow,
 } from "../playwright-application-flow";
 
-import { isHttpUrlLike } from "../playwright-browser-runtime-utils";
 import type { RuntimeState } from "./runtime-state";
 import { reserveEmbeddedApplicationTab } from "./embedded-tabs";
 import { usePage } from "./page-use";
@@ -33,6 +32,7 @@ import {
 } from "./form-actions";
 import { readRawApplyPage } from "../page-mechanics/read-page";
 import { armPlaywrightApplicationFormAction } from "../page-mechanics/locators";
+import { isHttpUrlLike } from "./reusable-page";
 
 /**
  * How long a prepared page stays open to the person's own submit after they

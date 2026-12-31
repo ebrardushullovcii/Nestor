@@ -3,12 +3,13 @@ import { trackAccountFlowEntry } from "../account-flow-entry";
 import type { BrowserContext, Page } from "playwright";
 import { ApplicationNavigationError } from "../application-navigation-error";
 import { allowPrepareOnlyRunNavigation } from "../playwright-application-flow";
+
 import {
   areStructurallyEquivalentHttpUrls,
   bringPageToFrontBestEffort,
   isHttpUrlLike,
   selectLiveHttpPage,
-} from "../playwright-browser-runtime-utils";
+} from "./reusable-page";
 
 async function getPrimaryPage(context: BrowserContext): Promise<Page> {
   const pages = context.pages();

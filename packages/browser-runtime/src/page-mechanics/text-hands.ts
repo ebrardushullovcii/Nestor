@@ -8,7 +8,7 @@ import {
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
 import { withPageConnectionLiveness } from "../browser-navigation";
-import { setVerificationTracePage } from "../trace-page";
+
 import { watchControlRequests } from "../control-requests";
 import { controlResultState } from "../control-result-state";
 import {
@@ -22,6 +22,7 @@ import { controlLocator } from "./locators";
 import { withFieldLookup } from "./page-writes";
 import { openListsBefore } from "../choose-option/open-list";
 import { evaluatePresent } from "../present-control/evaluate-present";
+import { setVerificationTracePage } from "../page-trace/trace-privacy";
 
 /** Typing into fields. */
 export function createTextHands(

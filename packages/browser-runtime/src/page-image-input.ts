@@ -5,12 +5,13 @@ import {
   type ApplyWriteResult,
 } from "@nestor/contracts";
 import type { ElementHandle, Frame, Page } from "playwright";
-import { captureModelPageImage } from "./trace-page";
+
 import { isDetachedFrameError } from "./visible-page-text";
 import { controlRefFrame } from "./page-control-refs";
 import { watchPagePress } from "./page-press-facts";
 import { withPageConnectionLiveness } from "./browser-navigation";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
+import { captureModelPageImage } from "./page-trace/masked-image";
 
 const frameIds = new WeakMap<Page, Map<Frame, string>>();
 function idsFor(page: Page): Map<Frame, string> {
@@ -113,7 +114,10 @@ function pointerSteps(
   pxPerStep: number,
 ): number {
   const distance = Math.hypot(to.x - from.x, to.y - from.y);
-  return Math.max(minSteps, Math.min(maxSteps, Math.round(distance / pxPerStep)));
+  return Math.max(
+    minSteps,
+    Math.min(maxSteps, Math.round(distance / pxPerStep)),
+  );
 }
 
 /** Smooth multi-step pointer motion from the page's last position to target. */

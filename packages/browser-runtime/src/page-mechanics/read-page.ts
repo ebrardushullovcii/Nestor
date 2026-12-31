@@ -10,21 +10,21 @@ import {
   setVerificationPagePrivate,
 } from "@nestor/core/run-trace";
 import { withBrowserReadLiveness } from "../browser-read-liveness";
-import { setVerificationTracePage } from "../trace-page";
+
 import { watchPageSelfLimits } from "../self-limit-page";
 import type { Page } from "playwright";
-import { readClosedShadowControls } from "../closed-shadow-controls";
+
 import { controlRefFrame, hasBoundControlRefs } from "../page-control-refs";
-import {
-  watchAttachmentUploads,
-  withAttachmentUploadOutcomes,
-} from "../attachment-upload-ledger";
+import { withAttachmentUploadOutcomes } from "../attachment-upload-ledger";
 import { readChildFramePageMessages } from "../child-frame-messages";
 import { CLOSED_SHADOW_SELECTOR } from "./selectors";
 import { mutationCounter } from "./mutation-count";
 import { readFileFieldLabels } from "./file-field-labels";
 import { readRawApplyPageOnce } from "./read-main-page";
 import { includeChildFrameContent } from "./read-frames";
+import { watchAttachmentUploads } from "../upload-ledger/watch-uploads";
+import { setVerificationTracePage } from "../page-trace/trace-privacy";
+import { readClosedShadowControls } from "../closed-shadow/read-controls";
 
 /**
  * Lets a page that is mid-navigation finish before it is read.

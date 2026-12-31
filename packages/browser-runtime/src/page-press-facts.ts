@@ -16,7 +16,7 @@ import {
 } from "parse5";
 import type { Page, Request, Response } from "playwright";
 import { readPageMutationResponseText } from "./mutation-response-body";
-import { rememberApplicationSubmitRequest } from "./attachment-upload-ledger";
+
 import { hasUnboundedOrNoBody } from "./network-response-shape";
 import { PAGE_CONNECTION_IDLE_MS } from "./browser-navigation";
 import {
@@ -24,6 +24,7 @@ import {
   isGraphQlReadBody,
   isTelemetryRequestUrl,
 } from "./application-read-request-policy";
+import { rememberApplicationSubmitRequest } from "./upload-ledger/submit-requests";
 
 export const { compactResponseText } = createResponseTextCompactor({
   parse,

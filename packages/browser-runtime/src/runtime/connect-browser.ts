@@ -1,4 +1,3 @@
-import { configureTraceCapture } from "../trace-page";
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import type { Browser, BrowserContext } from "playwright";
@@ -21,6 +20,7 @@ import {
   attachBrowserLifecycle,
 } from "./session-state";
 import { terminateLaunchedChromeProcess } from "./chrome-process";
+import { configureTraceCapture } from "../page-trace/trace-bindings";
 
 export async function connectBrowser(
   runtime: RuntimeState,

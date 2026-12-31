@@ -8,7 +8,7 @@ import type {
   ApplyWriteResult,
 } from "@nestor/contracts";
 import type { Page } from "playwright";
-import { setClosedShadowToggle } from "../closed-shadow-controls";
+
 import { describeWriteFailure } from "./write-failure";
 import {
   controlLocator,
@@ -21,6 +21,7 @@ import {
   inspectPagePicker,
   readPageOptions,
 } from "../choose-option/inspect-picker";
+import { setClosedShadowToggle } from "../closed-shadow/press-controls";
 
 /** Choosing options, ticking boxes and attaching files. */
 export function createChoiceHands(

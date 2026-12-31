@@ -5,22 +5,23 @@ import {
   type ApplyWriteResult,
 } from "@nestor/contracts";
 import type { Locator, Page } from "playwright";
-import {
-  hasCorrelatedUploadActivity,
-  rememberAttachedFile,
-  waitForPendingUploadSettle,
-} from "./attachment-upload-ledger";
-import { clickClosedShadowControl } from "./closed-shadow-controls";
-import {
-  attachFile,
-  attachFileViaClosedShadowTrigger,
-  confirmSyntheticDropEffect,
-  readUploadTargetSnapshot,
-} from "./file-attachment";
+import { waitForPendingUploadSettle } from "./attachment-upload-ledger";
+
+import { attachFile } from "./file-attachment";
 import {
   boundControlLocator,
   boundControlRefForNode,
 } from "./page-control-refs";
+import {
+  confirmSyntheticDropEffect,
+  readUploadTargetSnapshot,
+} from "./attach-file/upload-target";
+import { attachFileViaClosedShadowTrigger } from "./attach-file/file-chooser";
+import {
+  hasCorrelatedUploadActivity,
+  rememberAttachedFile,
+} from "./upload-ledger/attached-files";
+import { clickClosedShadowControl } from "./closed-shadow/press-controls";
 
 const primedUploadTargetFields = new WeakMap<
   Page,

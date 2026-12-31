@@ -4,7 +4,7 @@ import {
   createApplicationRunServiceWorkerSentinel,
   type ApplicationRunServiceWorkerSentinel,
 } from "../../playwright-application-flow";
-import { closeTaskAuxiliaryTabs } from "../../task-page-tabs";
+
 import { getContext } from "../connect-browser";
 import {
   reserveEmbeddedApplicationTab,
@@ -18,6 +18,7 @@ import {
   prepareAutomationPageForTarget,
 } from "../target-page";
 import type { ApplicationFlowRun, ApplicationFlowTarget } from "./flow-run";
+import { closeTaskAuxiliaryTabs } from "../../task-tabs/task-pages";
 
 /** The tab one attempt works in, and what must be given back after it. */
 export interface WorkingPage {

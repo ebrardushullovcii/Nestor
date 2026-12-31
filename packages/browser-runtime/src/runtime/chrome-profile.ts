@@ -1,9 +1,10 @@
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
 import {
   buildChromeExecutableCandidates,
   pathExists,
-} from "../playwright-browser-runtime-utils";
+} from "./chrome-executables";
 
 export function isJsonRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

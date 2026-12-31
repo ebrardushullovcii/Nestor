@@ -4,37 +4,26 @@ import type {
 } from "@nestor/contracts";
 import { describeBrowserError } from "@nestor/contracts";
 import type { Frame, Locator, Page } from "playwright";
-
 import type { ListsBefore } from "./listbox-relation";
-
-import {
-  buildListsBeforeFromFacts,
-  inspectPickerBeforeAction,
-  readPostChooseOptionCombined,
-  resolveBoundLocatorFromFacts,
-} from "./picker-state-bundle";
-
 import { controlResultState } from "./control-result-state";
 import { watchControlRequests } from "./control-requests";
-
 import { watchPageSelfLimits } from "./self-limit-page";
-
 import { normalizeOptionLabel } from "./choose-option/labels";
 import { type ListReport, uncertain } from "./choose-option/results";
 import { OPTION_ROW_SELECTOR } from "./choose-option/option-readers";
 import { LIST_MARK, type ListState, readList } from "./choose-option/read-list";
-
 import { attribute } from "./choose-option/picker-facts";
-
 import { closeList } from "./choose-option/close-list";
 import { boundList } from "./choose-option/open-list";
-
 import { chooseNativeOption } from "./choose-option/native-option";
-
 import {
   verifyCustomCommittedOption,
   chooseCustomOption,
 } from "./choose-option/custom-option";
+import { buildListsBeforeFromFacts } from "./picker-state/picker-facts";
+import { resolveBoundLocatorFromFacts } from "./picker-state/bound-list";
+import { inspectPickerBeforeAction } from "./picker-state/before-open";
+import { readPostChooseOptionCombined } from "./picker-state/after-choice";
 
 /**
  * Reports the list's response to one requested choice, never chooses an

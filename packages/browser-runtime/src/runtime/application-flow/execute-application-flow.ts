@@ -5,10 +5,7 @@ import {
   type JobSource,
 } from "@nestor/contracts";
 import { buildApplyVisualDiagnostics } from "../../apply-visual-diagnostics";
-import {
-  isHttpUrlLike,
-  pathExists,
-} from "../../playwright-browser-runtime-utils";
+
 import { closePrepareOnlyAuthorizedFormActionWindow } from "../../playwright-application-flow";
 import type {
   BrowserApplicationExecutionOptions,
@@ -33,6 +30,8 @@ import {
 } from "./flow-run";
 import { keepFormForReopening } from "./keep-form";
 import { prepareOnPage } from "./prepare-on-page";
+import { pathExists } from "../chrome-executables";
+import { isHttpUrlLike } from "../reusable-page";
 
 // A continued run owns one exact prepared Page. Its live URL is more
 // authoritative than a persisted checkpoint URL: the form can move

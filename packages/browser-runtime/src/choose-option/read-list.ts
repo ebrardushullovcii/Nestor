@@ -1,7 +1,5 @@
 import type { Frame, Locator, Page } from "playwright";
 import type { ListsBefore } from "../listbox-relation";
-import { boundListLocator, compileListProbe } from "../picker-state-bundle";
-
 import { abortError } from "./timing";
 import {
   normalizeOptionLabel,
@@ -12,6 +10,8 @@ import {
 } from "./labels";
 import { OPTION_ROW_SELECTOR, withOptionReaders } from "./option-readers";
 import { evaluatePresent } from "../present-control/evaluate-present";
+import { boundListLocator } from "../picker-state/bound-list";
+import { compileListProbe } from "../picker-state/list-probe";
 
 /** Names a list found beside its control, so later reads find the same one. */
 export const LIST_MARK = "data-nestor-option-list";

@@ -8,7 +8,6 @@ import {
   type ControlRequests,
 } from "../control-requests";
 import type { ListsBefore } from "../listbox-relation";
-import { buildListsBeforeFromFacts } from "../picker-state-bundle";
 import { clickPresent } from "../present-control";
 import { replaceFieldText } from "../replace-field-text";
 import { closeList, readOpenSnapshot } from "./close-list";
@@ -29,6 +28,7 @@ import { needsEnterForSearch, pressEnterForSearch } from "./search-enter";
 import { findPickerSearchInput } from "./search-input";
 import { settle } from "./settle-list";
 import { IDLE_MS } from "./timing";
+import { buildListsBeforeFromFacts } from "../picker-state/picker-facts";
 
 /** One picker being looked at, without choosing anything in it. */
 interface InspectedPicker {

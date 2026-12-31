@@ -8,10 +8,8 @@ import {
 import { getAiProviderAccessFailure } from "@nestor/ai-providers";
 import type { AgentConfig, AgentResult } from "./browser-agent";
 import type { AgentDiscoveryOptions } from "../runtime-types";
-import {
-  buildQuerySummary,
-  formatDiscoveryWarning,
-} from "../playwright-browser-runtime-utils";
+
+import { buildQuerySummary, formatDiscoveryWarning } from "./discovery-text";
 
 export function buildAgentDiscoveryConfig(
   source: JobSource,

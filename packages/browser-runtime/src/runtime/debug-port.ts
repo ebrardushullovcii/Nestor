@@ -1,10 +1,11 @@
 import { setTimeout as waitForConnection } from "node:timers/promises";
 import type { ChildProcess } from "node:child_process";
+
 import {
   findRunningChromeDebugPortForUserDataDir,
   isTcpPortReachable,
   readDevToolsActivePort,
-} from "../playwright-browser-runtime-utils";
+} from "./chrome-debug-sessions";
 
 export async function getDebuggerWebSocketUrl(
   debugPort: number,

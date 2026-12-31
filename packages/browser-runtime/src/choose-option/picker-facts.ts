@@ -1,12 +1,11 @@
 import type { Frame, JSHandle, Locator, Page } from "playwright";
 import { withListboxReader, type ListboxFacts } from "../listbox-relation";
-import { readShownChoicesCombined } from "../picker-state-bundle";
-
 import { LIST_MARK } from "./read-list";
 import {
   presentControl,
   evaluatePresent,
 } from "../present-control/evaluate-present";
+import { readShownChoicesCombined } from "../picker-state/shown-choices";
 
 export type PickerOpenContext = {
   active: Element | null;

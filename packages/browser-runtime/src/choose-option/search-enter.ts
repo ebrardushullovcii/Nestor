@@ -3,7 +3,7 @@ import type { Locator } from "playwright";
 import { normalizeOptionLabel } from "./labels";
 import { attribute } from "./picker-facts";
 
-import { settle } from "./settle-list";
+import type { settle } from "./settle-list";
 import { presentControl } from "../present-control/evaluate-present";
 
 function guardPickerEnter(input: Element): AbortController {

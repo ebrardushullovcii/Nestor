@@ -2,11 +2,12 @@ import type { ApplyRawPageHands } from "@nestor/contracts";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
 import type { AgentExtractorPageType, LLMClient } from "./browser-agent";
 import type { BrowserPageHost } from "../runtime-types";
-import { validateJobPostings } from "../playwright-browser-runtime-utils";
+
 import type {
   JobPageExtractionInput,
   JobPageExtractor,
 } from "./runtime-options";
+import { validateJobPostings } from "./discovery-text";
 
 export function createJobPageExtractorBridge(jobExtractor: JobPageExtractor) {
   return {

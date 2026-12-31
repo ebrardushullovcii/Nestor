@@ -1,5 +1,4 @@
 import type { Locator } from "playwright";
-import { boundListSelector } from "../picker-state-bundle";
 import { clickPresent } from "../present-control";
 import { LOADING_ROW } from "./labels";
 import { OPTION_ROW_SELECTOR } from "./option-readers";
@@ -10,6 +9,7 @@ import {
   presentControl,
   evaluatePresent,
 } from "../present-control/evaluate-present";
+import { boundListSelector } from "../picker-state/bound-list";
 
 /** What one look at the control and its list showed. */
 interface OpenSnapshot {

@@ -1,7 +1,8 @@
 import type { ApplyExecutionResult } from "@nestor/contracts";
-import { closeTaskAuxiliaryTabs } from "../../task-page-tabs";
+
 import { releaseApplicationPage } from "../prepared-pages";
 import type { ApplicationFlowRun } from "./flow-run";
+import { closeTaskAuxiliaryTabs } from "../../task-tabs/task-pages";
 
 /** Whether the caller wants to keep the page of a failed preparation. */
 function shouldKeepFailedPage(

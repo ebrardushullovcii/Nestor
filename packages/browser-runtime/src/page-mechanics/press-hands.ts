@@ -8,7 +8,7 @@ import {
 import { controlResultState } from "../control-result-state";
 import type { ApplyRawPageHands, ApplyWriteResult } from "@nestor/contracts";
 import type { Page } from "playwright";
-import { clickClosedShadowControl } from "../closed-shadow-controls";
+
 import {
   closePrepareOnlyAuthorizedFormActionWindow,
   openPrepareOnlyAuthorizedFormActionWindow,
@@ -27,6 +27,7 @@ import {
   evaluatePresent,
   presentControl,
 } from "../present-control/evaluate-present";
+import { clickClosedShadowControl } from "../closed-shadow/press-controls";
 
 /** Pressing buttons, links and keys. */
 export function createPressHands(

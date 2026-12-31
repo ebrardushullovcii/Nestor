@@ -1,25 +1,16 @@
 import { watchFormMutations } from "./page-press-facts";
-
-import { tracePageHands, tracePage } from "./trace-page";
-import {
-  activeTaskPage,
-  withTaskPageTabs,
-  configureTaskPageOwner,
-} from "./task-page-tabs";
-
+import { withTaskPageTabs } from "./task-page-tabs";
 import { clickPreparedLoginAction } from "./application-login-action";
 import {
   primeUploadTargetField,
   uploadTargetField,
 } from "./upload-file-gesture";
 import { withAccountWindowSession } from "./account-window-session";
-
 import type {
   ApplyPageSession,
   ApplyRawPageHands,
   ApplyServiceWorkerFinding,
 } from "@nestor/contracts";
-
 import type { Page } from "playwright";
 
 export {
@@ -27,8 +18,6 @@ export {
   PAGE_MESSAGE_CONSOLE_PREFIX,
   pageMessageReadsAsFailure,
 } from "./page-messages";
-import { watchAttachmentUploads } from "./attachment-upload-ledger";
-
 import {
   closePrepareOnlyIntermediateMutationWindow,
   ensurePrepareOnlyMutationGuard,
@@ -40,9 +29,7 @@ import {
   drainPrepareOnlyIntermediateWrites,
   type ApplicationRunServiceWorkerSentinel,
 } from "./playwright-application-flow";
-
 import { adoptApplyPopup } from "./page-mechanics/task-popups";
-
 import {
   controlLocator,
   actionLocator,
@@ -50,7 +37,6 @@ import {
   clickableLocator,
 } from "./page-mechanics/locators";
 import { clickAndSettle } from "./page-mechanics/page-writes";
-
 import { createReadingHands } from "./page-mechanics/reading-hands";
 import { createTextHands } from "./page-mechanics/text-hands";
 import { createChoiceHands } from "./page-mechanics/choice-hands";
@@ -61,6 +47,10 @@ import {
   registerToggleValues,
 } from "./page-mechanics/declared-values";
 import { createBlockedAttemptReader } from "./page-mechanics/blocked-attempts";
+import { watchAttachmentUploads } from "./upload-ledger/watch-uploads";
+import { tracePage } from "./page-trace/capture-trace";
+import { tracePageHands } from "./page-trace/trace-hands";
+import { activeTaskPage, configureTaskPageOwner } from "./task-tabs/task-pages";
 
 /**
  * Reading and writing an application form, and nothing else.
@@ -76,7 +66,7 @@ export { APPLY_CONTROL_SELECTOR } from "@nestor/contracts";
 export { APPLY_PAGE_SELECTORS } from "./page-mechanics/selectors";
 export { collectApplyDocumentSnapshot } from "./page-mechanics/collect-document-snapshot";
 
-export { readVisibleVerificationInputs } from "./trace-page";
+export { readVisibleVerificationInputs } from "./page-trace/verification-inputs";
 
 export { personSubmissionObserverSource } from "./person-submission-observer";
 

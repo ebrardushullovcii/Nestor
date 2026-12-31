@@ -4,10 +4,6 @@ import {
 } from "@nestor/contracts";
 
 import {
-  APPLICATION_FINAL_CONTROL_SELECTOR,
-  type ApplicationFinalControlKind,
-} from "../application-submission-browser-hands";
-import {
   collectCustomComboboxStates,
   type CustomComboboxState,
 } from "../custom-combobox-state";
@@ -21,6 +17,8 @@ import { collectApplyDocumentSnapshot } from "../page-mechanics/collect-document
 import { readApplySummaryRows } from "../page-mechanics/summary-rows";
 import { applyObservedControlEnrichment } from "../page-mechanics/observed-controls";
 import type { FrameWorld } from "./tab/tab-state";
+import type { ApplicationFinalControlKind } from "../submission-hands/submission-types";
+import { APPLICATION_FINAL_CONTROL_SELECTOR } from "../submission-hands/read-form";
 
 export interface NativeControl {
   binding: string;

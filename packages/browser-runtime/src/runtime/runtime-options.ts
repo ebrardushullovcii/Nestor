@@ -1,8 +1,8 @@
-import type { TracePageCapture } from "../trace-page";
 import type { Browser, Page } from "playwright";
 import type { JobPosting } from "@nestor/contracts";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
 import type { PreparedApplicationFormStore } from "../runtime-types";
+import type { TracePageCapture } from "../page-trace/trace-bindings";
 
 export interface JobPageExtractionInput {
   pageText: string;

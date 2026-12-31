@@ -54,12 +54,13 @@ import type {
 } from "@nestor/contracts";
 import type { Page } from "playwright";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
+
 import type {
   ApplicationFinalActionResult,
   ApplicationFormObservation,
   ExecuteExactlyOneFinalActionInput,
   ObserveApplicationFormOptions,
-} from "./application-submission-browser-hands";
+} from "./submission-hands/submission-types";
 
 export interface PreparedApplicationFormStore {
   get(key: string): Promise<PreparedApplicationForm | null>;

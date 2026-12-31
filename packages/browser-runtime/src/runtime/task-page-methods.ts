@@ -1,5 +1,5 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
-import { markPrivateTracePage } from "../trace-page";
+
 import { readRenderedPageHtml } from "../rendered-page-reader";
 import type { Page } from "playwright";
 import type { BrowserSessionRuntime } from "../runtime-types";
@@ -13,6 +13,7 @@ import {
 } from "./embedded-tabs";
 import { usePage } from "./page-use";
 import { getContext } from "./connect-browser";
+import { markPrivateTracePage } from "../page-trace/trace-privacy";
 
 /** Pages opened for one task and closed after it. */
 export function createTaskPageMethods(
