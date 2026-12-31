@@ -23,15 +23,7 @@ export function readAssistantWorkState(
       active: importing,
       runId: latest?.id ?? null,
       fileName: latest?.sourceResumeFileName ?? null,
-      status:
-        importing && !isResumeImportRunInProgress(latest)
-          ? "reading"
-          : (latest?.status ?? "none"),
-      actions: importing
-        ? ["wait", "open_profile"]
-        : isInterruptedResumeImportRun(latest)
-          ? ["retry_import", "open_profile"]
-          : ["open_profile"],
+      ...resumeImportStatus(latest, importing),
       savedDetailCount: latest?.candidateCounts.autoApplied ?? 0,
       pendingDetailCount: latest?.candidateCounts.needsReview ?? 0,
       error: importing ? null : (latest?.errorMessage ?? null),
@@ -130,3 +122,20 @@ function count(value: unknown): number {
 export type AssistantLiveWork = Awaited<
   ReturnType<typeof readAssistantLiveWork>
 >;
+
+function resumeImportStatus(
+  latest: AssistantPersonalState["latestResumeImportRun"],
+  importing: boolean,
+) {
+  return {
+    status:
+      importing && !isResumeImportRunInProgress(latest)
+        ? "reading"
+        : (latest?.status ?? "none"),
+    actions: importing
+      ? ["wait", "open_profile"]
+      : isInterruptedResumeImportRun(latest)
+        ? ["retry_import", "open_profile"]
+        : ["open_profile"],
+  };
+}

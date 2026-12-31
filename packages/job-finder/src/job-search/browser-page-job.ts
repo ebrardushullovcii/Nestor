@@ -1,6 +1,10 @@
 import type { JobFinderAiClient } from "@nestor/ai-providers";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
-import { DiscoveryPageReadError, type JobPosting } from "@nestor/contracts";
+import {
+  DiscoveryPageReadError,
+  type JobPosting,
+  type DiscoveryRunResult,
+} from "@nestor/contracts";
 import {
   listingPageLinks,
   listingPageText,
@@ -26,25 +30,9 @@ function listingIsGone(error: unknown): boolean {
 /** Read the job on the person's open page for Add to Find jobs. Saves nothing. */
 export async function readJobFromBrowserPage(
   aiClient: JobFinderAiClient,
-  input: {
-    html: string;
-    pageUrl: string;
-    browser?: {
-      runtime: Pick<
-        BrowserSessionRuntime,
-        "readRenderedPage" | "runAgentDiscovery"
-      >;
-      readContext(): Promise<BrowserListingReadContext>;
-    };
-  },
+  input: BrowserPageJobInput,
 ): Promise<BrowserPageJobRead> {
-  const url = new URL(input.pageUrl);
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password
-  )
-    throw new Error("Open a job listing on a website first.");
+  const url = validateListingPageUrl(input.pageUrl);
 
   const extract = async (
     html: string,
@@ -65,12 +53,12 @@ export async function readJobFromBrowserPage(
   if (posting?.description && !posting.needsRenderedPage)
     return { posting, fullListingRead: true };
 
-  if (
-    browser?.runtime.readRenderedPage &&
-    (!posting?.applicationUrl || !browser.runtime.runAgentDiscovery)
-  ) {
+  const renderFallback = browserWithRenderedFallback(browser, posting);
+  if (renderFallback) {
     try {
-      const rendered = await browser.runtime.readRenderedPage(input.pageUrl);
+      const rendered = await renderFallback.runtime.readRenderedPage!(
+        input.pageUrl,
+      );
       const read = await extract(
         rendered.html,
         rendered.finalUrl,
@@ -123,53 +111,103 @@ export async function readJobFromBrowserPage(
           signal: new AbortController().signal,
         },
       );
-      const read = discovery.jobs.find(
-        (candidate) =>
-          candidate.requestedListingMatch?.same !== false &&
-          (candidate.searchRejection?.category === "closed" ||
-            candidate.listingDetailFetch?.outcome === "enriched"),
-      );
-      if (read?.searchRejection?.category === "closed")
-        warning =
-          "The listing at the application link is no longer accepting applications.";
-      else if (read?.description)
-        return {
-          posting: {
-            ...posting,
-            description: read.description,
-            summary: read.summary ?? posting.summary,
-            salaryText: read.salaryText ?? posting.salaryText,
-            normalizedCompensation: read.salaryText
-              ? read.normalizedCompensation
-              : posting.normalizedCompensation,
-            keySkills: read.keySkills.length
-              ? read.keySkills
-              : posting.keySkills,
-            responsibilities: read.responsibilities.length
-              ? read.responsibilities
-              : posting.responsibilities,
-            minimumQualifications: read.minimumQualifications.length
-              ? read.minimumQualifications
-              : posting.minimumQualifications,
-            preferredQualifications: read.preferredQualifications.length
-              ? read.preferredQualifications
-              : posting.preferredQualifications,
-            benefits: read.benefits.length ? read.benefits : posting.benefits,
-            seniority: read.seniority ?? posting.seniority,
-            employmentType: read.employmentType ?? posting.employmentType,
-            department: read.department ?? posting.department,
-            team: read.team ?? posting.team,
-            employerDomain: read.employerDomain ?? posting.employerDomain,
-            atsProvider: read.atsProvider ?? posting.atsProvider,
-            needsRenderedPage: false,
-            listingDetailFetch: read.listingDetailFetch,
-          },
-          fullListingRead: true,
-        };
+      const outcome = readApplicationDestination(posting, discovery, warning);
+      if (outcome.fullListingRead) return outcome;
+      warning = outcome.warning;
     } catch (error) {
       if (listingIsGone(error))
         warning = "The listing at the application link has been taken down.";
     }
   }
   return { posting, fullListingRead: false, warning };
+}
+
+function mergeBrowserPageRead(posting: JobPosting, read: JobPosting) {
+  return {
+    ...posting,
+    description: read.description,
+    summary: read.summary ?? posting.summary,
+    salaryText: read.salaryText ?? posting.salaryText,
+    normalizedCompensation: read.salaryText
+      ? read.normalizedCompensation
+      : posting.normalizedCompensation,
+    keySkills: read.keySkills.length ? read.keySkills : posting.keySkills,
+    responsibilities: read.responsibilities.length
+      ? read.responsibilities
+      : posting.responsibilities,
+    minimumQualifications: read.minimumQualifications.length
+      ? read.minimumQualifications
+      : posting.minimumQualifications,
+    preferredQualifications: read.preferredQualifications.length
+      ? read.preferredQualifications
+      : posting.preferredQualifications,
+    benefits: read.benefits.length ? read.benefits : posting.benefits,
+    seniority: read.seniority ?? posting.seniority,
+    employmentType: read.employmentType ?? posting.employmentType,
+    department: read.department ?? posting.department,
+    team: read.team ?? posting.team,
+    employerDomain: read.employerDomain ?? posting.employerDomain,
+    atsProvider: read.atsProvider ?? posting.atsProvider,
+    needsRenderedPage: false,
+    listingDetailFetch: read.listingDetailFetch,
+  };
+}
+
+function validateListingPageUrl(pageUrl: string) {
+  const url = new URL(pageUrl);
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password
+  )
+    throw new Error("Open a job listing on a website first.");
+
+  return url;
+}
+
+function readApplicationDestination(
+  posting: JobPosting,
+  discovery: DiscoveryRunResult,
+  warning: string,
+) {
+  const read = discovery.jobs.find(
+    (candidate) =>
+      candidate.requestedListingMatch?.same !== false &&
+      (candidate.searchRejection?.category === "closed" ||
+        candidate.listingDetailFetch?.outcome === "enriched"),
+  );
+  if (read?.searchRejection?.category === "closed")
+    warning =
+      "The listing at the application link is no longer accepting applications.";
+  else if (read?.description)
+    return {
+      posting: mergeBrowserPageRead(posting, read),
+      fullListingRead: true as const,
+    };
+  return { fullListingRead: false as const, warning };
+}
+
+type BrowserPageJobInput = {
+  html: string;
+  pageUrl: string;
+  browser?: {
+    runtime: Pick<
+      BrowserSessionRuntime,
+      "readRenderedPage" | "runAgentDiscovery"
+    >;
+    readContext(): Promise<BrowserListingReadContext>;
+  };
+};
+
+function browserWithRenderedFallback(
+  browser: BrowserPageJobInput["browser"],
+  posting: JobPosting | undefined,
+) {
+  if (
+    browser?.runtime.readRenderedPage &&
+    (!posting?.applicationUrl || !browser.runtime.runAgentDiscovery)
+  ) {
+    return browser;
+  }
+  return undefined;
 }

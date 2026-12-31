@@ -103,15 +103,7 @@ const recordInstructionTool = defineTool({
     }
     requested = [...new Set(requested)];
     if (requested.length === 0) {
-      if (frozenSelection && "filter" in frozenSelection)
-        throw new AssistantToolError(
-          "not_found",
-          "No jobs in that filter are ready to start Apply. Use list_shortlisted for this tab to distinguish an empty result from writing or failed resumes. No instruction was recorded.",
-        );
-      throw new AssistantToolError(
-        "missing_information",
-        "Name the jobs the instruction covers.",
-      );
+      rejectEmptyInstruction(frozenSelection);
     }
     // A typed Shortlisted filter is resolved once in storage, not one model call per page.
     const filterIds =
@@ -293,3 +285,17 @@ export const applicationTools = [
   updateInstructionTool,
   listInstructionsTool,
 ];
+
+function rejectEmptyInstruction(
+  frozenSelection: z.infer<typeof JobSelectionSchema> | undefined,
+): never {
+  if (frozenSelection && "filter" in frozenSelection)
+    throw new AssistantToolError(
+      "not_found",
+      "No jobs in that filter are ready to start Apply. Use list_shortlisted for this tab to distinguish an empty result from writing or failed resumes. No instruction was recorded.",
+    );
+  throw new AssistantToolError(
+    "missing_information",
+    "Name the jobs the instruction covers.",
+  );
+}

@@ -147,31 +147,49 @@ export async function rememberedAnswerFor(
       continue;
     }
     const updatedAtMs = Date.parse(row.updatedAt);
-    if (need.baseline) {
-      const prior = need.baseline.get(candidate.coordKey) ?? null;
-      const changed =
-        !prior ||
-        prior.id !== row.id ||
-        prior.updatedAt !== row.updatedAt ||
-        prior.answer !== row.answer;
-      if (!changed) continue;
-    } else if (
-      Number.isFinite(askedAtMs) &&
-      (!Number.isFinite(updatedAtMs) || updatedAtMs < askedAtMs)
-    ) {
+    if (!wasRememberedForNeed(need, candidate, row, { askedAtMs, updatedAtMs }))
       continue;
-    }
     const text = (row.preview || row.answer).slice(0, 300);
     if (!text) continue;
-    if (
-      !best ||
-      (Number.isFinite(updatedAtMs) &&
-        (!Number.isFinite(best.updatedAtMs) ||
-          updatedAtMs > best.updatedAtMs)) ||
-      (updatedAtMs === best.updatedAtMs && priority < best.priority)
-    ) {
+    if (ranksBeforeCurrentAnswer(best, updatedAtMs, priority)) {
       best = { priority, updatedAtMs, text };
     }
   }
   return best?.text ?? null;
+}
+
+function wasRememberedForNeed(
+  need: LinkedNeedSnapshot,
+  candidate: RememberedAnswerCandidate,
+  row: SavedAnswerBaseline,
+  { askedAtMs, updatedAtMs }: { askedAtMs: number; updatedAtMs: number },
+) {
+  if (need.baseline) {
+    const prior = need.baseline.get(candidate.coordKey) ?? null;
+    const changed =
+      !prior ||
+      prior.id !== row.id ||
+      prior.updatedAt !== row.updatedAt ||
+      prior.answer !== row.answer;
+    return changed;
+  } else if (
+    Number.isFinite(askedAtMs) &&
+    (!Number.isFinite(updatedAtMs) || updatedAtMs < askedAtMs)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function ranksBeforeCurrentAnswer(
+  best: { updatedAtMs: number; priority: number } | null,
+  updatedAtMs: number,
+  priority: number,
+) {
+  return (
+    !best ||
+    (Number.isFinite(updatedAtMs) &&
+      (!Number.isFinite(best.updatedAtMs) || updatedAtMs > best.updatedAtMs)) ||
+    (updatedAtMs === best.updatedAtMs && priority < best.priority)
+  );
 }

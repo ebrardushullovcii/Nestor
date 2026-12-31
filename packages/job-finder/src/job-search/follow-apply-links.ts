@@ -2,7 +2,6 @@ import {
   atsProviderForUrl,
   probeEmployerDestinationHtml,
   probeStructuredAtsPosting,
-  type EmployerDestinationHtmlPosting,
   type EmployerDestinationHtmlProbeResult,
   type StructuredAtsPostingProbeResult,
 } from "@nestor/browser-agent/public-board-feed";
@@ -12,32 +11,16 @@ import {
   type FoundJob,
   type ReadDiscoveryPostingPage,
   type ReadListingResult,
-  type SourcePostingDate,
 } from "@nestor/contracts";
-import { isSpecificApplyUrl } from "@nestor/db/job-store";
+import { hostOf, isGenericJobsIndexUrl } from "./apply-link-address";
+import {
+  withLinkedPosting,
+  withLinkedHtmlPosting,
+} from "./linked-employer-posting";
 import { normalizeJobIdentityUrl } from "@nestor/job-list-policy/identity";
 
 /** Matches listing detail read concurrency while staying within HTTP host queue limits. */
 const FOLLOW_APPLY_LINK_CONCURRENCY = 6;
-
-const NON_SPECIFIC_QUERY_PARAMS = new Set([
-  "campaign",
-  "fbclid",
-  "gclid",
-  "ref",
-  "ref_src",
-  "referrer",
-  "source",
-  "trk",
-]);
-
-function hostOf(url: string): string | null {
-  try {
-    return new URL(url).hostname.toLowerCase().replace(/^www\./u, "") || null;
-  } catch {
-    return null;
-  }
-}
 
 async function mapConcurrent<T, R>(
   items: readonly T[],
@@ -59,258 +42,7 @@ async function mapConcurrent<T, R>(
   return output;
 }
 
-const GENERIC_JOBS_INDEX_SEGMENTS = new Set([
-  "all",
-  "all-jobs",
-  "all-roles",
-  "apply",
-  "application",
-  "applications",
-  "board",
-  "career",
-  "careers",
-  "current-openings",
-  "de",
-  "en",
-  "en-gb",
-  "en-us",
-  "eu",
-  "fr",
-  "hiring",
-  "home",
-  "index",
-  "job",
-  "job-board",
-  "job-search",
-  "jobs",
-  "join",
-  "join-us",
-  "list",
-  "open-positions",
-  "open-roles",
-  "openings",
-  "opportunities",
-  "positions",
-  "postings",
-  "roles",
-  "search",
-  "search-jobs",
-  "uk",
-  "us",
-  "vacancies",
-  "work",
-]);
-
-function isGenericJobsIndexUrl(url: string): boolean {
-  if (!isSpecificApplyUrl(url)) return true;
-  const parsed = URL.parse(url.trim());
-  if (!parsed) return true;
-  const hasSpecificParam =
-    parsed.search.length > 1 &&
-    [...parsed.searchParams.keys()].some((key) => {
-      const lower = key.toLowerCase();
-      return !NON_SPECIFIC_QUERY_PARAMS.has(lower) && !lower.startsWith("utm_");
-    });
-  if (hasSpecificParam) return false;
-  const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
-  return (
-    segments.length === 0 ||
-    segments.every((segment) => GENERIC_JOBS_INDEX_SEGMENTS.has(segment))
-  );
-}
-
-function mergeLinkedSourceDates(
-  job: FoundJob,
-  linked: {
-    sourceKind: "employer_ats" | "employer_direct";
-    sourceId: string;
-    sourceLabel: string;
-    postedAt: string | null;
-  },
-  observedPageUrl: string,
-): SourcePostingDate[] | undefined {
-  const entries: SourcePostingDate[] = [
-    ...(job.facts?.sourcePostingDates ?? []),
-  ];
-  const hasValidMs = (value: string | null | undefined) =>
-    Boolean(value && Number.isFinite(Date.parse(value)));
-  if (hasValidMs(linked.postedAt)) {
-    const iso = new Date(Date.parse(linked.postedAt!)).toISOString();
-    if (
-      !entries.some(
-        (entry) =>
-          entry.sourceKind === linked.sourceKind &&
-          entry.url === observedPageUrl &&
-          entry.postedAt === iso,
-      )
-    ) {
-      entries.push({
-        sourceKind: linked.sourceKind,
-        sourceId: linked.sourceId,
-        sourceLabel: linked.sourceLabel,
-        url: observedPageUrl,
-        postedAt: iso,
-      });
-    }
-  }
-  if (hasValidMs(job.postedAt)) {
-    const iso = new Date(Date.parse(job.postedAt!)).toISOString();
-    if (
-      !entries.some(
-        (entry) =>
-          entry.sourceKind === "board" &&
-          entry.url === job.url &&
-          entry.postedAt === iso,
-      )
-    ) {
-      entries.push({
-        sourceKind: "board",
-        sourceId: job.sourceId,
-        sourceLabel: job.sourceLabel,
-        url: job.url,
-        postedAt: iso,
-      });
-    }
-  }
-  return entries.length > 0 ? entries : undefined;
-}
-
-/** Keep the destination's own identity and evidence separate from the
- * board's account. The fit reader can see disagreements between them. */
-function withLinkedPosting(
-  job: FoundJob,
-  posting: Extract<StructuredAtsPostingProbeResult, { status: "found" }>["posting"],
-): FoundJob {
-  const observed =
-    URL.parse(posting.observedUrl) ?? new URL(posting.requestedUrl);
-  const observedPageUrl = observed.origin + observed.pathname;
-  const jobLocations = posting.jobLocations ?? [];
-  const locationDetails = posting.locationDetails.filter(
-    (label) => !jobLocations.includes(label),
-  );
-  // The provider may publish the same vacancy on a custom domain. Only its
-  // job-specific address is a listing alias. A common form or jobs homepage
-  // still belongs in applyUrl and can represent multiple openings.
-  const canonical = URL.parse(normalizeJobIdentityUrl(posting.canonicalUrl));
-  const id = posting.sourceJobId;
-  const alias =
-    canonical &&
-    id &&
-    posting.canonicalUrl !== posting.requestedUrl &&
-    posting.canonicalUrl !== job.url &&
-    !job.alternateUrls?.includes(posting.canonicalUrl) &&
-    (canonical.pathname.split("/").includes(id) ||
-      [...canonical.searchParams.values()].includes(id));
-  const employerPosting = {
-    pageUrl: observedPageUrl,
-    title: posting.title,
-    jobLocations,
-    ...(posting.company ? { company: posting.company } : {}),
-    ...(posting.sourceJobId ? { sourceJobId: posting.sourceJobId } : {}),
-    ...(locationDetails.length ? { locationDetails } : {}),
-    ...(posting.workModes.length ? { workModes: posting.workModes } : {}),
-    ...(posting.employmentType
-      ? { employmentType: posting.employmentType }
-      : {}),
-    ...(posting.salaryText ? { salaryText: posting.salaryText } : {}),
-    ...(posting.postedAt ? { postedAt: posting.postedAt } : {}),
-    metadata: posting.metadata,
-  };
-  const sourcePostingDates = mergeLinkedSourceDates(
-    job,
-    {
-      sourceKind: "employer_ats",
-      sourceId: posting.provider,
-      sourceLabel: posting.provider,
-      postedAt: posting.postedAt,
-    },
-    observedPageUrl,
-  );
-  return {
-    ...job,
-    ...(alias
-      ? { alternateUrls: [...(job.alternateUrls ?? []), posting.canonicalUrl] }
-      : {}),
-    // Employer ATS publication date beats board scrape/repost date while both
-    // labeled dates stay preserved in `facts.sourcePostingDates`.
-    postedAt: posting.postedAt ?? job.postedAt,
-    description:
-      posting.description && !job.description.includes(posting.description)
-        ? `${job.description}\n\nLinked employer posting (${posting.title}):\n${posting.description}`
-        : job.description,
-    ...(posting.providerClosed && !job.hiddenReason?.startsWith("Closed:")
-      ? {
-          hiddenReason:
-            "Closed: this vacancy is no longer accepting applications.",
-          hideOwner: "closed_listing" as const,
-        }
-      : {}),
-    facts: {
-      ...job.facts,
-      employerPosting,
-      ...(sourcePostingDates ? { sourcePostingDates } : {}),
-    },
-  };
-}
-
-/**
- * Attach factual evidence read from an external non-API employer HTML page
- * beside the board's listing without overwriting the board's own fields.
- */
-function withLinkedHtmlPosting(
-  job: FoundJob,
-  posting: EmployerDestinationHtmlPosting,
-): FoundJob {
-  const observed =
-    URL.parse(posting.observedUrl) ?? new URL(posting.requestedUrl);
-  const observedPageUrl = observed.origin + observed.pathname;
-  const host = hostOf(observedPageUrl) ?? "employer_page";
-  const employerPosting = {
-    pageUrl: observedPageUrl,
-    title: posting.title,
-    jobLocations: posting.jobLocations,
-    ...(posting.company ? { company: posting.company } : {}),
-    ...(posting.locationDetails.length
-      ? { locationDetails: posting.locationDetails }
-      : {}),
-    ...(posting.workModes.length ? { workModes: posting.workModes } : {}),
-    ...(posting.employmentType
-      ? { employmentType: posting.employmentType }
-      : {}),
-    ...(posting.salaryText ? { salaryText: posting.salaryText } : {}),
-    ...(posting.postedAt ? { postedAt: posting.postedAt } : {}),
-    ...(Object.keys(posting.metadata).length
-      ? { metadata: posting.metadata }
-      : {}),
-  };
-  const sourcePostingDates = mergeLinkedSourceDates(
-    job,
-    {
-      sourceKind: "employer_direct",
-      sourceId: host,
-      sourceLabel: posting.company ?? host,
-      postedAt: posting.postedAt,
-    },
-    observedPageUrl,
-  );
-  return {
-    ...job,
-    postedAt: posting.postedAt ?? job.postedAt,
-    description:
-      posting.description && !job.description.includes(posting.description)
-        ? `${job.description}\n\nLinked employer posting (${posting.title}):\n${posting.description}`
-        : job.description,
-    facts: {
-      ...job.facts,
-      employerPosting,
-      ...(sourcePostingDates ? { sourcePostingDates } : {}),
-    },
-  };
-}
-
-type LandingOutcome =
-  | { finalUrl: string; notFoundStatus?: 404 | 410 }
-  | null;
+type LandingOutcome = { finalUrl: string; notFoundStatus?: 404 | 410 } | null;
 
 /**
  * A board often gives its own address as a listing's apply link, one that
@@ -335,6 +67,72 @@ export async function followBoardApplyLinks(
   readPage: ReadDiscoveryPostingPage,
   signal: AbortSignal | undefined,
 ): Promise<ReadListingResult> {
+  const { land, linked, linkedHtml } = createApplyLinkProbes(readPage, signal);
+  const newlyClosed = new Set<string>();
+  const jobs = await mapConcurrent(
+    result.jobs,
+    FOLLOW_APPLY_LINK_CONCURRENCY,
+    async (job): Promise<FoundJob> => {
+      signal?.throwIfAborted();
+      const board = hostOf(job.url);
+      if (!job.applyUrl || job.applyUrl === job.url || !board) return job;
+      let followed = job;
+      if (hostOf(job.applyUrl) === board) {
+        const landing = await land(job.applyUrl, board);
+        followed = recordApplyLinkLanding(job, job.applyUrl, board, landing);
+      }
+      const destination = followed.applyUrl;
+      if (
+        !destination ||
+        !isWebPageUrl(destination) ||
+        hostOf(destination) === board ||
+        Boolean(followed.hiddenReason) ||
+        Boolean(followed.facts?.employerPosting) ||
+        Boolean(followed.facts?.atsAvailabilityEvidence) ||
+        isGenericJobsIndexUrl(destination)
+      )
+        return followed;
+      const probe = await linked(destination);
+      if (probe.status === "found") {
+        if (probe.posting.providerClosed) {
+          newlyClosed.add(followed.url);
+        }
+        return withLinkedPosting(followed, probe.posting);
+      }
+      if (probe.status === "unavailable") {
+        return {
+          ...followed,
+          facts: {
+            ...followed.facts,
+            atsAvailabilityEvidence: probe.evidence,
+          },
+        };
+      }
+      if (probe.status === "unsupported" || probe.status === "error") {
+        const htmlProbe = await linkedHtml(
+          destination,
+          followed.title,
+          followed.company,
+        );
+        return recordEmployerHtmlProbe(
+          followed,
+          destination,
+          htmlProbe,
+          newlyClosed,
+        );
+      }
+      return followed;
+    },
+  );
+  if (!newlyClosed.size) return { ...result, jobs };
+  const closed = [...new Set([...(result.closed ?? []), ...newlyClosed])];
+  return { ...result, jobs, closed };
+}
+
+function createApplyLinkProbes(
+  readPage: ReadDiscoveryPostingPage,
+  signal: AbortSignal | undefined,
+) {
   const landings = new Map<string, Promise<LandingOutcome>>();
   const land = (url: string, board: string) => {
     let landing = landings.get(url);
@@ -398,139 +196,104 @@ export async function followBoardApplyLinks(
     }
     return probe;
   };
-  const newlyClosed = new Set<string>();
-  const jobs = await mapConcurrent(
-    result.jobs,
-    FOLLOW_APPLY_LINK_CONCURRENCY,
-    async (job): Promise<FoundJob> => {
-      signal?.throwIfAborted();
-      const board = hostOf(job.url);
-      if (!job.applyUrl || job.applyUrl === job.url || !board) return job;
-      let followed = job;
-      if (hostOf(job.applyUrl) === board) {
-        const landing = await land(job.applyUrl, board);
-        const landed = landing?.finalUrl ?? null;
-        const host = landed && hostOf(landed);
-        const landedIsSpecificPosting = Boolean(
-          landed && !isGenericJobsIndexUrl(landed),
-        );
-        const promoteApplyUrl = Boolean(
-          landed && host && host !== board && landedIsSpecificPosting,
-        );
-        const redirected = Boolean(
-          landed &&
-            normalizeJobIdentityUrl(landed) !==
-              normalizeJobIdentityUrl(job.applyUrl),
-        );
-        const observedAt = new Date().toISOString();
-        followed = {
-          ...job,
-          ...(promoteApplyUrl ? { applyUrl: landed! } : {}),
-          facts: {
-            ...job.facts,
-            applyLinkFollowedUrl: host ? job.applyUrl : null,
-            ...(!promoteApplyUrl && redirected && landed
-              ? {
-                  applyLinkRedirectEvidence: {
-                    requestedUrl: job.applyUrl,
-                    landedUrl: landed,
-                    observedAt,
-                    differentHost: Boolean(host && host !== board),
-                    genericOrNonPosting: !landedIsSpecificPosting,
-                  },
-                }
-              : {}),
-            ...(landing?.notFoundStatus && landed
-              ? {
-                  atsAvailabilityEvidence: {
-                    provider: atsProviderForUrl(landed) ?? "employer_page",
-                    requestedUrl: landed,
-                    observedUrl: landed,
-                    observedAt,
-                    reason: "http_not_found" as const,
-                    status: landing.notFoundStatus,
-                    detail: `Employer destination page returned HTTP ${landing.notFoundStatus} at ${observedAt}.`,
-                  },
-                }
-              : {}),
-          },
-        };
-      }
-      const destination = followed.applyUrl;
-      if (
-        !destination ||
-        !isWebPageUrl(destination) ||
-        hostOf(destination) === board ||
-        Boolean(followed.hiddenReason) ||
-        Boolean(followed.facts?.employerPosting) ||
-        Boolean(followed.facts?.atsAvailabilityEvidence) ||
-        isGenericJobsIndexUrl(destination)
-      )
-        return followed;
-      const probe = await linked(destination);
-      if (probe.status === "found") {
-        if (probe.posting.providerClosed) {
-          newlyClosed.add(followed.url);
-        }
-        return withLinkedPosting(followed, probe.posting);
-      }
-      if (probe.status === "unavailable") {
-        return {
-          ...followed,
-          facts: {
-            ...followed.facts,
-            atsAvailabilityEvidence: probe.evidence,
-          },
-        };
-      }
-      if (probe.status === "unsupported" || probe.status === "error") {
-        const htmlProbe = await linkedHtml(
-          destination,
-          followed.title,
-          followed.company,
-        );
-        if (htmlProbe.status === "structured_found") {
-          if (htmlProbe.posting.providerClosed) {
-            newlyClosed.add(followed.url);
-          }
-          return withLinkedPosting(followed, htmlProbe.posting);
-        }
-        if (htmlProbe.status === "found") {
-          return withLinkedHtmlPosting(followed, htmlProbe.posting);
-        }
-        if (htmlProbe.status === "unavailable") {
-          return {
-            ...followed,
-            facts: {
-              ...followed.facts,
-              atsAvailabilityEvidence: htmlProbe.evidence,
-            },
-          };
-        }
-        if (htmlProbe.status === "redirected_generic") {
-          const landedHost = hostOf(htmlProbe.landedUrl);
-          const destHost = hostOf(destination);
-          return {
-            ...followed,
-            facts: {
-              ...followed.facts,
-              applyLinkRedirectEvidence: {
-                requestedUrl: destination,
-                landedUrl: htmlProbe.landedUrl,
-                observedAt: htmlProbe.observedAt,
-                differentHost: Boolean(
-                  landedHost && destHost && landedHost !== destHost,
-                ),
-                genericOrNonPosting: true,
-              },
-            },
-          };
-        }
-      }
-      return followed;
-    },
+  return { land, linked, linkedHtml };
+}
+
+function recordApplyLinkLanding(
+  job: FoundJob,
+  applyUrl: string,
+  board: string,
+  landing: LandingOutcome,
+): FoundJob {
+  const landed = landing?.finalUrl ?? null;
+  const host = landed && hostOf(landed);
+  const landedIsSpecificPosting = Boolean(
+    landed && !isGenericJobsIndexUrl(landed),
   );
-  if (!newlyClosed.size) return { ...result, jobs };
-  const closed = [...new Set([...(result.closed ?? []), ...newlyClosed])];
-  return { ...result, jobs, closed };
+  const promoteApplyUrl = Boolean(
+    landed && host && host !== board && landedIsSpecificPosting,
+  );
+  const redirected = Boolean(
+    landed &&
+    normalizeJobIdentityUrl(landed) !== normalizeJobIdentityUrl(applyUrl),
+  );
+  const observedAt = new Date().toISOString();
+  return {
+    ...job,
+    ...(promoteApplyUrl ? { applyUrl: landed! } : {}),
+    facts: {
+      ...job.facts,
+      applyLinkFollowedUrl: host ? applyUrl : null,
+      ...(!promoteApplyUrl && redirected && landed
+        ? {
+            applyLinkRedirectEvidence: {
+              requestedUrl: applyUrl,
+              landedUrl: landed,
+              observedAt,
+              differentHost: Boolean(host && host !== board),
+              genericOrNonPosting: !landedIsSpecificPosting,
+            },
+          }
+        : {}),
+      ...(landing?.notFoundStatus && landed
+        ? {
+            atsAvailabilityEvidence: {
+              provider: atsProviderForUrl(landed) ?? "employer_page",
+              requestedUrl: landed,
+              observedUrl: landed,
+              observedAt,
+              reason: "http_not_found" as const,
+              status: landing.notFoundStatus,
+              detail: `Employer destination page returned HTTP ${landing.notFoundStatus} at ${observedAt}.`,
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+function recordEmployerHtmlProbe(
+  followed: FoundJob,
+  destination: string,
+  htmlProbe: EmployerDestinationHtmlProbeResult,
+  newlyClosed: Set<string>,
+): FoundJob {
+  if (htmlProbe.status === "structured_found") {
+    if (htmlProbe.posting.providerClosed) {
+      newlyClosed.add(followed.url);
+    }
+    return withLinkedPosting(followed, htmlProbe.posting);
+  }
+  if (htmlProbe.status === "found") {
+    return withLinkedHtmlPosting(followed, htmlProbe.posting);
+  }
+  if (htmlProbe.status === "unavailable") {
+    return {
+      ...followed,
+      facts: {
+        ...followed.facts,
+        atsAvailabilityEvidence: htmlProbe.evidence,
+      },
+    };
+  }
+  if (htmlProbe.status === "redirected_generic") {
+    const landedHost = hostOf(htmlProbe.landedUrl);
+    const destHost = hostOf(destination);
+    return {
+      ...followed,
+      facts: {
+        ...followed.facts,
+        applyLinkRedirectEvidence: {
+          requestedUrl: destination,
+          landedUrl: htmlProbe.landedUrl,
+          observedAt: htmlProbe.observedAt,
+          differentHost: Boolean(
+            landedHost && destHost && landedHost !== destHost,
+          ),
+          genericOrNonPosting: true,
+        },
+      },
+    };
+  }
+  return followed;
 }

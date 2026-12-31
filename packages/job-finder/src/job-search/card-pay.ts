@@ -72,13 +72,19 @@ function currencyOf(symbol?: string, code?: string): PayCurrency | null {
   return { family: upper, code: upper };
 }
 
-function resolveSpanCurrency(
-  sym1?: string,
-  code1?: string,
-  sym2?: string,
-  code2?: string,
-  trailingCode?: string,
-): PayCurrency | null {
+function resolveSpanCurrency({
+  sym1,
+  code1,
+  sym2,
+  code2,
+  trailingCode,
+}: {
+  sym1: string | undefined;
+  code1: string | undefined;
+  sym2: string | undefined;
+  code2: string | undefined;
+  trailingCode: string | undefined;
+}): PayCurrency | null {
   const leading = currencyOf(sym1, code1) ?? currencyOf(sym2, code2);
   const trailing = currencyOf(undefined, trailingCode);
   if (!leading) return trailing;
@@ -106,47 +112,48 @@ function parseFigure(raw: string): number | null {
 export function extractCardPay(text: string): PayAmount[] {
   const amounts: PayAmount[] = [];
   for (const match of text.matchAll(PAY_SPAN_RE)) {
-    const [
-      ,
-      sym1,
-      code1,
-      num1,
-      k1,
-      sym2,
-      code2,
-      num2,
-      k2,
-      trailingCode,
-      period1,
-      period2,
-    ] = match;
-    const currency = resolveSpanCurrency(
-      sym1,
-      code1,
-      sym2,
-      code2,
-      trailingCode,
-    );
-    const periodWord = (period1 ?? period2)?.toLowerCase();
-    const period = periodWord ? (PERIODS[periodWord] ?? null) : null;
-    const isKRange =
-      num2 !== undefined && (k1 !== undefined || k2 !== undefined);
-    const isKWithPeriod = k1 !== undefined && period !== null;
-    if (!currency && !isKRange && !isKWithPeriod) continue;
-    const first = parseFigure(num1 ?? "");
-    const second = num2 !== undefined ? parseFigure(num2) : null;
-    if (first === null) continue;
-    // "120-150k" shares the second figure's thousands.
-    const firstK =
-      k1 !== undefined ||
-      (k2 !== undefined && second !== null && first < 1000 && first <= second);
-    amounts.push({ value: firstK ? first * 1000 : first, currency, period });
-    if (second !== null) {
-      const value = k2 !== undefined ? second * 1000 : second;
-      amounts.push({ value, currency, period });
-    }
+    appendPaySpan(amounts, match);
   }
   return amounts;
+}
+
+function appendPaySpan(amounts: PayAmount[], match: RegExpMatchArray) {
+  const [
+    ,
+    sym1,
+    code1,
+    num1,
+    k1,
+    sym2,
+    code2,
+    num2,
+    k2,
+    trailingCode,
+    period1,
+    period2,
+  ] = match;
+  const currency = resolveSpanCurrency({
+    sym1,
+    code1,
+    sym2,
+    code2,
+    trailingCode,
+  });
+  const periodWord = (period1 ?? period2)?.toLowerCase();
+  const period = periodWord ? (PERIODS[periodWord] ?? null) : null;
+  if (!isStatedPaySpan(currency, { num2, k1, k2, period })) return;
+  const first = parseFigure(num1 ?? "");
+  const second = num2 !== undefined ? parseFigure(num2) : null;
+  if (first === null) return;
+  // "120-150k" shares the second figure's thousands.
+  const firstK =
+    k1 !== undefined ||
+    (k2 !== undefined && second !== null && first < 1000 && first <= second);
+  amounts.push({ value: firstK ? first * 1000 : first, currency, period });
+  if (second !== null) {
+    const value = k2 !== undefined ? second * 1000 : second;
+    amounts.push({ value, currency, period });
+  }
 }
 
 function currenciesCompatible(
@@ -179,4 +186,24 @@ export function cardPayMatchesSavedSalary(
         (!stored.period || !amount.period || stored.period === amount.period),
     ),
   );
+}
+
+function isStatedPaySpan(
+  currency: PayCurrency | null,
+  {
+    num2,
+    k1,
+    k2,
+    period,
+  }: {
+    num2: string | undefined;
+    k1: string | undefined;
+    k2: string | undefined;
+    period: PayAmount["period"];
+  },
+) {
+  const isKRange = num2 !== undefined && (k1 !== undefined || k2 !== undefined);
+  const isKWithPeriod = k1 !== undefined && period !== null;
+  if (!currency && !isKRange && !isKWithPeriod) return false;
+  return true;
 }

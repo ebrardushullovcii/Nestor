@@ -48,7 +48,9 @@ function isPlainNullSchema(value: unknown): boolean {
   return keys.length === 1 && record.type === "null";
 }
 
-function isSimplePrimitiveSchema(value: unknown): value is Record<string, unknown> & { type: string } {
+function isSimplePrimitiveSchema(
+  value: unknown,
+): value is Record<string, unknown> & { type: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   return (
@@ -81,7 +83,12 @@ function compactJsonSchemaNode(
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(input)) {
     if (STRIPPED_SCHEMA_KEYS.has(key)) continue;
-    if (key === "properties" && entry && typeof entry === "object" && !Array.isArray(entry)) {
+    if (
+      key === "properties" &&
+      entry &&
+      typeof entry === "object" &&
+      !Array.isArray(entry)
+    ) {
       const nextProps: Record<string, unknown> = {};
       for (const [propName, propSchema] of Object.entries(
         entry as Record<string, unknown>,
@@ -104,32 +111,7 @@ function compactJsonSchemaNode(
     }
     out[key] = compactJsonSchemaNode(entry, omitProperties);
   }
-  if (Array.isArray(out.anyOf) && out.anyOf.length === 2) {
-    const first: unknown = out.anyOf[0];
-    const second: unknown = out.anyOf[1];
-    const primitive = isPlainNullSchema(first)
-      ? isSimplePrimitiveSchema(second)
-        ? second
-        : null
-      : isPlainNullSchema(second)
-        ? isSimplePrimitiveSchema(first)
-          ? first
-          : null
-        : null;
-    if (primitive) {
-      const rest = { ...out };
-      delete rest.anyOf;
-      return {
-        ...rest,
-        ...primitive,
-        type: [primitive.type, "null"],
-        ...(typeof rest.description === "string" && !primitive.description
-          ? { description: rest.description }
-          : {}),
-      };
-    }
-  }
-  return out;
+  return compactNullablePrimitive(out);
 }
 
 /** An embedded tool schema needs no dialect declaration. Keep all of its
@@ -240,4 +222,33 @@ export function assistantCommandTools<
   return Object.keys(catalog)
     .filter((name) => !catalog[name]!.rendererOnly)
     .map(create);
+}
+
+function compactNullablePrimitive(out: Record<string, unknown>) {
+  if (Array.isArray(out.anyOf) && out.anyOf.length === 2) {
+    const first: unknown = out.anyOf[0];
+    const second: unknown = out.anyOf[1];
+    const primitive = isPlainNullSchema(first)
+      ? isSimplePrimitiveSchema(second)
+        ? second
+        : null
+      : isPlainNullSchema(second)
+        ? isSimplePrimitiveSchema(first)
+          ? first
+          : null
+        : null;
+    if (primitive) {
+      const rest = { ...out };
+      delete rest.anyOf;
+      return {
+        ...rest,
+        ...primitive,
+        type: [primitive.type, "null"],
+        ...(typeof rest.description === "string" && !primitive.description
+          ? { description: rest.description }
+          : {}),
+      };
+    }
+  }
+  return out;
 }

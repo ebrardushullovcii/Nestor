@@ -122,7 +122,7 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
   let deferredForApply = false;
   let deferredContextSync = false;
   let applyRecheckTimer: ReturnType<typeof setTimeout> | null = null;
-  let wakeupRateLimitSleep: (() => void) | null = null;
+  const sleep: BackoffSleep = { wake: null };
   let rateLimitAttempts = 0;
   let rateLimitRetryAt = 0;
   const yieldWaiters = new Set<() => void>();
@@ -209,16 +209,12 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
     deps.onResume(delayMs);
   };
 
-  const noteApplyBusy = () => {
-    wakeupRateLimitSleep?.();
-    for (const wake of [...yieldWaiters]) wake();
-  };
-
-  const unsubscribeApplyActivity = deps.onApplyActivityChange?.((busy) => {
-    if (deps.lifetimeSignal.aborted) return;
-    if (busy) noteApplyBusy();
-    else tryResume();
-  });
+  const { noteApplyBusy, unsubscribeApplyActivity } = observeApplyActivity(
+    deps,
+    sleep,
+    yieldWaiters,
+    tryResume,
+  );
 
   return {
     get deferred() {
@@ -264,26 +260,7 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
         yieldWaiters.delete(wake);
       };
     },
-    async waitRateLimitBackoff(
-      delayMs: number,
-      signal: AbortSignal,
-    ): Promise<"completed" | "yielded"> {
-      if (delayMs <= 0) return isApplyActive() ? "yielded" : "completed";
-      const sleepController = new AbortController();
-      const abortSleep = () => sleepController.abort();
-      signal.addEventListener("abort", abortSleep, { once: true });
-      wakeupRateLimitSleep = abortSleep;
-      try {
-        await sleepAbortable(delayMs, sleepController.signal);
-        return isApplyActive() ? "yielded" : "completed";
-      } catch (sleepError) {
-        if (signal.aborted) throw sleepError;
-        return "yielded";
-      } finally {
-        if (wakeupRateLimitSleep === abortSleep) wakeupRateLimitSleep = null;
-        signal.removeEventListener("abort", abortSleep);
-      }
-    },
+    waitRateLimitBackoff: createBackoffWaiter(isApplyActive, sleep),
     dispose() {
       clearDefer();
       noteApplyBusy();
@@ -291,4 +268,57 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
       unsubscribeApplyActivity?.();
     },
   };
+}
+
+interface BackoffSleep {
+  wake: (() => void) | null;
+}
+
+function createBackoffWaiter(
+  isApplyActive: () => boolean,
+  sleep: BackoffSleep,
+) {
+  return async function waitRateLimitBackoff(
+    delayMs: number,
+    signal: AbortSignal,
+  ): Promise<"completed" | "yielded"> {
+    if (delayMs <= 0) return isApplyActive() ? "yielded" : "completed";
+    const sleepController = new AbortController();
+    const abortSleep = () => sleepController.abort();
+    signal.addEventListener("abort", abortSleep, { once: true });
+    sleep.wake = abortSleep;
+    try {
+      await sleepAbortable(delayMs, sleepController.signal);
+      return isApplyActive() ? "yielded" : "completed";
+    } catch (sleepError) {
+      if (signal.aborted) throw sleepError;
+      return "yielded";
+    } finally {
+      if (sleep.wake === abortSleep) sleep.wake = null;
+      signal.removeEventListener("abort", abortSleep);
+    }
+  };
+}
+
+function observeApplyActivity(
+  deps: Pick<
+    FitApplyCoordinatorDeps,
+    "onApplyActivityChange" | "lifetimeSignal"
+  >,
+  sleep: BackoffSleep,
+  yieldWaiters: ReadonlySet<() => void>,
+  tryResume: () => void,
+) {
+  const noteApplyBusy = () => {
+    sleep.wake?.();
+    for (const wake of [...yieldWaiters]) wake();
+  };
+
+  const unsubscribeApplyActivity = deps.onApplyActivityChange?.((busy) => {
+    if (deps.lifetimeSignal.aborted) return;
+    if (busy) noteApplyBusy();
+    else tryResume();
+  });
+
+  return { noteApplyBusy, unsubscribeApplyActivity };
 }

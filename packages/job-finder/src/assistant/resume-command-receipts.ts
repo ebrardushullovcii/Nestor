@@ -63,18 +63,7 @@ export function resumeReadResult(
         ...sources.values(),
       ])
     : null;
-  const guidance =
-    resume?.state === "writing" || resume?.state === "queued"
-      ? "The requested draft is in progress. Read get_resume for the result. Another write would restart it."
-      : resume?.state === "ready" && resume.draft
-        ? "Edit with edit_resume using resume.updatedAt."
-        : !resume
-          ? `No resume exists for this job, so there is nothing to open, edit or export as a PDF.${
-              job.stage === "found" || job.stage === "hidden"
-                ? " The job is in Find jobs. Moving it to Shortlisted may create a new draft and requires a separate request."
-                : ""
-            }`
-          : "";
+  const guidance = resumeReadGuidance(job, resume);
   return {
     summary:
       `${job.title} at ${job.company}: ${resume?.state ?? "no resume yet"}.${guidance ? ` ${guidance}` : ""}` +
@@ -231,4 +220,23 @@ export function resumeCommandReceipts(
       return { summary, data: resumeResultData(value), parts: [part] };
     },
   };
+}
+
+function resumeReadGuidance(
+  job: ResumeCommandOutput<"get_resume">["job"],
+  resume: ResumeCommandOutput<"get_resume">["resume"],
+) {
+  const guidance =
+    resume?.state === "writing" || resume?.state === "queued"
+      ? "The requested draft is in progress. Read get_resume for the result. Another write would restart it."
+      : resume?.state === "ready" && resume.draft
+        ? "Edit with edit_resume using resume.updatedAt."
+        : !resume
+          ? `No resume exists for this job, so there is nothing to open, edit or export as a PDF.${
+              job.stage === "found" || job.stage === "hidden"
+                ? " The job is in Find jobs. Moving it to Shortlisted may create a new draft and requires a separate request."
+                : ""
+            }`
+          : "";
+  return guidance;
 }
