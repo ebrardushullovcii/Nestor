@@ -9,7 +9,7 @@ import { createApplicationStore } from "../applications/application-store";
 import { invalidateEmployerFits } from "../fit/employer-fits";
 import { createHomeStore } from "../overview/home";
 import { createPreferencesStore } from "../profile/preferences-store";
-import { createReplyScheduleStore } from "../tracker/reply-schedule";
+import { createReplyScheduleStore } from "../tracker/replies/board-schedule";
 import { JOB_STORE_SCHEMA } from "./schema";
 import { createTrackerStore } from "../tracker/tracker";
 import { addMissingColumns } from "./open-database";

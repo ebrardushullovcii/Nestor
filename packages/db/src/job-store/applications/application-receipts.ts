@@ -2,7 +2,7 @@ import {
   SubmissionOutcomeRecordSchema,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-import { EVENT_PRECISION } from "../tracker/tracker-replies";
+
 import {
   applicationSendReviews,
   REVIEWABLE_APPLICATION,
@@ -14,6 +14,7 @@ import { toIso } from "../shared/to-iso";
 import { employerMailAfterSend } from "../status/application-row-sql";
 import type { ApplicationContext } from "./application-context";
 import { effectiveLedgerOutcomes } from "../sends/effective-ledger-outcomes";
+import { EVENT_PRECISION } from "../tracker/replies/stored-events";
 export function applicationReceipts(
   context: Pick<ApplicationContext, "sql" | "getApplication">,
 ) {

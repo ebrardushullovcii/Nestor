@@ -19,7 +19,7 @@ import type { SQLInputValue } from "node:sqlite";
 
 import { STANDING_SEND_OF_ROW } from "../sends/send-identity";
 import { ensureSendRecords } from "../sends/send-records";
-import { OUTCOME_TARGET_STATUS } from "./tracker-replies";
+import { OUTCOME_TARGET_STATUS } from "./replies/apply-findings";
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 

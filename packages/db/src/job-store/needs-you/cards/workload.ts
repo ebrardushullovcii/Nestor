@@ -1,4 +1,3 @@
-import { readSiteProfileSteps } from "../../job-sites/job-sites";
 import {
   NEEDS_YOU_ITEM_IS_OPEN_WORK,
   liveApplicationWaitsOnItem,
@@ -8,6 +7,7 @@ import { inputOf, toTask, type Task } from "./task";
 import { type ChoiceLink, relatedChoices } from "../questions/related-choices";
 import { taskLinkedCompanies, answerCards } from "./card-queries";
 import { countApplicationActions } from "../../status/application-status-reads";
+import { readSiteProfileSteps } from "../../job-sites/site-profile-steps";
 
 /**
  * What Needs you holds, counted once for the badge, the Workbench, Home and

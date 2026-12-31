@@ -5,7 +5,7 @@ import {
 } from "@nestor/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApplicationStore } from "../applications/application-store";
-import { createDailyPreparation } from "../daily-run/daily-run-preparation";
+import { createDailyPreparation } from "../daily-run/preparation";
 import { createPreferencesStore, createResumeStore } from "../job-store";
 import { invalidateProfileResumes } from "../profile/profile-effects";
 import type { JobStore } from "../shared/store";

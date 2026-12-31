@@ -17,7 +17,7 @@ import { readNeedsYouWorkload } from "../needs-you/cards/workload";
 import { createResumeStore } from "../resumes/resumes";
 import { APPLY_TAKES_NOW } from "../status/shortlist-status";
 
-import { createTrackerStore, SCHEDULE_NEEDS_A_DATE } from "../tracker/tracker";
+import { createTrackerStore } from "../tracker/tracker";
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import { readNeedsYouSummary } from "./home-needs-you";
@@ -28,6 +28,7 @@ import {
   readShortlistedWork,
 } from "./home-progress";
 import { readApplicationStatusCounts } from "../status/application-status-reads";
+import { SCHEDULE_NEEDS_A_DATE } from "../tracker/schedule";
 
 /** Interviews and reminders this far ahead show on Home. */
 const UPCOMING_MS = 7 * DAY_MS;

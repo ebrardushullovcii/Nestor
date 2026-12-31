@@ -1,4 +1,3 @@
-import { readSiteProfileSteps } from "../../job-sites/job-sites";
 import { NeedsYouCountsSchema, type NeedsYouCounts } from "@nestor/contracts";
 import {
   EFFECTIVE_EMPLOYER_SCOPE,
@@ -9,6 +8,7 @@ import { NEEDS_YOU_ITEM_IS_OPEN_WORK } from "../../status/status";
 import type { JobStore } from "../../shared/store";
 import { type Task } from "./task";
 import { readNeedsYouWorkload } from "./workload";
+import { readSiteProfileSteps } from "../../job-sites/site-profile-steps";
 
 export function createTaskReads(context: {
   sql: JobStore["sql"];
