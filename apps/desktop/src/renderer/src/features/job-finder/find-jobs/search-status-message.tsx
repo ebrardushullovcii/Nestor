@@ -207,7 +207,7 @@ export function renderSearchStatusMessage(input: {
             className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
           />
         ) : null}
-        <span className="grid min-w-0 flex-1 overflow-hidden">
+        <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden">
           {/* Reserve the natural width of the full line so FitText can
               shorten it when needed without leaving a gap before the link. */}
           <span
