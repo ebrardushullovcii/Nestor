@@ -76,6 +76,7 @@ export function searchStatusPhase(input: { props: SearchStatusProps }) {
 }
 export function useFitStatusActions(input: {
   phase: ReturnType<typeof searchStatusPhase>;
+  onStopScoring?: SearchStatusProps["onStopScoring"];
 }) {
   const { running, fitting } = input.phase;
   const [fitPending, setFitPending] = useState(false);
@@ -83,6 +84,7 @@ export function useFitStatusActions(input: {
   const fitAction = (command: "retry_fit" | "stop_search") => {
     setFitPending(true);
     setFitError(null);
+    if (command === "stop_search") input.onStopScoring?.();
     void window.nestor.jobs
       .run(command, {})
       .catch((reason: unknown) => {
