@@ -218,81 +218,11 @@ export function preserveUserCorrectionsForUnchangedSource(input: {
     }
 
     if (candidate.target.section === "skill" && isListTarget(candidate)) {
-      const incomingValues = toCandidateListValues(candidate);
-      if (incomingValues.length === 0) {
-        return candidate;
-      }
-      const currentValues = currentSkillSetForCandidate(
-        input.profile,
-        candidate,
-      );
-      const isSkillGroupTarget =
-        candidate.target.key.startsWith("skillGroups.");
-      const priorValuesForExactTarget = isSkillGroupTarget
-        ? new Set(
-            settled
-              .filter(
-                (prior) =>
-                  prior.target.section === "skill" &&
-                  prior.target.key === candidate.target.key,
-              )
-              .flatMap((prior) => toCandidateListValues(prior))
-              .map(normalizeText)
-              .filter(Boolean),
-          )
-        : priorSkillValues;
-
-      const wasRemovedByUser = (normalized: string): boolean => {
-        if (currentValues.has(normalized)) {
-          return false;
-        }
-        if (priorValuesForExactTarget.has(normalized)) {
-          return true;
-        }
-        return (
-          priorSkillValues.has(normalized) && !allSavedSkills.has(normalized)
-        );
-      };
-
-      const genuinelyNew = incomingValues.filter((entry) => {
-        const normalized = normalizeText(entry);
-        return (
-          normalized.length > 0 &&
-          !currentValues.has(normalized) &&
-          !wasRemovedByUser(normalized)
-        );
+      return preserveRemovedSkills(candidate, input, {
+        settled,
+        priorSkillValues,
+        allSavedSkills,
       });
-      const touchesPreviouslyRemoved = incomingValues.some((entry) => {
-        const normalized = normalizeText(entry);
-        return normalized.length > 0 && wasRemovedByUser(normalized);
-      });
-
-      if (genuinelyNew.length === 0) {
-        if (
-          touchesPreviouslyRemoved ||
-          incomingValues.every((entry) =>
-            priorValuesForExactTarget.has(normalizeText(entry)),
-          )
-        ) {
-          return rejectAsAlreadyImported(candidate, input.now);
-        }
-        return candidate;
-      }
-
-      if (touchesPreviouslyRemoved) {
-        const nextValue =
-          typeof candidate.value === "string" && genuinelyNew.length === 1
-            ? genuinelyNew[0]!
-            : genuinelyNew;
-        return ResumeImportFieldCandidateSchema.parse({
-          ...candidate,
-          value: nextValue,
-          normalizedValue: nextValue,
-          valuePreview: buildValuePreview(nextValue),
-        });
-      }
-
-      return candidate;
     }
 
     if (isListTarget(candidate)) {
@@ -383,4 +313,88 @@ export function preserveUserCorrectionsForUnchangedSource(input: {
 
     return candidate;
   });
+}
+
+function preserveRemovedSkills(
+  candidate: ResumeImportFieldCandidate,
+  input: Parameters<typeof preserveUserCorrectionsForUnchangedSource>[0],
+  {
+    settled,
+    priorSkillValues,
+    allSavedSkills,
+  }: {
+    settled: readonly ResumeImportFieldCandidate[];
+    priorSkillValues: ReadonlySet<string>;
+    allSavedSkills: ReadonlySet<string>;
+  },
+): ResumeImportFieldCandidate {
+  const incomingValues = toCandidateListValues(candidate);
+  if (incomingValues.length === 0) {
+    return candidate;
+  }
+  const currentValues = currentSkillSetForCandidate(input.profile, candidate);
+  const isSkillGroupTarget = candidate.target.key.startsWith("skillGroups.");
+  const priorValuesForExactTarget = isSkillGroupTarget
+    ? new Set(
+        settled
+          .filter(
+            (prior) =>
+              prior.target.section === "skill" &&
+              prior.target.key === candidate.target.key,
+          )
+          .flatMap((prior) => toCandidateListValues(prior))
+          .map(normalizeText)
+          .filter(Boolean),
+      )
+    : priorSkillValues;
+
+  const wasRemovedByUser = (normalized: string): boolean => {
+    if (currentValues.has(normalized)) {
+      return false;
+    }
+    if (priorValuesForExactTarget.has(normalized)) {
+      return true;
+    }
+    return priorSkillValues.has(normalized) && !allSavedSkills.has(normalized);
+  };
+
+  const genuinelyNew = incomingValues.filter((entry) => {
+    const normalized = normalizeText(entry);
+    return (
+      normalized.length > 0 &&
+      !currentValues.has(normalized) &&
+      !wasRemovedByUser(normalized)
+    );
+  });
+  const touchesPreviouslyRemoved = incomingValues.some((entry) => {
+    const normalized = normalizeText(entry);
+    return normalized.length > 0 && wasRemovedByUser(normalized);
+  });
+
+  if (genuinelyNew.length === 0) {
+    if (
+      touchesPreviouslyRemoved ||
+      incomingValues.every((entry) =>
+        priorValuesForExactTarget.has(normalizeText(entry)),
+      )
+    ) {
+      return rejectAsAlreadyImported(candidate, input.now);
+    }
+    return candidate;
+  }
+
+  if (touchesPreviouslyRemoved) {
+    const nextValue =
+      typeof candidate.value === "string" && genuinelyNew.length === 1
+        ? genuinelyNew[0]!
+        : genuinelyNew;
+    return ResumeImportFieldCandidateSchema.parse({
+      ...candidate,
+      value: nextValue,
+      normalizedValue: nextValue,
+      valuePreview: buildValuePreview(nextValue),
+    });
+  }
+
+  return candidate;
 }

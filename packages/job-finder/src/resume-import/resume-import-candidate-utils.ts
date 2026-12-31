@@ -33,12 +33,14 @@ function createCandidateId(
 }
 
 export function toCandidate(
-  documentBundle: ResumeDocumentBundle,
-  runId: string,
-  sourceKind: ResumeImportFieldCandidate["sourceKind"],
-  createdAt: string,
-  draft: ResumeImportFieldCandidateDraft,
-  index: number,
+  ...[documentBundle, runId, sourceKind, createdAt, draft, index]: [
+    documentBundle: ResumeDocumentBundle,
+    runId: string,
+    sourceKind: ResumeImportFieldCandidate["sourceKind"],
+    createdAt: string,
+    draft: ResumeImportFieldCandidateDraft,
+    index: number,
+  ]
 ): ResumeImportFieldCandidate {
   const confidenceBreakdown =
     draft.confidenceBreakdown ??
