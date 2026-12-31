@@ -27,7 +27,7 @@ import { createResumeStore } from "../resumes/resumes";
 import { resetJobStore } from "./reset";
 import type { JobStore } from "../shared/store";
 
-import { createSavedAnswersStore } from "../needs-you/saved-answers";
+import { createSavedAnswersStore } from "../needs-you/answers/saved-answers";
 import { openJobStore } from "../open-job-store";
 
 const at = "2026-10-17T09:00:00.000Z";

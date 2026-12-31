@@ -78,25 +78,25 @@ import {
 } from "../sends/posting-send-ledger";
 import { createProfileStore } from "../profile/profile-store";
 import { toFilterSql } from "../jobs/job-list";
-import {
-  activeEmployerTasks,
-  createNeedsYouStore,
-} from "../needs-you/needs-you";
+import { activeEmployerTasks } from "../needs-you/cards/selection";
+import { createNeedsYouStore } from "../needs-you/needs-you";
 import {
   buildEmployerNeedsYouSummaryForJob,
   formatEmployerNeedsYouSkipDetail,
-  normalizeEmployerKey as normalizeNeedsYouEmployerKey,
-  readEmployerRowsHoldingApply,
-} from "../needs-you/employer-needs-you";
+} from "../needs-you/employers/employer-needs-you-summary";
+import { normalizeEmployerKey as normalizeNeedsYouEmployerKey } from "../needs-you/employers/employer-needs-you";
+import { readEmployerRowsHoldingApply } from "../needs-you/employers/employer-needs-you-rows";
 import {
   ensureFactsSnapshot,
+  NOT_ELIGIBILITY_CONFLICT_CONFIRM,
+} from "../needs-you/answers/answer-facts-snapshot";
+import {
   factsRecheckReview,
   HAS_OPEN_ACCESS_HANDOFF,
   HAS_OPEN_ELIGIBILITY_CONFLICT_CONFIRM,
   HAS_PENDING_PERSONAL_WORK,
-  NOT_ELIGIBILITY_CONFLICT_CONFIRM,
-  recordFactsRecheck,
-} from "../needs-you/answer-recheck";
+} from "../needs-you/answers/answer-recheck";
+import { recordFactsRecheck } from "../needs-you/answers/answer-recheck-writes";
 
 import { EVENT_PRECISION } from "../tracker/tracker-replies";
 import {

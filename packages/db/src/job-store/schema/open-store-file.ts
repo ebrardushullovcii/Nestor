@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { migrateHideOwners, registerFitCountsCache } from "../fit/fit";
 import { registerReviewCache } from "../jobs/saved-job-review";
-import { registerEmployerHold } from "../needs-you/employer-needs-you";
+import { registerEmployerHold } from "../needs-you/employers/employer-needs-you-hold";
 import { registerApplicationJournal } from "../sends/application-detail-journal";
 import { createStatements, type Statements } from "../shared/statements";
 import { registerShortlistReads } from "../status/shortlist-status";

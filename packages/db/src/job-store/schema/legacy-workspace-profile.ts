@@ -11,7 +11,7 @@ import {
 } from "@nestor/contracts";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
-import { createSavedAnswersStore } from "../needs-you/saved-answers";
+import { createSavedAnswersStore } from "../needs-you/answers/saved-answers";
 import { createPreferencesStore } from "../profile/preferences-store";
 import { createProfileWorkspace } from "../profile-workspace/profile-workspace";
 import type { JobStore } from "../shared/store";

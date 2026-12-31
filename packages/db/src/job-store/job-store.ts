@@ -75,10 +75,12 @@ export { readProfileWithRevision } from "./profile-workspace/profile-workspace";
 export { createJobFinderRepository } from "./repository";
 export {
   buildEmployerNeedsYouSummaryForJob,
-  employerHoldsApply,
+  summarizeEmployerNeedsYouRows,
+} from "./needs-you/employers/employer-needs-you-summary";
+export { employerHoldsApply } from "./needs-you/employers/employer-needs-you-hold";
+export {
   readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
-  summarizeEmployerNeedsYouRows,
-} from "./needs-you/employer-needs-you";
+} from "./needs-you/employers/employer-needs-you-rows";
 export { markVerifiedOpen } from "./jobs/verified-open";
 export { readJobSubmissionDate } from "./status/submission-date";

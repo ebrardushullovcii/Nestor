@@ -1,4 +1,4 @@
-import type { readNeedsYouWorkload } from "../needs-you/needs-you-bulk";
+import type { readNeedsYouWorkload } from "../needs-you/cards/workload";
 import { NEEDS_YOU_ITEM_IS_OPEN_WORK } from "../status/status";
 import type { JobStore } from "../shared/store";
 

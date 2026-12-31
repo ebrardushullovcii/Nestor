@@ -13,7 +13,7 @@ import {
   readStageCounts,
   scheduleNotPassedParams,
 } from "../jobs/job-list";
-import { readNeedsYouWorkload } from "../needs-you/needs-you-bulk";
+import { readNeedsYouWorkload } from "../needs-you/cards/workload";
 import { createResumeStore } from "../resumes/resumes";
 import { APPLY_TAKES_NOW } from "../status/shortlist-status";
 

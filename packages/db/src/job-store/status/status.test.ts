@@ -24,16 +24,16 @@ import { expect, it, onTestFinished } from "vitest";
 
 import { createActivityStore } from "../overview/activity";
 import { createApplicationStore } from "../applications/application-store";
+import { buildEmployerNeedsYouSummaryForJob } from "../needs-you/employers/employer-needs-you-summary";
+import { employerHoldsApply } from "../needs-you/employers/employer-needs-you-hold";
 import {
-  buildEmployerNeedsYouSummaryForJob,
-  employerHoldsApply,
   readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
-} from "../needs-you/employer-needs-you";
+} from "../needs-you/employers/employer-needs-you-rows";
 import { createHomeStore } from "../overview/home";
 
 import { createNeedsYouStore } from "../needs-you/needs-you";
-import { readNeedsYouWorkload } from "../needs-you/needs-you-bulk";
+import { readNeedsYouWorkload } from "../needs-you/cards/workload";
 import { createResumeStore } from "../resumes/resumes";
 import { approveOriginalResumesForTests } from "../test-seeds";
 import { createTrackerStore } from "../tracker/tracker";
