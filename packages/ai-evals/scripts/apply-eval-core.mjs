@@ -33,9 +33,9 @@ export const APPLY_EVAL_GROUPS = Object.freeze({
     "packages/job-finder/src/applying/application-submission-orchestrator.test.ts",
     "packages/job-finder/src/applying/application-submission-runtime.test.ts",
     "packages/db/src/application-authority-repository.test.ts",
-    "packages/db/src/job-store/send-history.test.ts",
-    "packages/db/src/job-store/sent-postings.test.ts",
-    "packages/db/src/job-store/same-postings.test.ts",
+    "packages/db/src/job-store/applications/send-history.test.ts",
+    "packages/db/src/job-store/sends/sent-postings.test.ts",
+    "packages/db/src/job-store/jobs/same-postings.test.ts",
   ],
   cost: [
     "packages/contracts/src/apply-usage-stored-json.test.ts",

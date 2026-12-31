@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 const isFiniteNumber = (value) =>
   typeof value === "number" && Number.isFinite(value);
 
-// Verbatim constants from packages/db/src/job-store/application-schema.ts,
+// Verbatim constants from packages/db/src/job-store/schema/application-schema.ts,
 // packages/contracts/src/applications.ts, packages/contracts/src/activity.ts,
 // and packages/contracts/src/ai-access.ts.
 const STOPPED_WITHOUT_RECORDED_REASON =

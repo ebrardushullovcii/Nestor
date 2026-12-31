@@ -8,10 +8,11 @@ import {
 } from "@nestor/contracts";
 
 import type { JobFinderRepository } from "../repository-types";
-import { createActivityControlStore } from "./activity-control";
-import type { JobStore } from "./job-store";
-import { createProfileWorkspace } from "./profile-workspace";
-import { createSiteInstructionsStore } from "./site-instructions";
+import { createActivityControlStore } from "./shared/activity-control";
+
+import { createProfileWorkspace } from "./profile-workspace/profile-workspace";
+import { createSiteInstructionsStore } from "./job-sites/site-instructions";
+import type { JobStore } from "./shared/store";
 
 /**
  * Job Finder's profile work over the job store. A site check keeps its runs,

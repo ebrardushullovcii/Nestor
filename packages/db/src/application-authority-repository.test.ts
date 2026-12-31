@@ -15,19 +15,21 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
 
+import { resetJobStore } from "./job-store/job-store";
 import {
-  openJobStore,
-  resetJobStore,
-  type JobStore,
-} from "./job-store/job-store";
-import { createSendGuards, type SendGuards } from "./job-store/send-guards";
+  createSendGuards,
+  type SendGuards,
+} from "./job-store/applications/send-guards";
 import {
   createApplicationStore,
   readSameUrlSendLedgerMatches,
-} from "./job-store/applications";
-import { normalizeUrl } from "./job-store/found-jobs";
-import { sentJobIdsForUrl, sentPages } from "./job-store/sent-postings";
-import { createTrackerStore } from "./job-store/tracker";
+} from "./job-store/applications/application-store";
+
+import { sentJobIdsForUrl, sentPages } from "./job-store/sends/sent-postings";
+import { createTrackerStore } from "./job-store/tracker/tracker";
+import type { JobStore } from "./job-store/shared/store";
+import { normalizeUrl } from "./job-store/postings/urls";
+import { openJobStore } from "./job-store/open-job-store";
 
 /** The guards over a store that lives for one test. */
 function memoryGuards(): SendGuards {
@@ -1271,32 +1273,32 @@ describe("send guards in the job store", () => {
       });
       parseSpy.mockClear();
 
-      expect(await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id)).toEqual(
-        b0.receipt,
-      );
-      expect(await byteGuards.getSubmissionOutcomeRecord(b1.receipt.id)).toEqual(
-        b1.receipt,
-      );
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id),
+      ).toEqual(b0.receipt);
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(b1.receipt.id),
+      ).toEqual(b1.receipt);
       expect(parseSpy).toHaveBeenCalledTimes(2);
 
       // Refresh b0 so b1 is LRU, then load b2 to push past byteBudget.
-      expect(await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id)).toEqual(
-        b0.receipt,
-      );
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id),
+      ).toEqual(b0.receipt);
       expect(parseSpy).toHaveBeenCalledTimes(2);
-      expect(await byteGuards.getSubmissionOutcomeRecord(b2.receipt.id)).toEqual(
-        b2.receipt,
-      );
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(b2.receipt.id),
+      ).toEqual(b2.receipt);
       expect(parseSpy).toHaveBeenCalledTimes(3);
 
       // b0 remained cached; b1 was evicted by byte budget.
-      expect(await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id)).toEqual(
-        b0.receipt,
-      );
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(b0.receipt.id),
+      ).toEqual(b0.receipt);
       expect(parseSpy).toHaveBeenCalledTimes(3);
-      expect(await byteGuards.getSubmissionOutcomeRecord(b1.receipt.id)).toEqual(
-        b1.receipt,
-      );
+      expect(
+        await byteGuards.getSubmissionOutcomeRecord(b1.receipt.id),
+      ).toEqual(b1.receipt);
       expect(parseSpy).toHaveBeenCalledTimes(4);
 
       // A single record exceeding maxBytesPerCollection is still read and
@@ -1432,7 +1434,10 @@ describe("send guards in the job store", () => {
         const receipt = createOperatorResolution(preflight, "submitted");
         return { preflight, receipt, raw: JSON.stringify(receipt) };
       };
-      const insertRaw = (receipt: ReturnType<typeof makeOutcome>["receipt"], raw: string) => {
+      const insertRaw = (
+        receipt: ReturnType<typeof makeOutcome>["receipt"],
+        raw: string,
+      ) => {
         store
           .sql("INSERT INTO send_outcomes VALUES (?,?,?)")
           .run(receipt.id, receipt.jobId, raw);
@@ -1530,7 +1535,10 @@ describe("send guards in the job store", () => {
         )
         .run();
       parseSpy.mockClear();
-      const revised = createOutcome(mutateFixture.preflight, "outcome_uncertain");
+      const revised = createOutcome(
+        mutateFixture.preflight,
+        "outcome_uncertain",
+      );
       await expect(
         guards.resolveSubmissionOutcome({
           expectedOutcomeId: mutateReceipt.id,
@@ -1544,9 +1552,9 @@ describe("send guards in the job store", () => {
       // mutateReceipt was only loaded inside the failed transaction, so it was
       // pruned on rollback and revalidates cleanly on the next read.
       const callsBeforeReread = parseSpy.mock.calls.length;
-      expect(
-        await guards.getSubmissionOutcomeRecord(mutateReceipt.id),
-      ).toEqual(mutateReceipt);
+      expect(await guards.getSubmissionOutcomeRecord(mutateReceipt.id)).toEqual(
+        mutateReceipt,
+      );
       expect(parseSpy.mock.calls.length).toBe(callsBeforeReread + 1);
 
       // 5) resetJobStore() clears all cached send records immediately, even
@@ -1757,15 +1765,21 @@ describe("send guards in the job store", () => {
     const store = openJobStore(":memory:");
     try {
       // No application row or tracker write can mask a stale ledger cache.
-      store.sql(
-        `INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url)
+      store
+        .sql(
+          `INSERT INTO jobs (id, stage, stage_at, title, company, location, found_at, seen_at, source_label, url)
          VALUES (42, 'shortlisted', 100, 'Engineer', 'Replica', 'Remote', 1, 1, 'Board', 'https://board.test/jobs/42')`,
-      ).run();
+        )
+        .run();
       const repository = createSendGuards(store);
-      const fixture = createAuthorityFixture("ledger", "confirm_before_submit", {
-        envelope: { scope: { campaignId: null, jobIds: ["42"] } },
-        preflight: { jobId: "42" },
-      });
+      const fixture = createAuthorityFixture(
+        "ledger",
+        "confirm_before_submit",
+        {
+          envelope: { scope: { campaignId: null, jobIds: ["42"] } },
+          preflight: { jobId: "42" },
+        },
+      );
       await persistAuthorityFixture(repository, fixture);
       expect(
         await repository.authorizeAndArmSubmissionAttempt({
@@ -1820,7 +1834,10 @@ describe("send guards in the job store", () => {
     const file = storeFile(directories, "nestor-guard-duplicates-");
     try {
       const guards = file.open();
-      const fixture = createAuthorityFixture("duplicate", "confirm_before_submit");
+      const fixture = createAuthorityFixture(
+        "duplicate",
+        "confirm_before_submit",
+      );
       await persistAuthorityFixture(guards, fixture);
       const { preflight, marker } = fixture;
       const armed = await guards.authorizeAndArmSubmissionAttempt({
@@ -1843,9 +1860,14 @@ describe("send guards in the job store", () => {
         '"idempotencyKey":',
         '"idempotencyKey":"other","idempotencyKey":',
       );
-      const update = () => sql("UPDATE send_keys SET value=?").run(duplicateStatus);
-      const insert = () => sql("INSERT INTO send_outcomes VALUES (?,?,?)")
-        .run(receipt.id, receipt.jobId, duplicateKey);
+      const update = () =>
+        sql("UPDATE send_keys SET value=?").run(duplicateStatus);
+      const insert = () =>
+        sql("INSERT INTO send_outcomes VALUES (?,?,?)").run(
+          receipt.id,
+          receipt.jobId,
+          duplicateKey,
+        );
       expect(update).toThrow(/Duplicate send scope key/);
       expect(insert).toThrow(/Duplicate send scope key/);
 
@@ -1860,15 +1882,20 @@ describe("send guards in the job store", () => {
       update();
       insert();
       const reopened = file.open();
-      await expect(reopened.recoverArmedSubmissionAttempts({ now: later }))
-        .rejects.toThrow(/ambiguous scope/);
-      await expect(reopened.getSubmissionIdempotencyRecord("unrelated"))
-        .rejects.toThrow(/ambiguous scope/);
-      await expect(reopened.listSubmissionOutcomeRecords({
-        idempotencyKey: receipt.idempotencyKey,
-      })).rejects.toThrow(/ambiguous scope/);
-      await expect(reopened.listSubmissionOutcomeRecords())
-        .rejects.toThrow(/ambiguous scope/);
+      await expect(
+        reopened.recoverArmedSubmissionAttempts({ now: later }),
+      ).rejects.toThrow(/ambiguous scope/);
+      await expect(
+        reopened.getSubmissionIdempotencyRecord("unrelated"),
+      ).rejects.toThrow(/ambiguous scope/);
+      await expect(
+        reopened.listSubmissionOutcomeRecords({
+          idempotencyKey: receipt.idempotencyKey,
+        }),
+      ).rejects.toThrow(/ambiguous scope/);
+      await expect(reopened.listSubmissionOutcomeRecords()).rejects.toThrow(
+        /ambiguous scope/,
+      );
     } finally {
       file.close();
     }
@@ -2074,7 +2101,11 @@ describe("send guards in the job store", () => {
       for (const [table, predicate, index] of [
         ["send_grants", "= 'active'", "send_grants_active"],
         ["send_keys", "= 'armed'", "send_keys_armed"],
-        ["send_outcomes", "json_extract(value, '$.idempotencyKey') END = ?", "send_outcomes_by_idem"],
+        [
+          "send_outcomes",
+          "json_extract(value, '$.idempotencyKey') END = ?",
+          "send_outcomes_by_idem",
+        ],
       ] as const) {
         const query = queries.find(
           (text) =>

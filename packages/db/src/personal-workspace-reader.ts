@@ -5,12 +5,13 @@ import {
   ResumeImportFieldCandidateSchema,
   ResumeDocumentBundleSchema,
 } from "@nestor/contracts";
-import type { JobStore } from "./job-store/job-store";
+
 import {
   createProfileWorkspace,
   readProfileSetupState,
-} from "./job-store/profile-workspace";
-import { createActivityControlStore } from "./job-store/activity-control";
+} from "./job-store/profile-workspace/profile-workspace";
+import { createActivityControlStore } from "./job-store/shared/activity-control";
+import type { JobStore } from "./job-store/shared/store";
 
 /** Personal row-store reads never load job/application collections or old Profile values. */
 export function readPersonalWorkspaceState(store: JobStore) {

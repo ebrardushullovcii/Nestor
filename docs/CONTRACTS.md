@@ -24,23 +24,23 @@ Each line names the symbol or file to check before changing the behavior. If the
 
 ### Resume export and approval
 
-- Approval checks the saved resume's `updatedAt` before recording approval and moving a shortlisted job to `resume`; an edit or level change clears approval (`resumes/resume-service.ts`, `job-store/resumes.ts`).
+- Approval checks the saved resume's `updatedAt` before recording approval and moving a shortlisted job to `resume`; an edit or level change clears approval (`resumes/resume-service.ts`, `job-store/resumes/resumes.ts`).
 - Download PDF uses the native Save dialog and neither approves nor saves unsaved typing (`ResumePdfExportInputSchema`, `routes/resumes.ts`).
 - Apply takes a ready resume, approved or not; approval is the person's marker and the model is told it as a fact. `ApplicationResumeArtifact` records the attached file's path, SHA-256, level and `approvedAt` (null when unapproved). Apply checks the file's SHA-256 before browser preparation, then rechecks it at upload (`applications/application-service.ts`, `applications/resume-artifacts.ts`).
 - The approved answer-snapshot digest excludes lifecycle timestamps and the Profile revision so unrelated Profile writes cannot stale unchanged answers (`serializeApprovedApplicationAnswerSnapshotForDigest`).
 
 ### Discovery
 
-- Repeated discovery merges jobs by normalized URL or source identity and preserves their stage; title, company and location may merge sightings across sites, and so may employer and title alone when the listing is on a board none of the saved job's sightings is on, no two employer apply targets differ, and exactly one saved job qualifies (`job-store/found-jobs.ts`). Another board's sighting never rewrites the saved listing's facts. `JobStore.mergeSamePostings()` joins duplicates saved before that rule, moving applications, tracker entries, resumes and sightings to one job; it runs at desktop startup and leaves a pair apart when both jobs have their own one-per-job record (`job-store/same-postings.ts`).
+- Repeated discovery merges jobs by normalized URL or source identity and preserves their stage; title, company and location may merge sightings across sites, and so may employer and title alone when the listing is on a board none of the saved job's sightings is on, no two employer apply targets differ, and exactly one saved job qualifies (`job-store/jobs/found-jobs.ts`). Another board's sighting never rewrites the saved listing's facts. `JobStore.mergeSamePostings()` joins duplicates saved before that rule, moving applications, tracker entries, resumes and sightings to one job; it runs at desktop startup and leaves a pair apart when both jobs have their own one-per-job record (`job-store/jobs/same-postings.ts`).
 - Page actions use the current observed refs and reject a changed page signature; raw selectors are not a substitute (`page-tools.ts`).
 - Apply and source-debug prefer the site's referenced draft instruction, then its referenced validated instruction (`resolveActiveSourceInstructionArtifact`); search prefers the referenced validated instruction, then the draft (`job-search/engine.ts`).
 - A source check that fails verification keeps the referenced validated instruction and saves its new guidance as a draft (`preserveExistingValidatedInstruction` in `workspace-source-debug-workflow.ts`).
-- `newest` sorts by `found_at`, `posted` by `posted_at` then `found_at`, and `recent` by `stage_at`; every order ends in `id` (`job-store/job-list.ts`).
-- Hidden jobs stay out of Find jobs ranking; triage moves and Undo operate on stored stages (`job-store/job-moves.ts`).
+- `newest` sorts by `found_at`, `posted` by `posted_at` then `found_at`, and `recent` by `stage_at`; every order ends in `id` (`job-store/jobs/job-list.ts`).
+- Hidden jobs stay out of Find jobs ranking; triage moves and Undo operate on stored stages (`job-store/jobs/job-moves.ts`).
 
 ### Persistence and revisions
 
-- `profile_revision.version` advances once per transaction that reports a profile change; profile, goals and setup share that CAS epoch (`job-store/job-store.ts`, `job-store/profile-workspace.ts`).
+- `profile_revision.version` advances once per transaction that reports a profile change; profile, goals and setup share that CAS epoch (`job-store/job-store.ts`, `job-store/profile-workspace/profile-workspace.ts`).
 - `commitProfileUpdate(updater, { expectedRevision })` checks the revision inside the write transaction and returns the current profile without writing on mismatch.
 - Job lists are cursor pages, defaulting to 50 and capped at 200; mutations use ids or a filter selection, never a page as a replacement collection (`JobListQuerySchema`, `JobSelectionSchema`).
 - The job store uses WAL with `synchronous = NORMAL` and additive schema changes. Only a file older than `JOB_STORE_KEPT_FROM_VERSION` is deleted and recreated (`job-store/job-store.ts`).
@@ -54,7 +54,7 @@ Each line names the symbol or file to check before changing the behavior. If the
 - `intermediateMutationsAuthorized` never authorizes final submission. A saved autosave grant requires explicit jobs or a campaign, at least one resume digest and an expiry; grants may cover multiple jobs and origins (`application-authority-management.ts`).
 - Preparation records filled fields and attachment activity in `externalWrites` with `verified: false`; this is not proof of a server save or submission (`toExternalWrites` in `agent-application-preparation.ts`).
 - Access blockers become typed sign-in, CAPTCHA or MFA tasks; continuation re-observes the retained application page (`accessKind`, `checkApplicationAccess` in `applications/application-service.ts`).
-- Open form questions and remembered answers belong to Needs you; answering queues only waiting attempts whose remaining tasks are resolved, without granting send authority (`job-store/needs-you.ts`).
+- Open form questions and remembered answers belong to Needs you; answering queues only waiting attempts whose remaining tasks are resolved, without granting send authority (`job-store/needs-you/needs-you.ts`).
 - Visual observations are evidence-only: `visual.ts` rejects selectors and directives. Apply visual diagnostics require explicit capture and analysis callbacks (`buildApplyVisualDiagnostics` in `playwright-browser-runtime.ts`).
 
 ### AI providers and Live Assistant

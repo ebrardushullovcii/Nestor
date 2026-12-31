@@ -24,7 +24,7 @@ import type {
   SubmissionAttemptArmResult,
   SubmissionOutcomeResolutionResult,
 } from "./application-authority-repository-types";
-import { selectEffectiveSendOutcomes } from "./job-store/sent-postings";
+import { selectEffectiveSendOutcomes } from "./job-store/sends/sent-postings";
 
 export interface SendGuardCollectionScope {
   ids?: readonly string[];
@@ -801,137 +801,145 @@ export function createApplicationAuthorityRepositoryMethods(
       }
 
       return structuredClone(
-        store.mutate((state): SubmissionAttemptArmResult => {
-          const persistedPreflightById =
-            state.submissionPreflights.find(
-              (value) => value.id === preflight.id,
-            ) ?? null;
-          const persistedPreflightByKey =
-            state.submissionPreflights.find(
-              (value) => value.idempotencyKey === preflight.idempotencyKey,
-            ) ?? null;
-          if (!persistedPreflightById || !persistedPreflightByKey) {
-            return armFailure("missing", "preflight_missing", null);
-          }
-          if (
-            persistedPreflightById.id !== persistedPreflightByKey.id ||
-            !matchesExactPreflight(preflight, persistedPreflightById)
-          ) {
-            return armFailure("blocked", "preflight_mismatch", null);
-          }
-
-          const idempotency =
-            state.submissionIdempotencyRecords.find(
-              (value) => value.idempotencyKey === preflight.idempotencyKey,
-            ) ?? null;
-          if (!idempotency) {
-            return armFailure("missing", "idempotency_missing", null);
-          }
-          if (!matchesIdempotencyLineage(idempotency, preflight)) {
-            return armFailure(
-              "blocked",
-              "idempotency_lineage_mismatch",
-              idempotency,
-            );
-          }
-
-          const existingMarker =
-            state.submissionArmedMarkers.find(
-              (value) =>
-                value.idempotencyKey === preflight.idempotencyKey ||
-                value.preflightId === preflight.id,
-            ) ?? null;
-
-          if (idempotency.status === "armed") {
-            if (!existingMarker) {
-              return armFailure("blocked", "armed_marker_missing", idempotency);
+        store.mutate(
+          (state): SubmissionAttemptArmResult => {
+            const persistedPreflightById =
+              state.submissionPreflights.find(
+                (value) => value.id === preflight.id,
+              ) ?? null;
+            const persistedPreflightByKey =
+              state.submissionPreflights.find(
+                (value) => value.idempotencyKey === preflight.idempotencyKey,
+              ) ?? null;
+            if (!persistedPreflightById || !persistedPreflightByKey) {
+              return armFailure("missing", "preflight_missing", null);
             }
             if (
-              !matchesMarkerLineage(existingMarker, preflight) ||
-              existingMarker.armedAt !== idempotency.armedAt
+              persistedPreflightById.id !== persistedPreflightByKey.id ||
+              !matchesExactPreflight(preflight, persistedPreflightById)
             ) {
+              return armFailure("blocked", "preflight_mismatch", null);
+            }
+
+            const idempotency =
+              state.submissionIdempotencyRecords.find(
+                (value) => value.idempotencyKey === preflight.idempotencyKey,
+              ) ?? null;
+            if (!idempotency) {
+              return armFailure("missing", "idempotency_missing", null);
+            }
+            if (!matchesIdempotencyLineage(idempotency, preflight)) {
               return armFailure(
                 "blocked",
-                "armed_marker_mismatch",
+                "idempotency_lineage_mismatch",
+                idempotency,
+              );
+            }
+
+            const existingMarker =
+              state.submissionArmedMarkers.find(
+                (value) =>
+                  value.idempotencyKey === preflight.idempotencyKey ||
+                  value.preflightId === preflight.id,
+              ) ?? null;
+
+            if (idempotency.status === "armed") {
+              if (!existingMarker) {
+                return armFailure(
+                  "blocked",
+                  "armed_marker_missing",
+                  idempotency,
+                );
+              }
+              if (
+                !matchesMarkerLineage(existingMarker, preflight) ||
+                existingMarker.armedAt !== idempotency.armedAt
+              ) {
+                return armFailure(
+                  "blocked",
+                  "armed_marker_mismatch",
+                  idempotency,
+                  existingMarker,
+                );
+              }
+
+              return {
+                status: "duplicate",
+                idempotency,
+                marker: existingMarker,
+                executionGrant: null,
+              };
+            }
+
+            if (existingMarker) {
+              return armFailure(
+                "blocked",
+                "marker_conflict",
                 idempotency,
                 existingMarker,
               );
             }
+            if (idempotency.status !== "available") {
+              return armFailure(
+                "blocked",
+                "idempotency_not_available",
+                idempotency,
+              );
+            }
+            if (idempotency.revision !== input.expectedIdempotencyRevision) {
+              return armFailure(
+                "stale",
+                "idempotency_revision_mismatch",
+                idempotency,
+              );
+            }
+            if (
+              !matchesMarkerLineage(marker, preflight) ||
+              marker.idempotencyKey !== idempotency.idempotencyKey
+            ) {
+              return armFailure("blocked", "marker_mismatch", idempotency);
+            }
+            if (
+              state.submissionArmedMarkers.some(
+                (value) => value.id === marker.id,
+              )
+            ) {
+              return armFailure("blocked", "marker_conflict", idempotency);
+            }
 
+            const armedIdempotency = SubmissionIdempotencyRecordSchema.parse({
+              ...idempotency,
+              status: "armed",
+              revision: idempotency.revision + 1,
+              updatedAt: marker.armedAt,
+              armedAt: marker.armedAt,
+            });
+            replaceById(state.submissionIdempotencyRecords, armedIdempotency);
+            state.submissionArmedMarkers.push(marker);
             return {
-              status: "duplicate",
-              idempotency,
-              marker: existingMarker,
+              status: "armed",
+              idempotency: armedIdempotency,
+              marker,
               executionGrant: null,
             };
-          }
-
-          if (existingMarker) {
-            return armFailure(
-              "blocked",
-              "marker_conflict",
-              idempotency,
-              existingMarker,
-            );
-          }
-          if (idempotency.status !== "available") {
-            return armFailure(
-              "blocked",
-              "idempotency_not_available",
-              idempotency,
-            );
-          }
-          if (idempotency.revision !== input.expectedIdempotencyRevision) {
-            return armFailure(
-              "stale",
-              "idempotency_revision_mismatch",
-              idempotency,
-            );
-          }
-          if (
-            !matchesMarkerLineage(marker, preflight) ||
-            marker.idempotencyKey !== idempotency.idempotencyKey
-          ) {
-            return armFailure("blocked", "marker_mismatch", idempotency);
-          }
-          if (
-            state.submissionArmedMarkers.some((value) => value.id === marker.id)
-          ) {
-            return armFailure("blocked", "marker_conflict", idempotency);
-          }
-
-          const armedIdempotency = SubmissionIdempotencyRecordSchema.parse({
-            ...idempotency,
-            status: "armed",
-            revision: idempotency.revision + 1,
-            updatedAt: marker.armedAt,
-            armedAt: marker.armedAt,
-          });
-          replaceById(state.submissionIdempotencyRecords, armedIdempotency);
-          state.submissionArmedMarkers.push(marker);
-          return {
-            status: "armed",
-            idempotency: armedIdempotency,
-            marker,
-            executionGrant: null,
-          };
-        },
-        {
-          collections: {
-            submissionPreflights: {
-              ids: [preflight.id],
-              idempotencyKeys: [preflight.idempotencyKey],
-            },
-            submissionIdempotencyRecords: {
-              idempotencyKeys: [preflight.idempotencyKey],
-            },
-            submissionArmedMarkers: {
-              ids: [marker.id],
-              idempotencyKeys: [preflight.idempotencyKey],
-              preflightIds: [preflight.id],
+          },
+          {
+            collections: {
+              submissionPreflights: {
+                ids: [preflight.id],
+                idempotencyKeys: [preflight.idempotencyKey],
+              },
+              submissionIdempotencyRecords: {
+                idempotencyKeys: [preflight.idempotencyKey],
+              },
+              submissionArmedMarkers: {
+                ids: [marker.id],
+                idempotencyKeys: [preflight.idempotencyKey],
+                preflightIds: [preflight.id],
+              },
             },
           },
-        }),
+        ),
       );
     },
     async listSubmissionArmedMarkers(options) {
@@ -989,81 +997,83 @@ export function createApplicationAuthorityRepositoryMethods(
         structuredClone(input.outcome),
       );
       return structuredClone(
-        store.mutate((state) => {
-          const existing =
-            state.submissionOutcomeRecords.find(
-              (value) =>
-                value.id === outcome.id ||
-                value.idempotencyKey === outcome.idempotencyKey,
-            ) ?? null;
-          const idempotency =
-            state.submissionIdempotencyRecords.find(
-              (value) => value.idempotencyKey === outcome.idempotencyKey,
-            ) ?? null;
-          if (!idempotency) {
-            return {
-              status: "missing" as const,
-              idempotency: null,
-              outcome: null,
-            };
-          }
-
-          if (existing) {
-            if (!sameValue(existing, outcome)) {
+        store.mutate(
+          (state) => {
+            const existing =
+              state.submissionOutcomeRecords.find(
+                (value) =>
+                  value.id === outcome.id ||
+                  value.idempotencyKey === outcome.idempotencyKey,
+              ) ?? null;
+            const idempotency =
+              state.submissionIdempotencyRecords.find(
+                (value) => value.idempotencyKey === outcome.idempotencyKey,
+              ) ?? null;
+            if (!idempotency) {
               return {
-                status: "blocked" as const,
+                status: "missing" as const,
+                idempotency: null,
+                outcome: null,
+              };
+            }
+
+            if (existing) {
+              if (!sameValue(existing, outcome)) {
+                return {
+                  status: "blocked" as const,
+                  outcome: existing,
+                  idempotency,
+                };
+              }
+              return {
+                status: "duplicate" as const,
                 outcome: existing,
                 idempotency,
               };
             }
+            if (
+              !matchesOutcomeLineage(idempotency, outcome) ||
+              idempotency.status !== "armed"
+            ) {
+              return { status: "blocked" as const, outcome: null, idempotency };
+            }
+            if (
+              input.expectedIdempotencyRevision !== undefined &&
+              idempotency.revision !== input.expectedIdempotencyRevision
+            ) {
+              return { status: "stale" as const, outcome: null, idempotency };
+            }
+            const resolved = SubmissionIdempotencyRecordSchema.parse({
+              ...idempotency,
+              status:
+                outcome.outcome === "outcome_uncertain"
+                  ? "outcome_uncertain"
+                  : "resolved",
+              revision: idempotency.revision + 1,
+              updatedAt: outcome.verifiedAt ?? outcome.attemptedAt,
+              outcomeId: outcome.id,
+              outcome: outcome.outcome,
+            });
+            state.submissionOutcomeRecords.push(outcome);
+            replaceById(state.submissionIdempotencyRecords, resolved);
             return {
-              status: "duplicate" as const,
-              outcome: existing,
-              idempotency,
+              status: "recorded" as const,
+              outcome,
+              idempotency: resolved,
             };
-          }
-          if (
-            !matchesOutcomeLineage(idempotency, outcome) ||
-            idempotency.status !== "armed"
-          ) {
-            return { status: "blocked" as const, outcome: null, idempotency };
-          }
-          if (
-            input.expectedIdempotencyRevision !== undefined &&
-            idempotency.revision !== input.expectedIdempotencyRevision
-          ) {
-            return { status: "stale" as const, outcome: null, idempotency };
-          }
-          const resolved = SubmissionIdempotencyRecordSchema.parse({
-            ...idempotency,
-            status:
-              outcome.outcome === "outcome_uncertain"
-                ? "outcome_uncertain"
-                : "resolved",
-            revision: idempotency.revision + 1,
-            updatedAt: outcome.verifiedAt ?? outcome.attemptedAt,
-            outcomeId: outcome.id,
-            outcome: outcome.outcome,
-          });
-          state.submissionOutcomeRecords.push(outcome);
-          replaceById(state.submissionIdempotencyRecords, resolved);
-          return {
-            status: "recorded" as const,
-            outcome,
-            idempotency: resolved,
-          };
-        },
-        {
-          collections: {
-            submissionOutcomeRecords: {
-              ids: [outcome.id],
-              idempotencyKeys: [outcome.idempotencyKey],
-            },
-            submissionIdempotencyRecords: {
-              idempotencyKeys: [outcome.idempotencyKey],
+          },
+          {
+            collections: {
+              submissionOutcomeRecords: {
+                ids: [outcome.id],
+                idempotencyKeys: [outcome.idempotencyKey],
+              },
+              submissionIdempotencyRecords: {
+                idempotencyKeys: [outcome.idempotencyKey],
+              },
             },
           },
-        }),
+        ),
       );
     },
     async resolveSubmissionOutcome(input) {
@@ -1313,91 +1323,95 @@ export function createApplicationAuthorityRepositoryMethods(
     async recoverArmedSubmissionAttempts(input) {
       await Promise.resolve();
       return structuredClone(
-        store.mutate((state) => {
-          const armed = state.submissionIdempotencyRecords.filter(
-            (value) =>
-              value.status === "armed" &&
-              (!input.idempotencyKey ||
-                value.idempotencyKey === input.idempotencyKey),
-          );
-          const recovered: SubmissionOutcomeRecord[] = [];
-          const prepared: Array<{
-            outcome: SubmissionOutcomeRecord;
-            resolved: SubmissionIdempotencyRecord;
-          }> = [];
-
-          // Build every recovery mutation first. A malformed timestamp must
-          // fail before any earlier armed attempt is converted, preserving the
-          // transaction's all-or-nothing promise in the in-memory
-          // implementation as well.
-          for (const current of armed) {
-            const outcome = SubmissionOutcomeRecordSchema.parse({
-              id: `recovery_outcome_${current.id}_${current.revision}`,
-              preflightId: current.preflightId,
-              idempotencyKey: current.idempotencyKey,
-              authorityEnvelopeId: current.authorityEnvelopeId,
-              authorityRevision: current.authorityRevision,
-              runId: current.runId,
-              jobId: current.jobId,
-              resultId: current.resultId,
-              applicationRecordId: current.applicationRecordId,
-              outcome: "outcome_uncertain",
-              attemptedAt: current.armedAt ?? input.now,
-              verifiedAt: null,
-              evidence: [],
-              retry: { eligible: false, blockReason: "outcome_uncertain" },
-            });
-            const resolved = SubmissionIdempotencyRecordSchema.parse({
-              ...current,
-              status: "outcome_uncertain",
-              revision: current.revision + 1,
-              updatedAt: input.now,
-              outcomeId: outcome.id,
-              outcome: "outcome_uncertain",
-            });
-            prepared.push({ outcome, resolved });
-          }
-
-          const revokedGrants = state.submissionExecutionGrants.map((grant) => {
-            const belongsToArmedAttempt = armed.some(
-              (current) => current.idempotencyKey === grant.idempotencyKey,
+        store.mutate(
+          (state) => {
+            const armed = state.submissionIdempotencyRecords.filter(
+              (value) =>
+                value.status === "armed" &&
+                (!input.idempotencyKey ||
+                  value.idempotencyKey === input.idempotencyKey),
             );
-            if (!belongsToArmedAttempt || grant.status !== "active") {
-              return grant;
-            }
-            return SubmissionExecutionGrantSchema.parse({
-              ...grant,
-              status: "revoked",
-              revokedAt: input.now,
-            });
-          });
+            const recovered: SubmissionOutcomeRecord[] = [];
+            const prepared: Array<{
+              outcome: SubmissionOutcomeRecord;
+              resolved: SubmissionIdempotencyRecord;
+            }> = [];
 
-          // Outcome records and idempotency resolve together. Applications
-          // project the durable receipt into their indexed store separately.
-          for (const entry of prepared) {
-            state.submissionOutcomeRecords.push(entry.outcome);
-            replaceById(state.submissionIdempotencyRecords, entry.resolved);
-            recovered.push(entry.outcome);
-          }
-          state.submissionExecutionGrants = revokedGrants;
-          return recovered;
-        },
-        {
-          collections: {
-            submissionIdempotencyRecords: {
-              ...(input.idempotencyKey
-                ? { idempotencyKeys: [input.idempotencyKey] }
-                : {}),
-              status: "armed",
-            },
-            submissionExecutionGrants: {
-              ...(input.idempotencyKey
-                ? { idempotencyKeys: [input.idempotencyKey] }
-                : {}),
-              status: "active",
+            // Build every recovery mutation first. A malformed timestamp must
+            // fail before any earlier armed attempt is converted, preserving the
+            // transaction's all-or-nothing promise in the in-memory
+            // implementation as well.
+            for (const current of armed) {
+              const outcome = SubmissionOutcomeRecordSchema.parse({
+                id: `recovery_outcome_${current.id}_${current.revision}`,
+                preflightId: current.preflightId,
+                idempotencyKey: current.idempotencyKey,
+                authorityEnvelopeId: current.authorityEnvelopeId,
+                authorityRevision: current.authorityRevision,
+                runId: current.runId,
+                jobId: current.jobId,
+                resultId: current.resultId,
+                applicationRecordId: current.applicationRecordId,
+                outcome: "outcome_uncertain",
+                attemptedAt: current.armedAt ?? input.now,
+                verifiedAt: null,
+                evidence: [],
+                retry: { eligible: false, blockReason: "outcome_uncertain" },
+              });
+              const resolved = SubmissionIdempotencyRecordSchema.parse({
+                ...current,
+                status: "outcome_uncertain",
+                revision: current.revision + 1,
+                updatedAt: input.now,
+                outcomeId: outcome.id,
+                outcome: "outcome_uncertain",
+              });
+              prepared.push({ outcome, resolved });
+            }
+
+            const revokedGrants = state.submissionExecutionGrants.map(
+              (grant) => {
+                const belongsToArmedAttempt = armed.some(
+                  (current) => current.idempotencyKey === grant.idempotencyKey,
+                );
+                if (!belongsToArmedAttempt || grant.status !== "active") {
+                  return grant;
+                }
+                return SubmissionExecutionGrantSchema.parse({
+                  ...grant,
+                  status: "revoked",
+                  revokedAt: input.now,
+                });
+              },
+            );
+
+            // Outcome records and idempotency resolve together. Applications
+            // project the durable receipt into their indexed store separately.
+            for (const entry of prepared) {
+              state.submissionOutcomeRecords.push(entry.outcome);
+              replaceById(state.submissionIdempotencyRecords, entry.resolved);
+              recovered.push(entry.outcome);
+            }
+            state.submissionExecutionGrants = revokedGrants;
+            return recovered;
+          },
+          {
+            collections: {
+              submissionIdempotencyRecords: {
+                ...(input.idempotencyKey
+                  ? { idempotencyKeys: [input.idempotencyKey] }
+                  : {}),
+                status: "armed",
+              },
+              submissionExecutionGrants: {
+                ...(input.idempotencyKey
+                  ? { idempotencyKeys: [input.idempotencyKey] }
+                  : {}),
+                status: "active",
+              },
             },
           },
-        }),
+        ),
       );
     },
   };

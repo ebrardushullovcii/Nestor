@@ -89,3 +89,60 @@ export const JOB_FINDER_CORE_AREAS = {
   // The assistant works with all of them.
   assistant: ["applications", "job-sites", "matching", "profile", "resumes"],
 };
+
+/**
+ * The folders of the saved data (`packages/db/src/job-store`). Every folder
+ * may use `shared`; each only uses folders above it in this list, except
+ * `schema`, which opens and migrates the file for all of them.
+ */
+export const JOB_STORE_AREAS = {
+  // What every folder builds on.
+  shared: [],
+  documents: [],
+  // Telling postings, employers and addresses apart; what was sent to them.
+  postings: [],
+  sends: ["postings"],
+  status: ["sends"],
+  fit: ["sends"],
+  // The saved jobs and where they are looked for.
+  jobs: ["fit", "postings", "sends", "status"],
+  "job-sites": [],
+  // The person: their profile, a resume per job, what only they can answer.
+  resumes: ["documents", "fit", "jobs", "status"],
+  profile: ["documents"],
+  "needs-you": ["fit", "job-sites", "postings", "profile", "status"],
+  "profile-workspace": ["documents", "needs-you", "profile"],
+  // Applying and what comes back.
+  tracker: ["fit", "job-sites", "jobs", "sends", "status"],
+  applications: [
+    "documents",
+    "fit",
+    "jobs",
+    "needs-you",
+    "postings",
+    "profile",
+    "resumes",
+    "sends",
+    "status",
+    "tracker",
+  ],
+  "daily-run": ["fit", "resumes", "sends"],
+  ai: [],
+  overview: ["jobs", "needs-you", "resumes", "status", "tracker"],
+  schema: [
+    "ai",
+    "applications",
+    "daily-run",
+    "documents",
+    "fit",
+    "job-sites",
+    "jobs",
+    "needs-you",
+    "postings",
+    "profile",
+    "profile-workspace",
+    "sends",
+    "status",
+    "tracker",
+  ],
+};

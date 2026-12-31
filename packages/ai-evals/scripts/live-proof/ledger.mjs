@@ -1,5 +1,5 @@
 /**
- * Effective send-ledger resolution (#656 parity with packages/db/src/job-store/sent-postings.ts)
+ * Effective send-ledger resolution (#656 parity with packages/db/src/job-store/sends/sent-postings.ts)
  * and cross-job posting-page duplicate detection.
  */
 
@@ -28,7 +28,7 @@ function latestOutcomeTimestampMs(entry) {
 }
 
 /**
- * Exact mirror of packages/db/src/job-store/sent-postings.ts selectEffectiveSendOutcomes.
+ * Exact mirror of packages/db/src/job-store/sends/sent-postings.ts selectEffectiveSendOutcomes.
  * Resolves send_keys pointers per idempotencyKey/preflightId and falls back to the single
  * latest outcome per (jobId, key) so superseded rows are never counted as duplicates.
  */
@@ -211,7 +211,7 @@ export function normalizePostingPage(rawUrl) {
 
 /**
  * Extract normalized posting pages from outcome, execution, and review records,
- * matching packages/db/src/job-store/sent-postings.ts recordPages().
+ * matching packages/db/src/job-store/sends/sent-postings.ts recordPages().
  */
 export function extractRecordPages({ outcome, execution, review }) {
   const raw = [];

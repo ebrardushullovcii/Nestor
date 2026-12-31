@@ -1,8 +1,9 @@
 import { expect, test } from "vitest";
-import { openJobStore } from "./job-store/job-store";
-import { createProfileWorkspace } from "./job-store/profile-workspace";
-import { createPreferencesStore } from "./job-store/preferences-store";
+
+import { createProfileWorkspace } from "./job-store/profile-workspace/profile-workspace";
+import { createPreferencesStore } from "./job-store/profile/preferences-store";
 import { readLaunchContext } from "./launch-context";
+import { openJobStore } from "./job-store/open-job-store";
 
 test("first launch and later scoped changes use the row stores without an old workspace", async () => {
   const store = openJobStore(":memory:");

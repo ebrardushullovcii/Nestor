@@ -18,6 +18,7 @@ import {
   JOB_FINDER_AREA_PARTS,
   JOB_FINDER_AREAS,
   JOB_FINDER_CORE_AREAS,
+  JOB_STORE_AREAS,
 } from "./job-finder-areas.mjs";
 
 /**
@@ -26,7 +27,7 @@ import {
  * exported that no one uses. The same rules as Live Assistant's.
  */
 const FEATURES = "apps/desktop/src/renderer/src/features/";
-/** The screens, and the package behind them. */
+/** The screens, the package behind them, and the saved data. */
 const PLACES = [
   {
     root: `${FEATURES}job-finder/`,
@@ -56,6 +57,28 @@ const PLACES = [
     // Its tests check single rules (sends, identity, merging) from outside.
     withTests: true,
   },
+  {
+    root: "packages/db/src/job-store/",
+    areas: JOB_STORE_AREAS,
+    home: "packages/db/src/job-store/",
+    // The package's entry points, opening the file, and what tests share.
+    rootFiles: [
+      "job-store.ts",
+      "applications.ts",
+      "open-job-store.ts",
+      "repository.ts",
+      "test-seeds.ts",
+      "job-store.test.ts",
+      "stored-json.test.ts",
+    ],
+    subfolders: [],
+    withTests: true,
+    // Its tests save with one folder and read with another.
+    testsReachAnywhere: true,
+    // Its stores' types are inferred, so TypeScript must be able to name
+    // every type inside them from another package.
+    typesMayStandAlone: true,
+  },
 ];
 
 const areaOf = (place, file) => file.slice(place.root.length).split("/")[0];
@@ -77,6 +100,7 @@ function checkLayout(place, file) {
 }
 
 function checkImports(place, file, text) {
+  if (place.testsReachAnywhere && isTest(file)) return [];
   if (place.rootFiles.includes(file.slice(place.root.length))) return [];
   const from = areaOf(place, file);
   const problems = [];
@@ -100,13 +124,16 @@ function checkImports(place, file, text) {
   return problems;
 }
 
-function checkExports(file, text, index) {
+function checkExports(place, file, text, index) {
   const problems = [];
   if (/^export\s+default\b/m.test(text))
     problems.push(`${file}: no default exports`);
   if (isTest(file) || /test-(fixtures|support)\.ts$/.test(file))
     return problems;
-  for (const name of declaredExports(text))
+  const checked = place.typesMayStandAlone
+    ? text.replace(/^export (?=interface|type)/gm, "")
+    : text;
+  for (const name of declaredExports(checked))
     if (!index.some((entry) => entry.file !== file && entry.words.has(name)))
       problems.push(`${file}: ${name} is exported but nothing else uses it`);
   return problems;
@@ -127,7 +154,7 @@ function checkPlace(place, rootDir, files, index) {
     ...[...texts].flatMap(([file, text]) => [
       ...checkLayout(place, file),
       ...checkImports(place, file, text),
-      ...checkExports(file, text, index),
+      ...checkExports(place, file, text, index),
     ]),
   ];
 }

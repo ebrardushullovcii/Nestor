@@ -1,10 +1,10 @@
 import { ResumeImportRunSchema } from "@nestor/contracts";
 import { expect, it } from "vitest";
 
-import { openJobStore } from "./job-store/job-store";
-import { createProfileStore } from "./job-store/profile-store";
+import { createProfileStore } from "./job-store/profile/profile-store";
 import { createJobFinderRepository } from "./job-store/repository";
 import { readPersonalWorkspaceState } from "./personal-workspace-reader";
+import { openJobStore } from "./job-store/open-job-store";
 
 it("reads the saved profile and starts empty", () => {
   const store = openJobStore(":memory:");
