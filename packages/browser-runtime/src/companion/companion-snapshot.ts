@@ -15,11 +15,12 @@ import { readFieldValidation, readPressability } from "../element-state";
 import { createListboxReader } from "../listbox-relation";
 import { pressableLabel } from "../pressable-label";
 import { visiblePageText } from "../visible-page-text";
-import type { CompanionTab, FrameWorld } from "./companion-tab";
+import type { CompanionTab } from "./companion-tab";
 import { APPLY_PAGE_SELECTORS } from "../page-mechanics/selectors";
 import { collectApplyDocumentSnapshot } from "../page-mechanics/collect-document-snapshot";
 import { readApplySummaryRows } from "../page-mechanics/summary-rows";
 import { applyObservedControlEnrichment } from "../page-mechanics/observed-controls";
+import type { FrameWorld } from "./tab/tab-state";
 
 export interface NativeControl {
   binding: string;

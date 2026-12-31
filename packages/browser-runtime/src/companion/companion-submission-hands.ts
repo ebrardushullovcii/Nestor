@@ -16,8 +16,9 @@ import type {
 import type { CompanionCdpPage } from "./companion-cdp-page";
 import type { CompanionTab } from "./companion-tab";
 import { captureTab, type NativeControl } from "./companion-snapshot";
-import { clickFacts, safePage } from "./companion-network";
+
 import { dispatchPointer } from "./companion-input";
+import { clickFacts, safePage } from "./network/click-facts";
 
 const targets = new WeakMap<CompanionTab, readonly ApplyFinalActionTarget[]>();
 const locks = new WeakMap<CompanionCdpPage, Promise<void>>();

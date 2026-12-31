@@ -1,7 +1,7 @@
 import type { RawApplyPage } from "@nestor/contracts";
 import { isSameFormSiteOrigin } from "../../page-press-facts";
 import { personSubmissionObserverSource } from "../../person-submission-observer";
-import { CompanionTab } from "../companion-tab";
+import type { CompanionTab } from "../companion-tab";
 
 /**
  * The person's own press of a held form's send in their paired browser.

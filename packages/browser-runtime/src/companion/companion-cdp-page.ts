@@ -9,7 +9,7 @@ import type {
 } from "@nestor/contracts";
 import { visiblePageText } from "../visible-page-text";
 import { captureTab } from "./companion-snapshot";
-import { CompanionTab, type CompanionTabOptions } from "./companion-tab";
+import { CompanionTab } from "./companion-tab";
 import {
   captureImage,
   dispatchPointer,
@@ -20,7 +20,9 @@ import { choosePickerOption, pickerSource } from "./companion-picker";
 import { companionSessionReaders } from "./companion-mailbox";
 import { captureBackgroundLink } from "./companion-background-link";
 import { trackPopups } from "./companion-popups";
-import { clickFacts } from "./companion-network";
+
+import { clickFacts } from "./network/click-facts";
+import type { CompanionTabOptions } from "./tab/tab-state";
 
 export interface CompanionCdpPageOptions extends CompanionTabOptions {
   signal?: AbortSignal;
@@ -88,7 +90,9 @@ export async function createCompanionCdpPage(
       browserId,
       prefix: tabId === options.tabId ? "" : "t" + tabId + "-",
       tabId,
-      ...(options.onCommandTimeout ? { onCommandTimeout: options.onCommandTimeout } : {}),
+      ...(options.onCommandTimeout
+        ? { onCommandTimeout: options.onCommandTimeout }
+        : {}),
       onDetach: (event) => {
         tabs.delete(String(tabId));
         // Closing a mailbox or a sign-in popup does not close the form.

@@ -11,10 +11,11 @@ import type {
 import { TabLifecycle } from "../tab-lifecycle";
 import { createAgentInputLedger } from "../agent-input-ledger";
 import type { BrowserCdpBridge } from "../browser-cdp-bridge";
-import { type BrowserCdpPage } from "../browser-cdp-bridge";
+
 import type { ViewRect } from "../embedded-browser-layout";
 import type { BrowserPasswords } from "../browser-passwords";
 import type { IdleAutomationTeardown } from "../idle-automation-teardown";
+import type { BrowserCdpPage } from "../cdp-bridge/protocol";
 
 export interface BrowserPage extends BrowserCdpPage {
   view: WebContentsView;
