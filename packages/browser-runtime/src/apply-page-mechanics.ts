@@ -73,6 +73,8 @@ import { createBlockedAttemptReader } from "./page-mechanics/blocked-attempts";
  */
 
 export { APPLY_CONTROL_SELECTOR } from "@nestor/contracts";
+export { APPLY_PAGE_SELECTORS } from "./page-mechanics/selectors";
+export { collectApplyDocumentSnapshot } from "./page-mechanics/collect-document-snapshot";
 
 export { readVisibleVerificationInputs } from "./trace-page";
 

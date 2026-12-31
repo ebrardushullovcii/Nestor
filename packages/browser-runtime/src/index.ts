@@ -105,14 +105,14 @@ export {
   observeCompanionApplicationForm,
   executeCompanionExactlyOneFinalAction,
 } from "./companion/companion-submission-hands";
+export { createCompanionBrowserRuntime } from "./companion/companion-browser-runtime";
 export {
-  createCompanionBrowserRuntime,
   type CompanionBrowserRuntime,
   type CompanionBrowserRuntimeOptions,
-} from "./companion/companion-browser-runtime";
+} from "./companion/runtime/companion-options";
+export { createDualHostBrowserRuntime } from "./companion/dual-host-browser-runtime";
 export {
-  createDualHostBrowserRuntime,
   type DualHostBrowserRuntime,
   type DualHostBrowserRuntimeOptions,
   type AutoSwitchEvent,
-} from "./companion/dual-host-browser-runtime";
+} from "./companion/dual-host/dual-host-options";
