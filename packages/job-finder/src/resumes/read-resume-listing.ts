@@ -17,7 +17,11 @@ import {
   PostingAiAccessError,
   type PostingReader,
 } from "../job-search/browser-listing-read";
-import { recordEmployerPageLocation } from "../job-search/employer-page-location";
+import {
+  saveListingLocation,
+  mergeVerifiedListingFacts,
+  markVerifiedListingOpen,
+} from "./verified-resume-listing-storage";
 
 export { PostingAccessBlockedError, PostingAiAccessError };
 
@@ -148,53 +152,17 @@ export function isRecoverablePostingReadError(
  * and may fall back to saved text on Apply when `fallbackToSavedOnReadError`
  * is enabled so the Apply agent can judge on the live employer page.
  */
-export function createResumeListingReader(deps: {
+interface ResumeListingReaderDeps {
   store?: Pick<
     JobStore,
     "sql" | "getJob" | "transaction" | "recordEmployerPageLocation" | "notify"
   >;
   resumes: Pick<ResumeStore, "saveListing">;
   readPosting?: PostingReader;
-}) {
-  const resumes = deps.resumes;
-  function readStoredClosureRow(jobId: number) {
-    return deps.store
-      ? (deps.store
-          .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
-          .get(jobId) as
-          | {
-              stage: JobDetail["stage"];
-              hide_owner: string | null;
-              stage_note: string | null;
-            }
-          | undefined)
-      : undefined;
-  }
+}
 
-  function readKnownClosure(
-    job: JobDetail,
-    storedClosureRow = readStoredClosureRow(job.id),
-  ): { closed: boolean; note: string | null } {
-    // Use the current DB row as closure authority whenever it exists so a
-    // stale in-flight JobDetail snapshot cannot re-close a reopened posting.
-    const effectiveNote = storedClosureRow
-      ? storedClosureRow.stage_note
-      : job.stageNote;
-    if (effectiveNote?.startsWith("Duplicate ")) {
-      return { closed: false, note: null };
-    }
-    const closed = storedClosureRow
-      ? Boolean(
-          storedClosureRow.stage_note?.startsWith("Closed:") ||
-          storedClosureRow.hide_owner === "closed_listing",
-        )
-      : Boolean(job.stageNote?.startsWith("Closed:"));
-    return {
-      closed,
-      note: closed ? effectiveNote?.trim() || null : null,
-    };
-  }
-
+export function createResumeListingReader(deps: ResumeListingReaderDeps) {
+  const context = { deps, resumes: deps.resumes };
   return async function withListing(
     job: JobDetail,
     signal: AbortSignal,
@@ -212,7 +180,10 @@ export function createResumeListingReader(deps: {
   ) {
     const saved = hasPostingText(job, job.description);
     if (!deps.readPosting) {
-      const closure = readKnownClosure(job);
+      const closure = readKnownClosure(
+        job,
+        readStoredClosureRow(deps.store, job.id),
+      );
       if (closure.closed) {
         throw new PostingClosedError(
           closure.note ?? "The posting is closed; no resume was written.",
@@ -224,7 +195,7 @@ export function createResumeListingReader(deps: {
       );
     }
     try {
-      return await readListing(job, signal, options.assertCurrent);
+      return await readListing(context, job, signal, options.assertCurrent);
     } catch (error) {
       signal.throwIfAborted();
       if (
@@ -232,7 +203,10 @@ export function createResumeListingReader(deps: {
         saved &&
         isRecoverablePostingReadError(error)
       ) {
-        const closure = readKnownClosure(job);
+        const closure = readKnownClosure(
+          job,
+          readStoredClosureRow(deps.store, job.id),
+        );
         if (closure.closed) {
           throw new PostingClosedError(
             closure.note ??
@@ -244,243 +218,166 @@ export function createResumeListingReader(deps: {
       throw error;
     }
   };
+}
 
-  async function readListing(
-    job: JobDetail,
-    signal: AbortSignal,
-    assertCurrent?: () => void,
-  ) {
-    if (!deps.readPosting)
-      throw new PostingVerificationTransientError(
-        "Browser reading is unavailable.",
-      );
-    let posting;
-    try {
-      posting = await deps.readPosting(job, signal);
-    } catch (error) {
-      signal.throwIfAborted();
-      if (
-        error instanceof PostingClosedError ||
-        error instanceof PostingIneligibleError ||
-        error instanceof PostingMismatchError ||
-        error instanceof PostingAccessBlockedError ||
-        error instanceof PostingAiAccessError ||
-        error instanceof PostingUnreadableError ||
-        error instanceof PostingVerificationTransientError ||
-        getRejectedModelRequest(error) ||
-        getAiProviderAccessFailure(error) ||
-        (error instanceof Error && isAiProviderAccessMessage(error.message)) ||
-        isAiProviderRateLimited(error) ||
-        isAiServiceBusy(error)
-      ) {
-        throw error;
-      }
-      throw new PostingVerificationTransientError(
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      );
-    }
+async function readListing(
+  {
+    deps,
+    resumes,
+  }: {
+    deps: ResumeListingReaderDeps;
+    resumes: ResumeListingReaderDeps["resumes"];
+  },
+  job: JobDetail,
+  signal: AbortSignal,
+  assertCurrent?: () => void,
+) {
+  if (!deps.readPosting)
+    throw new PostingVerificationTransientError(
+      "Browser reading is unavailable.",
+    );
+  let posting;
+  try {
+    posting = await deps.readPosting(job, signal);
+  } catch (error) {
     signal.throwIfAborted();
-    // Check listing identity BEFORE searchRejection so a redirect to a
-    // different rejected vacancy never closes or skips the requested job.
-    if (posting.requestedListingMatch?.same === false)
-      throw new PostingMismatchError(posting.requestedListingMatch);
-    const hasText = hasPostingText(job, posting.description);
-    const samePostingEstablished =
-      posting.requestedListingMatch?.same === true ||
-      listingIdentity(job).matchesKnownUrl(posting);
-    const evidence = posting.employerPageLocation;
-    const store = deps.store;
-    if (
-      store &&
-      (samePostingEstablished || posting.matchedByListingUrl) &&
-      evidence
-    ) {
-      // A restriction exits before saveListing. Record the same evidence for
-      // both outcomes, preserving a newer observation made during this read.
-      job = store.transaction(() => {
-        assertCurrent?.();
-        const current = store.getJob(job.id);
-        if (
-          !current ||
-          current.url !== job.url ||
-          current.applyUrl !== job.applyUrl ||
-          current.stageChangedAt !== job.stageChangedAt
-        )
-          return job;
-        if (
-          JSON.stringify(current.facts.employerPageLocation) !==
-          JSON.stringify(job.facts.employerPageLocation)
-        ) {
-          return current;
-        }
-        recordEmployerPageLocation(store, job.id, evidence);
-        return store.getJob(job.id)!;
-      });
-    } else {
-      assertCurrent?.();
-    }
-    const rejection = posting.searchRejection;
-    if (rejection) {
-      if (rejection.category === "closed")
-        throw new PostingClosedError(rejection);
-      if (
-        rejection.category === "not_a_listing" ||
-        rejection.category === "place" ||
-        rejection.category === "person_exclusion"
-      )
-        throw new PostingIneligibleError(rejection.category, rejection);
-      if (rejection.category === "unreadable")
-        throw new PostingUnreadableError(
-          `The posting could not be verified: ${rejection.reason}`,
-        );
-    }
-    if (!hasText) {
-      throw new PostingUnreadableError("The full listing could not be read.");
-    }
-    const storedClosureRow = readStoredClosureRow(job.id);
-    const isCurrentlyClosed = readKnownClosure(job, storedClosureRow).closed;
-    if (isCurrentlyClosed && !samePostingEstablished) {
-      throw new PostingMismatchError(
-        "The listing opened a different URL without confirming it is the same posting. Check the job link before writing its resume.",
-      );
-    }
-    const fromPosting = (value: string[], fallback: string[]) =>
-      value.length > 0 ? value : fallback;
-    // A verified live open read supersedes any earlier unavailability,
-    // generic-redirect, or active-feed-absence observation stored on the listing.
-    const {
-      atsAvailabilityEvidence: _staleAtsAvailability,
-      applyLinkRedirectEvidence: _staleRedirect,
-      activeFeedEvidence: existingActiveFeedEvidence,
-      ...retainedFacts
-    } = job.facts;
-    void _staleAtsAvailability;
-    void _staleRedirect;
-    const retainedActiveFeedEvidence =
-      existingActiveFeedEvidence &&
-      !existingActiveFeedEvidence.absentFromLatestCompleteRead
-        ? existingActiveFeedEvidence
-        : undefined;
-    const facts = {
-      ...retainedFacts,
-      ...(retainedActiveFeedEvidence
-        ? { activeFeedEvidence: retainedActiveFeedEvidence }
-        : {}),
-      fullListingRead: true,
-      keySkills: fromPosting(posting.keySkills, job.facts.keySkills),
-      responsibilities: fromPosting(
-        posting.responsibilities,
-        job.facts.responsibilities,
-      ),
-      minimumQualifications: fromPosting(
-        posting.minimumQualifications,
-        job.facts.minimumQualifications,
-      ),
-      preferredQualifications: fromPosting(
-        posting.preferredQualifications,
-        job.facts.preferredQualifications,
-      ),
+    if (preserveListingReadError(error)) throw error;
+    throw new PostingVerificationTransientError(
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
+  }
+  signal.throwIfAborted();
+  // Check listing identity BEFORE searchRejection so a redirect to a
+  // different rejected vacancy never closes or skips the requested job.
+  if (posting.requestedListingMatch?.same === false)
+    throw new PostingMismatchError(posting.requestedListingMatch);
+  const hasText = hasPostingText(job, posting.description);
+  const samePostingEstablished =
+    posting.requestedListingMatch?.same === true ||
+    listingIdentity(job).matchesKnownUrl(posting);
+  job = saveListingLocation(deps.store, job, posting, {
+    samePostingEstablished,
+    assertCurrent,
+  });
+  assertReadableListing(posting, hasText);
+  const storedClosureRow = readStoredClosureRow(deps.store, job.id);
+  const isCurrentlyClosed = readKnownClosure(job, storedClosureRow).closed;
+  if (isCurrentlyClosed && !samePostingEstablished) {
+    throw new PostingMismatchError(
+      "The listing opened a different URL without confirming it is the same posting. Check the job link before writing its resume.",
+    );
+  }
+  const facts = mergeVerifiedListingFacts(job, posting);
+  const reopenedRow = markVerifiedListingOpen(
+    deps.store,
+    job,
+    samePostingEstablished,
+  );
+  resumes.saveListing(job.id, posting.description, facts);
+  if (
+    deps.store &&
+    samePostingEstablished &&
+    isCurrentlyClosed &&
+    reopenedRow
+  ) {
+    deps.store.notify?.({
+      cause: "stage",
+      stages:
+        job.stage !== reopenedRow.stage
+          ? [job.stage, reopenedRow.stage]
+          : [reopenedRow.stage],
+      ids: [job.id],
+      searchId: null,
+    });
+    return {
+      ...job,
+      stage: reopenedRow.stage,
+      stageNote: reopenedRow.stage_note,
+      description: posting.description,
+      facts,
     };
-    let reopenedRow:
-      | { stage: JobDetail["stage"]; stage_note: string | null }
-      | undefined;
-    if (deps.store && samePostingEstablished) {
-      // Advance verified_open_at unconditionally past any historical closed
-      // application/resume timestamps so startup RECONCILE_CLOSED_JOBS_SQL
-      // respects this verified live open read even after a manual moveJobs
-      // restore, without erasing historical application/resume facts or
-      // reopening duplicate-retired rows. Run before saveListing so a reopened
-      // listing is no longer marked hide_owner='closed_listing' when saveListing
-      // evaluates whether fit_stale should be marked view-deferred (4).
-      const latestTs = deps.store
-        .sql(
-          `SELECT MAX(ts) AS maxTs FROM (
-             SELECT updated_at AS ts FROM applications WHERE job_id = ?
-             UNION ALL
-             SELECT updated_at AS ts FROM resumes WHERE job_id = ?
-             UNION ALL
-             SELECT stage_at AS ts FROM jobs WHERE id = ?
-           )`,
-        )
-        .get(job.id, job.id, job.id) as { maxTs: number | null } | undefined;
-      const reopenedAt = Math.max(Date.now(), (latestTs?.maxTs ?? 0) + 1);
-      reopenedRow = deps.store
-        .sql(
-          `UPDATE jobs
-           SET stage = CASE
-                 WHEN stage = 'hidden'
-                   AND hide_owner = 'closed_listing'
-                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN
-                   COALESCE(
-                     closed_from_stage,
-                     CASE
-                       WHEN EXISTS (SELECT 1 FROM resumes WHERE job_id = jobs.id)
-                         OR EXISTS (
-                           SELECT 1
-                           FROM job_move_items m
-                           JOIN job_moves mv ON mv.id = m.move_id
-                           WHERE m.job_id = jobs.id AND mv.to_stage = 'shortlisted'
-                         )
-                       THEN 'shortlisted'
-                       ELSE 'found'
-                     END
-                   )
-                 ELSE stage
-               END,
-               stage_at = CASE
-                 WHEN stage = 'hidden'
-                   AND hide_owner = 'closed_listing'
-                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN ?
-                 ELSE stage_at
-               END,
-               verified_open_at = ?,
-               closed_from_stage = CASE
-                 WHEN hide_owner = 'closed_listing'
-                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN NULL
-                 ELSE closed_from_stage
-               END,
-               hide_owner = CASE
-                 WHEN hide_owner = 'closed_listing'
-                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN NULL
-                 ELSE hide_owner
-               END,
-               stage_note = CASE
-                 WHEN (hide_owner = 'closed_listing' AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %')
-                   OR stage_note LIKE 'Closed:%' THEN NULL
-                 ELSE stage_note
-               END
-           WHERE id = ?
-           RETURNING stage, stage_note`,
-        )
-        .get(reopenedAt, reopenedAt, job.id) as
-        | { stage: JobDetail["stage"]; stage_note: string | null }
-        | undefined;
-    }
-    resumes.saveListing(job.id, posting.description, facts);
+  }
+  return { ...job, description: posting.description, facts };
+}
+
+function readStoredClosureRow(
+  store: ResumeListingReaderDeps["store"],
+  jobId: number,
+) {
+  return store
+    ? (store
+        .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
+        .get(jobId) as
+        | {
+            stage: JobDetail["stage"];
+            hide_owner: string | null;
+            stage_note: string | null;
+          }
+        | undefined)
+    : undefined;
+}
+
+function readKnownClosure(
+  job: JobDetail,
+  storedClosureRow: ReturnType<typeof readStoredClosureRow>,
+): { closed: boolean; note: string | null } {
+  // Use the current DB row as closure authority whenever it exists so a
+  // stale in-flight JobDetail snapshot cannot re-close a reopened posting.
+  const effectiveNote = storedClosureRow
+    ? storedClosureRow.stage_note
+    : job.stageNote;
+  if (effectiveNote?.startsWith("Duplicate ")) {
+    return { closed: false, note: null };
+  }
+  const closed = storedClosureRow
+    ? Boolean(
+        storedClosureRow.stage_note?.startsWith("Closed:") ||
+        storedClosureRow.hide_owner === "closed_listing",
+      )
+    : Boolean(job.stageNote?.startsWith("Closed:"));
+  return {
+    closed,
+    note: closed ? effectiveNote?.trim() || null : null,
+  };
+}
+
+type ReadPosting = Awaited<ReturnType<PostingReader>>;
+
+function preserveListingReadError(error: unknown) {
+  return (
+    error instanceof PostingClosedError ||
+    error instanceof PostingIneligibleError ||
+    error instanceof PostingMismatchError ||
+    error instanceof PostingAccessBlockedError ||
+    error instanceof PostingAiAccessError ||
+    error instanceof PostingUnreadableError ||
+    error instanceof PostingVerificationTransientError ||
+    getRejectedModelRequest(error) ||
+    getAiProviderAccessFailure(error) ||
+    (error instanceof Error && isAiProviderAccessMessage(error.message)) ||
+    isAiProviderRateLimited(error) ||
+    isAiServiceBusy(error)
+  );
+}
+
+function assertReadableListing(posting: ReadPosting, hasText: boolean) {
+  const rejection = posting.searchRejection;
+  if (rejection) {
+    if (rejection.category === "closed")
+      throw new PostingClosedError(rejection);
     if (
-      deps.store &&
-      samePostingEstablished &&
-      isCurrentlyClosed &&
-      reopenedRow
-    ) {
-      deps.store.notify?.({
-        cause: "stage",
-        stages:
-          job.stage !== reopenedRow.stage
-            ? [job.stage, reopenedRow.stage]
-            : [reopenedRow.stage],
-        ids: [job.id],
-        searchId: null,
-      });
-      return {
-        ...job,
-        stage: reopenedRow.stage,
-        stageNote: reopenedRow.stage_note,
-        description: posting.description,
-        facts,
-      };
-    }
-    return { ...job, description: posting.description, facts };
+      rejection.category === "not_a_listing" ||
+      rejection.category === "place" ||
+      rejection.category === "person_exclusion"
+    )
+      throw new PostingIneligibleError(rejection.category, rejection);
+    if (rejection.category === "unreadable")
+      throw new PostingUnreadableError(
+        `The posting could not be verified: ${rejection.reason}`,
+      );
+  }
+  if (!hasText) {
+    throw new PostingUnreadableError("The full listing could not be read.");
   }
 }

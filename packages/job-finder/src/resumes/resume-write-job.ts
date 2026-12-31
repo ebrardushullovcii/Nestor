@@ -3,7 +3,7 @@ import {
   hasProfileSetupPlaceholderValue,
 } from "@nestor/contracts";
 import type { JobStore, ResumeStore } from "@nestor/db/job-store";
-import { extractUserRewriteNoteFromDraft } from "./resume-change-diff";
+import { extractUserRewriteNoteFromDraft } from "./resume-rewrite-note";
 
 /** Identity alone cannot ground a replacement for an existing tailored draft. */
 export function hasResumeWriterEvidence(profile: CandidateProfile): boolean {

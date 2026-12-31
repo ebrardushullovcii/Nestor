@@ -6,11 +6,9 @@ import type {
   ResumeDraft,
   EditResumeInput,
 } from "@nestor/contracts";
-import {
-  extractUserRewriteNoteFromDraft,
-  stripPendingUserRewriteNote,
-  attachUserRewriteNoteToDraft,
-} from "./resume-change-diff";
+import { extractUserRewriteNoteFromDraft } from "./resume-rewrite-note";
+import { stripPendingUserRewriteNote } from "./resume-rewrite-note";
+import { attachUserRewriteNoteToDraft } from "./resume-rewrite-note";
 import { dropsResumeContent, editResumeDraft } from "./edit-resume";
 import { normalizeResumeDraftEntryOrdering } from "./resume-entry-ordering";
 import { pendingNoteForLevel } from "./resume-write-job";
