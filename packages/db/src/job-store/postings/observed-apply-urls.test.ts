@@ -5,12 +5,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   createApplicationStore,
-  readFitCompanyApplicationHistory,
   readSameUrlSendLedgerMatches,
 } from "../applications/application-store";
 import { approveOriginalResumesForTests } from "../job-store";
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
+import { readFitCompanyApplicationHistory } from "../applications/fit-company-application-history";
 
 const stores: JobStore[] = [];
 function open(): JobStore {

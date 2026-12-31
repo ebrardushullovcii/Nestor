@@ -10,10 +10,11 @@ import {
   normalizePreInlineAgeV3CardText,
   normalizePreSecondsV3CardText,
 } from "../postings/listing-text-normalize";
-import { effectiveSubmittedLedgerOutcomes } from "../sends/sent-postings";
+
 import type { Statements } from "../shared/statements";
 import { normalizeUrl, sanitizeApplyUrl } from "../postings/urls";
 import { sameEmployer } from "../postings/employer-names";
+import { effectiveSubmittedLedgerOutcomes } from "../sends/effective-ledger-outcomes";
 
 export const LISTING_CARD_EVIDENCE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS listing_card_evidence (

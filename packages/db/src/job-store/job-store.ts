@@ -28,11 +28,11 @@ export { createAiUsageStore } from "./ai/ai-usage";
 export { createAiProviderSettingsStore } from "./ai/ai-provider-settings";
 export { createHomeStore, type HomeStore } from "./overview/home";
 export { createActivityStore } from "./overview/activity";
+export { createResumeStore } from "./resumes/resumes";
 export {
-  createResumeStore,
   type ResumeStore,
   type ResumeWriteLease,
-} from "./resumes/resumes";
+} from "./resumes/resume-store-types";
 export { rebaseStoredDocumentPaths } from "./documents/document-paths";
 export { rebaseProfileResumeSourcePath } from "./documents/rebase-resume-source";
 export {
@@ -69,7 +69,7 @@ export {
   selectEffectiveSendOutcomes,
   type SendKeyPointerForSelection,
   type SendOutcomeForSelection,
-} from "./sends/sent-postings";
+} from "./sends/send-outcome-selection";
 export { createPreparedFormsStore } from "./applications/prepared-forms";
 export { readProfileWithRevision } from "./profile-workspace/profile-workspace";
 export { createJobFinderRepository } from "./repository";

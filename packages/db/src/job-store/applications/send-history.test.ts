@@ -10,16 +10,14 @@ import {
 } from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
 
-import {
-  createApplicationStore,
-  readFitCompanyApplicationHistory,
-} from "./application-store";
+import { createApplicationStore } from "./application-store";
 import { createDailyRunStore } from "../daily-run/daily-run";
 import { createHomeStore } from "../overview/home";
 import { approveOriginalResumesForTests, createSendGuards } from "../job-store";
 import { createTrackerStore } from "../tracker/tracker";
 import type { JobStore } from "../shared/store";
 import { openJobStore } from "../open-job-store";
+import { readFitCompanyApplicationHistory } from "./fit-company-application-history";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {

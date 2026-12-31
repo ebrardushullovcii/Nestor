@@ -24,9 +24,8 @@ import {
 import {
   effectiveSubmittedLedgerOutcomes,
   parseCanonicalJobId,
-  sentPages,
-  sentThrough,
-} from "../sends/sent-postings";
+} from "../sends/effective-ledger-outcomes";
+import { sentPages, sentThrough } from "../sends/sent-postings";
 import type { Statements } from "../shared/statements";
 import { isSpecificApplyUrl, normalizeUrl, boardOf } from "../postings/urls";
 import { rolePrefix } from "../postings/employer-names";
