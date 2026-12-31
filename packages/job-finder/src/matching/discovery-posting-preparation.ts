@@ -25,47 +25,7 @@ export function prepareDiscoveryPosting<T extends JobPosting>(
     (textSource
       ? readPreparedMatchAssessmentPostingFingerprint(posting, textSource)
       : null);
-  let salaryRange = readPreparedBodySalaryRange(posting);
-  if (readDiscoveryPreparation(posting)?.normalizedPosting)
-    writeDiscoveryPreparation(posting, {
-      normalizedPosting: undefined,
-      normalizedPostingSource: undefined,
-    });
-  let content = readDiscoveryPreparation(posting)?.content;
-  const savedIdentity = readPreparedSavedJobIdentity(posting);
-  if (
-    (!content || content.description !== posting.description) &&
-    savedIdentity
-  ) {
-    rememberPreparedListingContent(posting, savedIdentity.content);
-    content = readDiscoveryPreparation(posting)?.content;
-  }
-  const needsContent = !content || content.description !== posting.description;
-  const sourcePreparation = textSource
-    ? readDiscoveryPreparation(textSource)
-    : undefined;
-  if (
-    textSource &&
-    (sourcePreparation?.content ||
-      sourcePreparation?.bodySalaryRange !== undefined) &&
-    (needsContent || salaryRange === undefined) &&
-    textSource.description === posting.description
-  ) {
-    if (
-      needsContent &&
-      sourcePreparation?.content?.description === posting.description
-    ) {
-      content = sourcePreparation.content;
-      writeDiscoveryPreparation(posting, { content });
-    }
-    if (salaryRange === undefined)
-      salaryRange = readPreparedBodySalaryRange(textSource);
-  }
-  if (!content || content.description !== posting.description)
-    rememberPreparedListingContent(
-      posting,
-      prepareListingContent(posting.description),
-    );
+  const salaryRange = carryPreparedListingContent(posting, textSource);
   prepareJobIdentity(posting);
   createDiscoveryListingFingerprints(posting);
   writeDiscoveryPreparation(posting, {
@@ -97,4 +57,57 @@ export function prepareBodySalaryRange(
     rememberPreparedBodySalaryRange(posting, value);
   }
   return value;
+}
+
+function carryPreparedListingContent(
+  posting: JobPosting,
+  textSource?: JobPosting,
+) {
+  let salaryRange = readPreparedBodySalaryRange(posting);
+  if (readDiscoveryPreparation(posting)?.normalizedPosting)
+    writeDiscoveryPreparation(posting, {
+      normalizedPosting: undefined,
+      normalizedPostingSource: undefined,
+    });
+  let content = carrySavedIdentityContent(posting);
+  const needsContent = !content || content.description !== posting.description;
+  const sourcePreparation = textSource
+    ? readDiscoveryPreparation(textSource)
+    : undefined;
+  if (
+    textSource &&
+    (sourcePreparation?.content ||
+      sourcePreparation?.bodySalaryRange !== undefined) &&
+    (needsContent || salaryRange === undefined) &&
+    textSource.description === posting.description
+  ) {
+    if (
+      needsContent &&
+      sourcePreparation?.content?.description === posting.description
+    ) {
+      content = sourcePreparation.content;
+      writeDiscoveryPreparation(posting, { content });
+    }
+    if (salaryRange === undefined)
+      salaryRange = readPreparedBodySalaryRange(textSource);
+  }
+  if (!content || content.description !== posting.description)
+    rememberPreparedListingContent(
+      posting,
+      prepareListingContent(posting.description),
+    );
+  return salaryRange;
+}
+
+function carrySavedIdentityContent(posting: JobPosting) {
+  let content = readDiscoveryPreparation(posting)?.content;
+  const savedIdentity = readPreparedSavedJobIdentity(posting);
+  if (
+    (!content || content.description !== posting.description) &&
+    savedIdentity
+  ) {
+    rememberPreparedListingContent(posting, savedIdentity.content);
+    content = readDiscoveryPreparation(posting)?.content;
+  }
+  return content;
 }
