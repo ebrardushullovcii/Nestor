@@ -8,8 +8,7 @@ import { PROFILE_WORKFLOW_SCHEMA } from "../profile-workspace/profile-workspace"
 import { SITE_INSTRUCTIONS_SCHEMA } from "../job-sites/site-instructions";
 import { REPLY_SCHEDULE_SCHEMA } from "../tracker/reply-schedule";
 import { ACTIVITY_CONTROL_SCHEMA } from "../shared/activity-control";
-import { SEND_GUARDS_SCHEMA } from "../applications/send-guards";
-import { SENT_POSTING_INDEX_SCHEMA } from "../sends/sent-postings";
+
 import { SEND_REVIEW_REVISION_SCHEMA } from "../sends/application-send-review";
 import { PREPARED_FORMS_SCHEMA } from "../applications/prepared-forms";
 /**
@@ -43,10 +42,6 @@ import {
   TRACKER_SCHEMA,
   TRACKER_TABLE,
 } from "./tracker-schema";
-export {
-  migrateTrackerEventsForAssessments,
-  migrateTrackerReplyTablesForAssessmentCompleted,
-};
 import { APPLICATION_SCHEMA } from "./application-schema";
 import { OWN_SEND_REPORT_SCHEMA } from "./own-send-report-schema";
 import { SEEN_CARDS_SCHEMA } from "../jobs/seen-cards";
@@ -56,9 +51,13 @@ import { PROOF_BANK_BACKFILL_SCHEMA } from "./proof-bank-backfill";
 import { DAILY_RUN_SCHEMA } from "../daily-run/daily-run";
 import { AI_USAGE_SCHEMA } from "../ai/ai-usage";
 import { FIT_HISTORY_SCHEMA } from "../fit/fit-history";
+export {
+  migrateTrackerEventsForAssessments,
+  migrateTrackerReplyTablesForAssessmentCompleted,
+};
 
 import { AI_PROVIDER_SETTINGS_SCHEMA } from "../ai/ai-provider-settings";
-import { SEND_RECORDS_SCHEMA } from "../sends/send-records";
+
 import {
   isNonPostingApplyUrl,
   isSpecificApplyUrl,
@@ -72,6 +71,9 @@ import {
   ALWAYS_TERMINAL_FIT_OUTCOME,
 } from "../fit/fit-rules";
 import { STOPPED_WITHOUT_RECORDED_REASON } from "../status/application-row-sql";
+import { SEND_RECORDS_SCHEMA } from "../sends/send-record-schema";
+import { SENT_POSTING_INDEX_SCHEMA } from "../sends/send-ledger-revisions";
+import { SEND_GUARDS_SCHEMA } from "../applications/send-guard-tables";
 
 /**
  * The layout the store keeps from. A file from before it (an earlier

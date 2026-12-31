@@ -19,7 +19,6 @@ import type { SQLInputValue } from "node:sqlite";
 
 import { fixedPlan, type Statements } from "../shared/statements";
 
-import { readEmployerPacingUsageMap } from "../sends/pacing-and-quota";
 import { PREVIOUS_FIT_SCORE } from "../fit/fit-history";
 
 import { postingNumberLinks } from "../postings/posting-numbers";
@@ -35,6 +34,7 @@ import {
 import { toIso } from "../shared/to-iso";
 import { rolePrefix, roleRangeEnd } from "../postings/employer-names";
 import { FIT_ELIGIBLE } from "../fit/fit-rules";
+import { readEmployerPacingUsageMap } from "../sends/employer-pacing-rules";
 
 const WORK_MODE_BITS: Record<WorkMode, number> = {
   remote: 1,

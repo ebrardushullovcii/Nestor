@@ -20,13 +20,13 @@ import { findSentJobsByRecordedUrl } from "../jobs/found-jobs";
 import { approveOriginalResumesForTests, resetJobStore } from "../job-store";
 import { createSendGuards } from "../applications/send-guards";
 import { createStatements } from "../shared/statements";
+import { sentPages } from "./sent-postings";
+import type { JobStore } from "../shared/store";
+import { openJobStore } from "../open-job-store";
 import {
   effectiveLedgerOutcomes,
   effectiveSubmittedLedgerOutcomes,
-  sentPages,
-} from "./sent-postings";
-import type { JobStore } from "../shared/store";
-import { openJobStore } from "../open-job-store";
+} from "./effective-ledger-outcomes";
 
 function posting(overrides: Partial<FoundJob>): FoundJob {
   return {

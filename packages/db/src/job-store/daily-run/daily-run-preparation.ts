@@ -4,11 +4,9 @@ import type {
   DailyRunReport,
 } from "@nestor/contracts";
 
-import {
-  DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE,
-  resumeStatusDetail,
-} from "../resumes/resumes";
+import { DEFAULT_RESUME_LEVEL_IS_AGGRESSIVE } from "../resumes/resumes";
 import type { JobStore } from "../shared/store";
+import { resumeStatusDetail } from "../resumes/resume-row";
 
 type Entry = DailyRunReport["preparation"]["jobs"][number];
 type Outcome = Pick<Entry, "reason" | "detail">;

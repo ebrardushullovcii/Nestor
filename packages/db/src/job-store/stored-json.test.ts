@@ -161,7 +161,7 @@ describe("JSON the job store keeps", () => {
       "ResumeDraftSchema",
     ]);
     const guards = readFileSync(
-      path.join(__dirname, "applications", "send-guards.ts"),
+      path.join(__dirname, "applications", "send-guard-tables.ts"),
       "utf8",
     );
     for (const match of guards.matchAll(/([A-Za-z]+Schema)\.parse\(value\)/g))

@@ -4,12 +4,13 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 
-import { effectiveLedgerOutcomes, sentPostingRevision } from "./sent-postings";
 import type { Statements } from "../shared/statements";
 import {
   SEND_REVIEW_STATES_SQL,
   SEND_REVIEW_VERSION_SQL,
 } from "./send-review-sql";
+import { effectiveLedgerOutcomes } from "./effective-ledger-outcomes";
+import { sentPostingRevision } from "./send-ledger-revisions";
 
 export function isOwnApplicationAttemptLineage(
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,

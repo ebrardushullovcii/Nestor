@@ -15,7 +15,6 @@ import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 import { createActivityControlStore } from "../shared/activity-control";
 
 import { STILL_FROM_MOVE } from "../jobs/job-moves";
-import { resumeStatusDetail } from "../resumes/resumes";
 
 import { modelWaitFor } from "../status/application-model-waits";
 import { fixedPlan } from "../shared/statements";
@@ -30,6 +29,7 @@ import {
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import { RECEIPT_CHECK_AT } from "../status/application-row-sql";
+import { resumeStatusDetail } from "../resumes/resume-row";
 
 /** Finished work stays in Activity this long. */
 const FINISHED_FOR_MS = 86_400_000;

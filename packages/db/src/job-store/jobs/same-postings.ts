@@ -21,12 +21,7 @@ import {
   mergeSourcePostingDates,
   selectAuthoritativePostedAtMs,
 } from "../postings/source-posting-dates";
-import {
-  effectiveSubmittedLedgerOutcomes,
-  parseCanonicalJobId,
-  sentPages,
-  sentThrough,
-} from "../sends/sent-postings";
+import { sentPages, sentThrough } from "../sends/sent-postings";
 import type { Statements } from "../shared/statements";
 import {
   isNonPostingApplyUrl,
@@ -52,6 +47,10 @@ import {
   savedRequisitionsConflict,
 } from "./posting-matches";
 import type { SamePostingMerge, SamePostingMergeReport } from "../shared/store";
+import {
+  effectiveSubmittedLedgerOutcomes,
+  parseCanonicalJobId,
+} from "../sends/effective-ledger-outcomes";
 
 /**
  * The requisition ID a listing or form URL names for its employer: one read

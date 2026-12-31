@@ -11,11 +11,11 @@ import {
 } from "@nestor/core/run-trace";
 import { applicationJournalSlot } from "../sends/application-detail-journal";
 import { isOwnApplicationAttemptLineage } from "../sends/application-send-review";
-import { effectiveLedgerOutcomes } from "../sends/sent-postings";
 
 import type { Statements } from "../shared/statements";
 import type { JobStore } from "../shared/store";
 import { extractRecordedApplicationUrls } from "../postings/recorded-urls";
+import { effectiveLedgerOutcomes } from "../sends/effective-ledger-outcomes";
 
 type RecordedUrls = { revision: number; urls: string[] };
 

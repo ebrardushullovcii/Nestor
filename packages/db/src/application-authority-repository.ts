@@ -24,7 +24,8 @@ import type {
   SubmissionAttemptArmResult,
   SubmissionOutcomeResolutionResult,
 } from "./application-authority-repository-types";
-import { selectEffectiveSendOutcomes } from "./job-store/sends/sent-postings";
+
+import { selectEffectiveSendOutcomes } from "./job-store/sends/send-outcome-selection";
 
 export interface SendGuardCollectionScope {
   ids?: readonly string[];

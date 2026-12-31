@@ -9,9 +9,11 @@ import {
 import { isOwnApplicationAttemptLineage } from "../sends/application-send-review";
 
 import { STANDING_SEND_OF_ROW } from "../sends/send-identity";
-import { effectiveLedgerOutcomes } from "../sends/sent-postings";
+
 import type { JobStore } from "../shared/store";
 import { invalidateEmployerFits } from "../fit/employer-fits";
+import { columnsOf, restoreRow, holds, type Cells } from "./own-send-snapshot";
+import { effectiveLedgerOutcomes } from "../sends/effective-ledger-outcomes";
 
 /**
  * Keeping and taking back the person's own "I sent it myself" report
@@ -28,8 +30,6 @@ import { invalidateEmployerFits } from "../fit/employer-fits";
 /** What the correction says in the report's own record. */
 export const OWN_SEND_REPORT_UNDONE_SUMMARY =
   "You took back your report that you sent this application yourself.";
-
-type Cells = Record<string, string | number | null>;
 
 interface Before {
   application: Cells;
@@ -85,73 +85,6 @@ const resumeState = (store: JobStore, jobId: number) =>
       | { state: string }
       | undefined
   )?.state;
-
-function columnsOf(store: JobStore, table: string): Set<string> {
-  return new Set(
-    (
-      store.sql(`SELECT name FROM pragma_table_info('${table}')`).all() as {
-        name: string;
-      }[]
-    ).map((column) => column.name),
-  );
-}
-
-/** The saved cells this table still has, other than its key. */
-function savedColumns(
-  store: JobStore,
-  table: string,
-  key: string,
-  cells: Cells,
-  only?: readonly string[],
-): string[] {
-  const known = columnsOf(store, table);
-  return Object.keys(cells).filter(
-    (column) =>
-      column !== key &&
-      known.has(column) &&
-      (only === undefined || only.includes(column)),
-  );
-}
-
-/** Writes back the saved cells this table still has, and nothing else. */
-function restoreRow(
-  store: JobStore,
-  table: string,
-  key: string,
-  id: number,
-  cells: Cells,
-  only?: readonly string[],
-): void {
-  const columns = savedColumns(store, table, key, cells, only);
-  if (!columns.length) return;
-  store
-    .sql(
-      `UPDATE ${table} SET ${columns.map((column) => `${column} = ?`).join(", ")} WHERE ${key} = ?`,
-    )
-    .run(...columns.map((column) => cells[column] ?? null), id);
-}
-
-/** Whether the row now holds every saved cell again. */
-function holds(
-  store: JobStore,
-  table: string,
-  key: string,
-  id: number,
-  cells: Cells,
-  only?: readonly string[],
-): boolean {
-  const columns = savedColumns(store, table, key, cells, only);
-  if (!columns.length) return true;
-  const current = store
-    .sql(`SELECT ${columns.join(", ")} FROM ${table} WHERE ${key} = ?`)
-    .get(id) as Cells | undefined;
-  return (
-    !!current &&
-    columns.every(
-      (column) => (current[column] ?? null) === (cells[column] ?? null),
-    )
-  );
-}
 
 /**
  * A row Apply left unsent and is not working on: Could not apply, Stopped,
