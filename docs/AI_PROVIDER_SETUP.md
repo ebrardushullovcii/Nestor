@@ -47,8 +47,9 @@ On Muse Ember 1.1, fit batches and title screens inherit
 overridden; DeepSeek models keep their benchmarked task defaults (see 1b below). A provider's HTTP 200 with incomplete
 output is unfinished technical work, not a score or evidence of exhaustion.
 Valid fit rows are retained; incomplete rows stay unscored. **Retry fit** in Find
-jobs scores saved full listings without rereading sites; **Stop fit** sends no
-more. A fit request already sent is paid for, so after Stop, or when a new
+jobs scores saved full listings without rereading sites; **Stop scoring** sends
+no more, also for jobs that come into view, until the person asks for scoring
+or starts a search. A fit request already sent is paid for, so after Stop, or when a new
 search takes over, it finishes and keeps its answers; only quitting the app
 cancels it. A later Search also picks up unfinished fits while reusing unchanged
 listings, and never asks again about a listing whose request is still out or
@@ -260,17 +261,17 @@ goes through.
 
 What each line means:
 
-| Line                                     | Meaning                                                                                                           |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `NESTOR_AI_API_KEY`                      | The provider's API key.                                                                                           |
-| `NESTOR_AI_BASE_URL`                     | The provider's API root. Vision and the assistant use it too unless their own `_BASE_URL` is set.                 |
-| `NESTOR_AI_MODEL`                        | Model for text, tools, search, fit, screening, apply and resume work.                                             |
-| `NESTOR_AI_API_MODE`                     | Wire protocol: `chat_completions`, `responses` or `messages` (Anthropic).                                         |
-| `NESTOR_AI_REASONING_EFFORT`             | Main effort for all Job Finder tasks unless a task-specific override is set (`high` by default per ADR 0079).     |
-| `NESTOR_AI_AGENT_REASONING_EFFORT`       | Effort for model requests that name no task.                                                                      |
-| `NESTOR_AI_AGGRESSIVE_*`                 | The separate aggressive resume-tailoring route (ADR 0019).                                                        |
-| `NESTOR_AI_VISION_*`                     | Resume and browser vision.                                                                                        |
-| `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                                 |
+| Line                                     | Meaning                                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `NESTOR_AI_API_KEY`                      | The provider's API key.                                                                                       |
+| `NESTOR_AI_BASE_URL`                     | The provider's API root. Vision and the assistant use it too unless their own `_BASE_URL` is set.             |
+| `NESTOR_AI_MODEL`                        | Model for text, tools, search, fit, screening, apply and resume work.                                         |
+| `NESTOR_AI_API_MODE`                     | Wire protocol: `chat_completions`, `responses` or `messages` (Anthropic).                                     |
+| `NESTOR_AI_REASONING_EFFORT`             | Main effort for all Job Finder tasks unless a task-specific override is set (`high` by default per ADR 0079). |
+| `NESTOR_AI_AGENT_REASONING_EFFORT`       | Effort for model requests that name no task.                                                                  |
+| `NESTOR_AI_AGGRESSIVE_*`                 | The separate aggressive resume-tailoring route (ADR 0019).                                                    |
+| `NESTOR_AI_VISION_*`                     | Resume and browser vision.                                                                                    |
+| `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                             |
 
 Text and vision default to `high` per ADR 0079. On Muse Ember 1.1 (and any
 model other than DeepSeek) all Job Finder tasks — search, page extraction,

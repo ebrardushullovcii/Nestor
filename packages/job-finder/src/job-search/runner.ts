@@ -115,7 +115,7 @@ export function createJobSearchRunner(
   );
   const begin = createSearchStart(
     deps,
-    { session, recoveryState, sentFits },
+    { session, fit, recoveryState, sentFits },
     {
       prepareTargets: createSearchPlanning(deps, resultRows),
       clearDefer: () => applyCoordinator.clearDefer(),
@@ -221,6 +221,7 @@ function createRunnerState(deps: JobSearchRunnerDeps) {
     fitRetryDelay: FIT_RETRY_INITIAL_MS,
     fitRequestRejected: false,
     visibleIds: [],
+    viewScoringStopped: false,
     fitRefused: false,
   };
   const recoveryState: FitRecoveryState = {

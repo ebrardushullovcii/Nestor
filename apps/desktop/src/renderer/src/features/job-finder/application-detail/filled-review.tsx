@@ -7,6 +7,7 @@ import type {
 
 import { ClipboardList, FileText, Mail } from "lucide-react";
 import { DetailFold } from "./detail-fold";
+import { plural } from "../lists";
 import type { describeRecord } from "./record-description";
 import { SendHistory } from "./send-history";
 import { PostSendPageEvidence } from "./post-send-page-evidence";
@@ -77,7 +78,9 @@ export function FilledReview({
         icon={ClipboardList}
         summary="What was filled in"
         meta={
-          visibleAnswers.length ? `${visibleAnswers.length} fields` : undefined
+          visibleAnswers.length
+            ? plural(visibleAnswers.length, "field")
+            : undefined
         }
       >
         {details.application.state === "ready" && card?.intermediateSaved ? (

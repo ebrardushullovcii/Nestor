@@ -37,7 +37,7 @@ Four named height tiers only: **`xs`** (`24px` / `12px`), **`toolbar` / `sm` / `
 
 | ID | Rule |
 | --- | --- |
-| **D1** | **Zero double-truncation:** when a list row truncates a title or company, the selected detail header shows the full title (`<= 110–140` chars: max 2 lines on `Shortlisted` to protect `>= 55%` paper height; unbounded wrap on scrolling panes) and full company name — never `truncate` on detail `<h2>` or company. |
+| **D1** | **Zero double-truncation:** when a list row truncates a title or company, the selected detail header shows the full title (`<= 110–140` chars: 2 lines on `Shortlisted`, a 3rd only when a wider system font such as Segoe UI needs it, to protect `>= 55%` paper height; unbounded wrap on scrolling panes) and full company name — never `truncate` on detail `<h2>` or company. |
 | **D2** | **List row readability:** row titles use `14px` `--text-item`, `line-clamp-2`, priority width (`>= 200px` / `>= 60%`), measured `variableRowHeight` (`0px` overlap, `>= 48px` row height, `<= 2px` windowed gap); company never clips before location. |
 | **D3** | **Truncated copy tooltips:** provide hover `title` or tooltip on any intentionally truncated label. |
 | **D4** | **Non-displacing notices:** inline notices expand in an anchored overlay without displacing primary content (`Shortlisted` resume paper keeps `>= 55%` viewport height at `1280×720+`). |

@@ -99,7 +99,7 @@ export function createSearchStopCommands(
   resultRows: RunnerStores["resultRows"],
   state: {
     session: RunnerSession;
-    fit: Pick<RunnerFitState, "fitRefused">;
+    fit: Pick<RunnerFitState, "fitRefused" | "viewScoringStopped">;
     recoveryState: Pick<FitRecoveryState, "recovery">;
     fitLifetime: AbortController;
   },
@@ -130,6 +130,7 @@ export function createSearchStopCommands(
       // suspend() relinquishes the store. A later shutdown callback must
       // leave its persisted search available for the next process.
       if (fitLifetime.signal.aborted) return;
+      fit.viewScoringStopped = true;
       clearFitContinuation();
       applyCoordinator.clearDefer();
       applyCoordinator.noteApplyBusy();

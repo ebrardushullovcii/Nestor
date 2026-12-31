@@ -267,8 +267,11 @@ export async function refreshDailyFits(signal: AbortSignal): Promise<string> {
 /** Scores new jobs and saved jobs that are due for a refresh. */
 export function scoreUnscoredJobs(): void {
   if (closing) return;
+  const stopGeneration = searchStopGeneration;
   void getSearchService()
     .then((service) => {
+      // Stop may have come while the search was still starting.
+      if (searchStopGeneration !== stopGeneration) return;
       if (!closing && searchService === service) return service.scoreUnscored();
     })
     .catch((error: unknown) => {
@@ -288,7 +291,8 @@ async function getJobCommandRunner(): Promise<RunJobCommand> {
         store: getJobStore(),
         search: getSearchService,
         siteProfiles: async () => {
-          const { startJobFinderRuntime } = await import("./job-finder/runtime");
+          const { startJobFinderRuntime } =
+            await import("./job-finder/runtime");
           return (await startJobFinderRuntime()).siteProfiles;
         },
         currentSearch: () => searchService,
@@ -314,9 +318,8 @@ async function getJobCommandRunner(): Promise<RunJobCommand> {
         },
         readScorerRoute: async () => {
           // Fit may use a different model and price from the primary client.
-          const { resolveDesktopAiRouting } = await import(
-            "./ai-provider-control"
-          );
+          const { resolveDesktopAiRouting } =
+            await import("./ai-provider-control");
           const routing = resolveDesktopAiRouting();
           const route = routing.stages.fit ?? routing.primary;
           return { model: route.model, provider: route.baseUrl };
@@ -366,6 +369,8 @@ export async function runJobCommand<K extends JobCommandName>(
     const { startJobFinderRuntime } = await import("./job-finder/runtime");
     await startJobFinderRuntime();
   }
+  // Stop in the first seconds also calls off the scoring that startup planned.
+  if (name === "stop_search") clearStartupScoreTimer();
   const execute = await getJobCommandRunner();
   return execute(name, input);
 }

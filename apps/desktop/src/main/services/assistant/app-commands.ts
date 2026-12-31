@@ -265,7 +265,7 @@ export function assistantAppCommands() {
           }),
 
           list_sites: (page) => ({
-            summary: `${page.total} job sites match; ${page.enabledTotal} turned on in total.`,
+            summary: `${page.total} ${page.total === 1 ? "job site matches" : "job sites match"}; ${page.enabledTotal} turned on in total.`,
             data: {
               ...page,
               rows: page.rows.map(
@@ -390,7 +390,7 @@ export function assistantAppCommands() {
             return { summary, data: result, parts: [part], canFinish: true };
           },
           undo_move: (result) => ({
-            summary: `Moved ${result.moved} jobs back. Later changes were kept.`,
+            summary: `Moved ${result.moved} ${result.moved === 1 ? "job" : "jobs"} back. Later changes were kept.`,
             data: result,
           }),
         },

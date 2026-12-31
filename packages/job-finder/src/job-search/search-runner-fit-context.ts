@@ -13,9 +13,18 @@ import type {
 import type { JobSearchContext, JobSearchRunnerDeps } from "./types";
 const PROFILE_FIT_QUIET_MS = 10_000;
 
+/** Puts the jobs on screen that have an earlier score in the fit queue. */
+export function requestVisibleFits(
+  store: Pick<JobSearchRunnerDeps["store"], "requestDeferredFits">,
+  fit: Pick<RunnerFitState, "visibleIds" | "viewScoringStopped">,
+): number[] {
+  if (fit.viewScoringStopped || !fit.visibleIds.length) return [];
+  return store.requestDeferredFits(fit.visibleIds);
+}
+
 export function createSearchFitContext(
   deps: JobSearchRunnerDeps,
-  fit: Pick<RunnerFitState, "visibleIds">,
+  fit: Pick<RunnerFitState, "visibleIds" | "viewScoringStopped">,
 ): FitContextEffects {
   const syncFitContextForView = (context: JobSearchContext) => {
     const { fingerprint, scoringFingerprint, legacyContext } =
@@ -25,7 +34,7 @@ export function createSearchFitContext(
       scoringFingerprint,
       legacyContext,
     );
-    if (fit.visibleIds.length) deps.store.requestDeferredFits(fit.visibleIds);
+    requestVisibleFits(deps.store, fit);
     return changed;
   };
   const enqueueSavedFits = (

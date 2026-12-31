@@ -11,8 +11,11 @@ import { SearchOptions } from "./search-options";
 import { renderSearchProgress } from "./search-running-progress";
 import { writeStoredSearchSiteSelection } from "./search-site-selection";
 import { SearchStatus } from "./search-status";
+import { useSteadyScoring } from "./use-steady-scoring";
 
-export const SearchPanel = memo(function SearchPanel(props: SearchPanelProps) {
+export const SearchPanel = memo(function SearchPanel(given: SearchPanelProps) {
+  const scoring = useSteadyScoring(given.status);
+  const props = { ...given, status: scoring.status };
   const navigate = useNavigate();
   const leads = useSourceLeadsDialog();
   const choices = useSearchChoices({ props });
@@ -59,6 +62,7 @@ export const SearchPanel = memo(function SearchPanel(props: SearchPanelProps) {
         noSites={noSites}
         onDismissError={props.onDismissError}
         onRescoreMissingStale={props.onRescoreMissingStale}
+        onStopScoring={scoring.release}
         status={props.status}
       />
       {leads.dialog}

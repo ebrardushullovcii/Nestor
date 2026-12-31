@@ -27,11 +27,16 @@ function lastSearchLines(status: JobSearchStatus): string[] {
   const search = status.search;
   if (!full || !search) return [];
   const { failed, needsYou, partial } = status.progress ?? {};
+  // What was found stays beside the problem while there is room for both.
+  const withFound = (problem: string) =>
+    search.added
+      ? [`${plural(search.added, "new job")} · ${problem}`, problem]
+      : [problem];
   if (failed) {
     // A stopped or failed search can also have a specific unread-site count.
     return [
       full,
-      `Could not read ${plural(failed, "site")}.`,
+      ...withFound(`${plural(failed, "site")} could not be read.`),
       `${plural(failed, "site")} failed`,
       `${failed.toLocaleString()} failed`,
     ];
@@ -47,14 +52,18 @@ function lastSearchLines(status: JobSearchStatus): string[] {
   if (needsYou) {
     return [
       full,
-      `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`,
+      ...withFound(
+        `${plural(needsYou, "site")} ${needsYou === 1 ? "needs" : "need"} you.`,
+      ),
       `${needsYou.toLocaleString()} need you`,
     ];
   }
   if (partial) {
     return [
       full,
-      `${partial.toLocaleString()} more ${partial === 1 ? "site" : "sites"} to read.`,
+      ...withFound(
+        `${partial.toLocaleString()} more ${partial === 1 ? "site" : "sites"} to read.`,
+      ),
       `${partial.toLocaleString()} left`,
     ];
   }

@@ -30,7 +30,10 @@ export function SearchStatus(props: SearchStatusProps) {
   const navigate = useNavigate();
   const daily = useSearchDailyActivity();
   const phase = searchStatusPhase({ props });
-  const fit = useFitStatusActions({ phase });
+  const fit = useFitStatusActions({
+    phase,
+    onStopScoring: props.onStopScoring,
+  });
   const recovery = searchRecovery({ props, phase });
   const error = searchStatusError({ more, props, fit, phase, recovery });
   const note = describeFitStatusNote({ phase });
