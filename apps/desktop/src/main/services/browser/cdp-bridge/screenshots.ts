@@ -17,7 +17,7 @@ export async function captureScreenshot(
   }
 }
 
-export async function captureAwakeScreenshot(
+async function captureAwakeScreenshot(
   bridge: BridgeState,
   binding: SessionBinding,
   params: Params,

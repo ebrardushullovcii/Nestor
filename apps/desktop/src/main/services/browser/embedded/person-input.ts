@@ -10,7 +10,7 @@ import { isPointerOverPage } from "./page-placement";
 import { revokeLoan } from "./lent-tabs";
 
 /** Why a run stopped when the person stepped into its tab. */
-export const STEPPED_IN_ABORT_MESSAGE =
+const STEPPED_IN_ABORT_MESSAGE =
   "Stopped because you stepped into the browser. Hand it back with Resume agent and Job Finder carries on, or press Try again.";
 
 export function handleUserInput(
@@ -73,7 +73,7 @@ export function handleUserInput(
 }
 
 /** Called only after the native input ledger has excluded automation. */
-export function notePersonInput(state: BrowserState, tabId: string): void {
+function notePersonInput(state: BrowserState, tabId: string): void {
   clearIdleAutomationCloseTimer(state);
   const applicationKeys = [...state.ownedTabs.entries()]
     .filter(([, tabs]) => tabs.has(tabId))
@@ -101,7 +101,7 @@ export function notePersonInput(state: BrowserState, tabId: string): void {
   schedulePreparedFormSyncForTab(state, tabId);
 }
 
-export function takeTab(
+function takeTab(
   state: BrowserState,
   tabId: string,
   operationIds: readonly string[],

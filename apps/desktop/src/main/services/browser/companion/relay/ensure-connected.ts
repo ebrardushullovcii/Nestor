@@ -96,7 +96,7 @@ export async function ensurePinnedConnected(
   }
 }
 
-export async function launchPinnedTarget(
+async function launchPinnedTarget(
   relay: RelayState,
   browserId: string,
   target: { family: ExternalBrowserFamily; profileDirectory: string },
@@ -118,7 +118,7 @@ export async function launchPinnedTarget(
   }
 }
 
-export function awaitLaunchOutcome(
+function awaitLaunchOutcome(
   relay: RelayState,
   browserId: string,
   launchPromise: Promise<boolean>,
@@ -163,7 +163,7 @@ export function awaitLaunchOutcome(
   });
 }
 
-export function waitForPinnedBrowser(
+function waitForPinnedBrowser(
   relay: RelayState,
   browserId: string,
   deadlineMs: number,

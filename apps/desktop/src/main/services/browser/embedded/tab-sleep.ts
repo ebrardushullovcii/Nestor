@@ -14,13 +14,13 @@ export function isWaitingTab(state: BrowserState, id: string): boolean {
   );
 }
 
-export function isTabIdle(state: BrowserState, id: string): boolean {
+function isTabIdle(state: BrowserState, id: string): boolean {
   return (
     !state.automationCommands.has(id) && !state.automationIdleUntil.has(id)
   );
 }
 
-export function scheduleAutomationIdleCheck(
+function scheduleAutomationIdleCheck(
   state: BrowserState,
   page: BrowserPage,
 ): void {

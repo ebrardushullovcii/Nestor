@@ -1,7 +1,7 @@
 import type { Locator } from "playwright";
 import type { AttachFileOutcome } from "./input-state";
 
-export interface UploadTargetSnapshot {
+interface UploadTargetSnapshot {
   boxText: string | null;
   documentFileMentions: number;
 }

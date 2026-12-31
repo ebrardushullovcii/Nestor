@@ -20,7 +20,7 @@ export function ensurePinnedConnected(
   return reconnectPinned(runtime.transport, options);
 }
 
-export function readSessionState(
+function readSessionState(
   runtime: CompanionState,
   source: JobSource,
 ): Promise<BrowserSessionState> {
@@ -36,7 +36,7 @@ export function readSessionState(
   });
 }
 
-export async function closeEverything(runtime: CompanionState) {
+async function closeEverything(runtime: CompanionState) {
   await runtime.discovery.close();
   await Promise.all(
     [...runtime.bindings.keys()].map((key) => releaseBinding(runtime, key)),

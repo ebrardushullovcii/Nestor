@@ -22,7 +22,7 @@ export function visibleAttention(
   return state.attention;
 }
 
-export function tabAttention(
+function tabAttention(
   state: BrowserState,
   id: string,
 ): DesktopBrowserAttention | null {
@@ -112,7 +112,7 @@ export function getState(state: BrowserState): DesktopBrowserState {
   });
 }
 
-export function clearCoalescedEmit(state: BrowserState): void {
+function clearCoalescedEmit(state: BrowserState): void {
   if (state.coalescedEmitTimer) {
     clearTimeout(state.coalescedEmitTimer);
     state.coalescedEmitTimer = null;

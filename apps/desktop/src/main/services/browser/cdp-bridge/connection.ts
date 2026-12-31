@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import type { RawData, WebSocket } from "ws";
 import { type Request, record } from "./protocol";
-import type { BridgeState} from "./bridge-state";
+import type { BridgeState } from "./bridge-state";
 import { sendToClient } from "./bridge-state";
 import { attachPage } from "./pages";
 import { runCommand } from "./commands";
@@ -136,7 +136,7 @@ export async function openConnection(bridge: BridgeState): Promise<{
   };
 }
 
-export function detachAll(bridge: BridgeState): void {
+function detachAll(bridge: BridgeState): void {
   for (const target of bridge.targets.values()) target.dispose();
   bridge.targets.clear();
   bridge.sessions.clear();

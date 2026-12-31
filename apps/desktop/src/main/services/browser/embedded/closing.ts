@@ -26,9 +26,7 @@ export function attachWindow(state: BrowserState, window: BrowserWindow): void {
 }
 
 /** Close from the browser menu: everything the browser runs stops. */
-export async function stopEverythingForClose(
-  state: BrowserState,
-): Promise<void> {
+async function stopEverythingForClose(state: BrowserState): Promise<void> {
   if (state.handoverPromise) return state.handoverPromise;
   // Closing a personal browsing session (for example after signing in)
   // has no run to stop. Preserve any earlier Stop until a deliberate start.
@@ -46,7 +44,7 @@ export async function stopEverythingForClose(
   return handover;
 }
 
-export function hasActiveAutomationResources(state: BrowserState): boolean {
+function hasActiveAutomationResources(state: BrowserState): boolean {
   return (
     state.pageMap.size > 0 ||
     state.bridge !== null ||

@@ -20,7 +20,7 @@ import type { BrowserAgentRuntimeOptions } from "./runtime-options";
 import type { RecoveryFile } from "../prepared-form/restore-form";
 
 /** What is needed to open one prepared form again after its page closed. */
-export interface FormRecovery {
+interface FormRecovery {
   files: RecoveryFile[];
   /** Durable identities of `files`, for any later save of this form. */
   attachments: PreparedFormAttachment[];

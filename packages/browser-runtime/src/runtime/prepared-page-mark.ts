@@ -7,7 +7,7 @@ import type { RuntimeState } from "./runtime-state";
 // takeover or pause drops the automation connection, and every Page handle
 // with it, while the tab itself stays open on the filled form; the key the
 // tab carries finds that exact tab again. No URL is ever compared.
-export const PREPARED_PAGE_MARK = "__nestorPreparedApplication";
+const PREPARED_PAGE_MARK = "__nestorPreparedApplication";
 
 export async function markPreparedPage(
   runtime: RuntimeState,

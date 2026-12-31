@@ -12,7 +12,7 @@ export function notifyRequestFinished(net: NetworkState, key: string): void {
   for (const wake of [...waiters]) wake();
 }
 
-export function waitForRequestFinish(
+function waitForRequestFinish(
   net: NetworkState,
   key: string,
   timeoutMs: number,

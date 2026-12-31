@@ -13,7 +13,7 @@ import { ensurePrepareOnlyMutationGuard } from "../playwright-application-flow";
 import type { RuntimeState } from "./runtime-state";
 import { capturePreparedForm } from "../prepared-form/capture-form";
 
-export function runFormSave(
+function runFormSave(
   runtime: RuntimeState,
   key: string,
   work: () => Promise<void>,

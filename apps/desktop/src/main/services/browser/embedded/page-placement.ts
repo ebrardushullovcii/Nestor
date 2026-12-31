@@ -21,7 +21,7 @@ import { syncTabLifecycle, noteAutomationCommand } from "./tab-sleep";
  * window is not focused the pages live there. Background tabs also live
  * there so the main window only hosts the displayed page.
  */
-export function getBackstage(
+function getBackstage(
   state: BrowserState,
   { width, height }: ViewRect,
 ): BaseWindow {
@@ -42,7 +42,7 @@ export function getBackstage(
   return state.backstage;
 }
 
-export function placePage(
+function placePage(
   state: BrowserState,
   page: BrowserPage,
   host: BaseWindow,

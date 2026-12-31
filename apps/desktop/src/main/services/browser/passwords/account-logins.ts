@@ -7,7 +7,7 @@ import {
 } from "@nestor/contracts";
 import { passwordOrigin, passwordOriginsMatch } from "../password-origin";
 import { readPasswordForms } from "../password-form";
-import type { PasswordsState} from "./passwords-state";
+import type { PasswordsState } from "./passwords-state";
 import { openVault, pageOf } from "./passwords-state";
 import { fillCredential } from "./fill-login";
 
@@ -48,7 +48,7 @@ export function listAccountDrafts(
   return { available: true, message: null, credentials };
 }
 
-export function rememberDraftOrigin(
+function rememberDraftOrigin(
   passwords: PasswordsState,
   tabId: string,
   id: string,

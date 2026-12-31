@@ -5,7 +5,7 @@ import {
   type SessionBinding,
   string,
 } from "./protocol";
-import type { BridgeState} from "./bridge-state";
+import type { BridgeState } from "./bridge-state";
 import { emitToClient } from "./bridge-state";
 import { attachLogicalSession, findTarget } from "./pages";
 import { forwardToPage } from "./forward";
@@ -145,7 +145,7 @@ function describeTarget(
 }
 
 /** Finding, opening, following and closing pages. */
-export function runTargetCommand(
+function runTargetCommand(
   bridge: BridgeState,
   request: Request,
   p: Params,
@@ -216,7 +216,7 @@ function sessionCookies(
 }
 
 /** The few commands that concern the whole browser. */
-export function runBrowserCommand(
+function runBrowserCommand(
   bridge: BridgeState,
   method: string,
   p: Params,

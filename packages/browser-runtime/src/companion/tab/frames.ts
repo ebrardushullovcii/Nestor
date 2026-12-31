@@ -124,7 +124,7 @@ export async function refreshFrames(
   return frames;
 }
 
-export async function resolveWorld(
+async function resolveWorld(
   tab: TabState,
   frame: FrameTree["frame"],
   sessionId: string | undefined,

@@ -9,7 +9,7 @@ import {
 import { OPTION_ROW_SELECTOR, withOptionReaders } from "./option-readers";
 import { evaluatePresent } from "../present-control/evaluate-present";
 
-export interface ReadWholeListOptions {
+interface ReadWholeListOptions {
   allowRemotePagination?: boolean | undefined;
   filterHint?: string | null | undefined;
   signal?: AbortSignal | undefined;

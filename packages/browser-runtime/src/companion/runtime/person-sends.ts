@@ -8,10 +8,7 @@ import {
 import type { Binding, CompanionState } from "./companion-state";
 import { runExclusively } from "./exclusive";
 
-export function readPersonSend(
-  runtime: CompanionState,
-  watch: PersonSendWatch,
-) {
+function readPersonSend(runtime: CompanionState, watch: PersonSendWatch) {
   if (watch.reading) {
     watch.again = true;
     return;
@@ -40,7 +37,7 @@ export function stopPersonSendWatch(runtime: CompanionState, binding: Binding) {
 }
 
 /** Start (or restart) watching for the person's own send on a held page. */
-export function watchPersonSends(
+function watchPersonSends(
   runtime: CompanionState,
   binding: Binding,
   alreadyExclusive = false,

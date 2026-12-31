@@ -22,7 +22,7 @@ export async function identifyAutomationPage(
   return landed;
 }
 
-export function lookupAutomationPageTabId(
+function lookupAutomationPageTabId(
   state: BrowserState,
   page: Page,
 ): Promise<string | null> {

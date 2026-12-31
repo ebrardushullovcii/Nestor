@@ -9,7 +9,7 @@ import type { ActivityState } from "./activity-state";
 
 const CAPTURE_PREPARED_FORM_SCRIPT = `(${collectPreparedFormInDocument.toString()})(${JSON.stringify(PREPARED_FORM_FIELDS_SELECTOR)})`;
 
-export async function runNativePreparedFormSyncOnce(
+async function runNativePreparedFormSyncOnce(
   activity: ActivityState,
   source: JobSource,
   key: string,

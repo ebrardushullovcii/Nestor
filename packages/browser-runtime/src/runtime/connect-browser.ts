@@ -22,7 +22,7 @@ import {
 import { terminateLaunchedChromeProcess } from "./chrome-process";
 import { configureTraceCapture } from "../page-trace/trace-bindings";
 
-export async function connectBrowser(
+async function connectBrowser(
   runtime: RuntimeState,
   signal: AbortSignal,
 ): Promise<Browser> {
@@ -52,7 +52,7 @@ export async function connectBrowser(
   return browser;
 }
 
-export async function ensureBrowser(
+async function ensureBrowser(
   runtime: RuntimeState,
   signal?: AbortSignal,
 ): Promise<Browser> {

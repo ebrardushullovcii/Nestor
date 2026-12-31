@@ -3,7 +3,7 @@ import type { AgentDiscoveryOptions } from "../runtime-types";
 
 // These query params vary per warm page instance and do not change the reusable
 // page surface we compare against for warm-session reuse.
-export const DEFAULT_WARM_REUSE_REMOVABLE_QUERY_PARAMS = [
+const DEFAULT_WARM_REUSE_REMOVABLE_QUERY_PARAMS = [
   "currentJobId",
   "selectedJobId",
   "jobId",
@@ -48,7 +48,7 @@ function is404LikeUrl(value: string): boolean {
   }
 }
 
-export function normalizeWarmReuseUrl(
+function normalizeWarmReuseUrl(
   value: string | null | undefined,
   options?: { removableQueryParams?: readonly string[] },
 ): string | null {
@@ -169,9 +169,7 @@ export function isWarmPageReusable(input: {
   );
 }
 
-export function isLikelyStalePage(
-  page: Pick<Page, "url" | "isClosed">,
-): boolean {
+function isLikelyStalePage(page: Pick<Page, "url" | "isClosed">): boolean {
   return page.isClosed() || !isHttpUrlLike(page.url());
 }
 

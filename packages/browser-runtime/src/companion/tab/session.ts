@@ -41,7 +41,7 @@ export async function attachTab(tab: TabState) {
   await initializeSession(tab);
 }
 
-export async function initializeSession(tab: TabState, sessionId?: string) {
+async function initializeSession(tab: TabState, sessionId?: string) {
   await sendToTab(tab, "Page.enable", {}, sessionId);
   await sendToTab(tab, "Network.enable", {}, sessionId);
   await sendToTab(tab, "Target.setAutoAttach", autoAttach, sessionId);
@@ -60,17 +60,17 @@ export async function initializeSession(tab: TabState, sessionId?: string) {
   }
 }
 
-export function notifyActivity(tab: TabState) {
+function notifyActivity(tab: TabState) {
   tab.lastActivityMs = Date.now();
   for (const wake of [...tab.activityWaiters]) wake();
 }
 
-export function notifyLoadStopped(tab: TabState) {
+function notifyLoadStopped(tab: TabState) {
   tab.mainFrameLoading = false;
   for (const wake of [...tab.loadStopWaiters]) wake();
 }
 
-export function handleTabEvent(tab: TabState, event: CompanionCdpEvent) {
+function handleTabEvent(tab: TabState, event: CompanionCdpEvent) {
   const { method, params, sessionId } = event;
   if (method.startsWith("Network.")) {
     const frameId = typeof params.frameId === "string" ? params.frameId : "";
@@ -150,7 +150,7 @@ export function handleTabEvent(tab: TabState, event: CompanionCdpEvent) {
   }
 }
 
-export async function disposeUploads(tab: TabState) {
+async function disposeUploads(tab: TabState) {
   const files = [...tab.uploads];
   tab.uploads.clear();
   // A local cleanup error must not replace the application result or

@@ -11,7 +11,7 @@ interface ManagedBrowserWindowBounds {
   windowState?: "normal" | "minimized" | "maximized" | "fullscreen";
 }
 
-export function parseManagedBrowserWindowBounds(
+function parseManagedBrowserWindowBounds(
   runtime: RuntimeState,
   value: unknown,
 ): ManagedBrowserWindowBounds | null {
@@ -46,7 +46,7 @@ export function parseManagedBrowserWindowBounds(
   };
 }
 
-export async function getBrowserWindowSession(
+async function getBrowserWindowSession(
   runtime: RuntimeState,
   browser: Browser,
 ): Promise<{

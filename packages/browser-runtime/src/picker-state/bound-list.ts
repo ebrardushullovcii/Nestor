@@ -90,8 +90,6 @@ export function findStructuredPopupMarkInPage(
   return existing;
 }
 
- 
-
 /* eslint-disable @typescript-eslint/no-implied-eval -- fixed in-package DOM readers, never page or model code */
 export const compiledResolveBoundList = (
   new Function(
@@ -177,7 +175,7 @@ export function boundListSelector(list: Locator): string | null {
   return boundListSelectors.get(list) ?? null;
 }
 
-export function boundListIdSelector(id: string): string {
+function boundListIdSelector(id: string): string {
   return `[id="${id.replace(/["\\]/gu, "\\$&")}"]`;
 }
 

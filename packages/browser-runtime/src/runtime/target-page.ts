@@ -76,7 +76,7 @@ export async function resolveLivePageForContext(
   return page;
 }
 
-export async function resolveAutomationPageForContext(
+async function resolveAutomationPageForContext(
   context: BrowserContext,
   options: {
     targetUrl?: string | null;

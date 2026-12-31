@@ -21,14 +21,6 @@ function numericRow(row: Record<string, unknown>): Record<string, unknown> {
   return output;
 }
 
-export function readChromiumCookies(
-  file: string,
-  key: Buffer,
-  platform: NodeJS.Platform = process.platform,
-): CookiesSetDetails[] {
-  return readChromiumCookieStore(file, key, platform).cookies;
-}
-
 export function readChromiumCookieStore(
   file: string,
   key: Buffer | null,
@@ -109,10 +101,6 @@ export function readChromiumCookieStore(
   } finally {
     db.close();
   }
-}
-
-export function readFirefoxCookies(file: string): CookiesSetDetails[] {
-  return readFirefoxCookieStore(file).cookies;
 }
 
 export function readFirefoxCookieStore(file: string): {

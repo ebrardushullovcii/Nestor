@@ -32,7 +32,7 @@ import { close } from "./closing";
 import { closeTab } from "./close-tab";
 import { createPage } from "./create-page";
 
-export function closeFinishedTabs(state: BrowserState): void {
+function closeFinishedTabs(state: BrowserState): void {
   const closed = closeIdleFinishedTabs(state, { keepActive: false });
   if (closed === 0)
     requestAttention(state, {
@@ -196,7 +196,7 @@ export async function command(
 }
 
 /** A tab the person opens is theirs: no run reuses, navigates or closes it. */
-export function openPersonTab(state: BrowserState, url: string): void {
+function openPersonTab(state: BrowserState, url: string): void {
   clearIdleAutomationCloseTimer(state);
   const page = createPage(state, url, {
     beforeAnnounce: (id) => state.personTabs.add(id),

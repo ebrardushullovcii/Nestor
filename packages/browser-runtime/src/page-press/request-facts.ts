@@ -18,7 +18,7 @@ import {
 } from "../application-read-request-policy";
 import { readPageMutationResponseText } from "../mutation-response/read-body";
 
-export const { compactResponseText } = createResponseTextCompactor({
+const { compactResponseText } = createResponseTextCompactor({
   parse,
   isElementNode: (node): node is HtmlElementLike =>
     defaultTreeAdapter.isElementNode(node as DefaultTreeAdapterTypes.Node),

@@ -5,7 +5,7 @@ import {
   type BrowserPasswordPrompt,
 } from "@nestor/contracts";
 import { passwordOrigin, passwordOriginsMatch } from "../password-origin";
-import type { PasswordsState} from "./passwords-state";
+import type { PasswordsState } from "./passwords-state";
 import { openVault, pageOf } from "./passwords-state";
 
 /** Recognises a login without keeping its password. */
@@ -28,7 +28,7 @@ export async function captureLater(
   await Promise.resolve(captureNow(passwords, event, input));
 }
 
-export function captureNow(
+function captureNow(
   passwords: PasswordsState,
   event: Pick<IpcMainEvent, "sender" | "senderFrame">,
   input: unknown,
@@ -113,7 +113,7 @@ export function forgetTab(passwords: PasswordsState, tabId: string): void {
   clearCapture(passwords, tabId);
 }
 
-export function clearCapture(passwords: PasswordsState, tabId: string): void {
+function clearCapture(passwords: PasswordsState, tabId: string): void {
   passwords.pending.delete(tabId);
   passwords.dismissed.delete(tabId);
   for (const fill of passwords.fills.values())

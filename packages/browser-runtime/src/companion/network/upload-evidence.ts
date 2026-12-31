@@ -1,10 +1,9 @@
 import { uploadRequestGroup } from "../../upload-request-group";
-import type {
-  NetworkState} from "./network-state";
+import type { NetworkState } from "./network-state";
 import {
   type CompanionSelectedFile,
   type CompanionUploadEvidence,
-  type UploadCarrierRecord
+  type UploadCarrierRecord,
 } from "./network-state";
 
 export function rememberSelection(
@@ -31,7 +30,7 @@ export function forgetSelection(
   if (index !== -1) net.selections.splice(index, 1);
 }
 
-export function directCarrierMatchesFile(
+function directCarrierMatchesFile(
   net: NetworkState,
   record: UploadCarrierRecord,
   file: CompanionSelectedFile,
@@ -52,7 +51,7 @@ export function directCarrierMatchesFile(
   );
 }
 
-export function correlateRecords(
+function correlateRecords(
   net: NetworkState,
   file: CompanionSelectedFile,
 ): {

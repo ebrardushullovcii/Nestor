@@ -21,7 +21,7 @@ export function hasWaitingFormTabs(state: BrowserState): boolean {
  * pages (530 and 600 MB on a check page) filled the budget and held every
  * other source of a search at "Waiting for a free tab" (ADR 0051).
  */
-export function isWaitingFormTab(state: BrowserState, id: string): boolean {
+function isWaitingFormTab(state: BrowserState, id: string): boolean {
   return (
     [...state.ownedTabs.values()].some(
       (tabs) => tabs.has(id) && !state.reclaimedTabs.has(tabs),

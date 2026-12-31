@@ -43,7 +43,7 @@ export async function waitUntilReady(state: BrowserState): Promise<void> {
   if (state.operations.size === 0) scheduleIdleAutomationClose(state);
 }
 
-export async function connectInternal(
+async function connectInternal(
   state: BrowserState,
   observationOnly: boolean,
 ): Promise<Browser> {

@@ -38,7 +38,7 @@ import {
   resolveAccountCredential,
 } from "./passwords/account-logins";
 
-export function listenForForms(passwords: PasswordsState, ipc: IpcMain): void {
+function listenForForms(passwords: PasswordsState, ipc: IpcMain): void {
   ipc.on("browser-password:captured", (event, input: unknown) => {
     void captureLater(passwords, event, input).catch(() => undefined);
   });

@@ -1,6 +1,3 @@
-import type { Page } from "playwright";
-import { APPLY_STEP_LABEL_SELECTOR } from "./selectors";
-
 export function readApplyStepLabelFromElements(
   elements: Element[],
 ): string | null {
@@ -32,14 +29,4 @@ export function readApplyStepLabelFromElements(
   return progress
     ? ((progress as HTMLElement).innerText ?? progress.textContent ?? "").trim()
     : null;
-}
-
-/** Reads present progress markers without waiting for an optional element. */
-export async function readApplyStepLabel(
-  page: Pick<Page, "locator">,
-): Promise<string | null> {
-  return page
-    .locator(APPLY_STEP_LABEL_SELECTOR)
-    .evaluateAll(readApplyStepLabelFromElements)
-    .catch(() => null);
 }

@@ -37,7 +37,7 @@ export function clearMemoryCleanupContinuation(state: BrowserState): void {
   }
 }
 
-export function scheduleDeferredReclaimRetry(
+function scheduleDeferredReclaimRetry(
   state: BrowserState,
   delayMs: number,
   deferExcessWhileActive: boolean,
@@ -57,7 +57,7 @@ export function scheduleDeferredReclaimRetry(
   state.memoryCleanupRetryTimer.unref();
 }
 
-export function scheduleMemoryCleanupContinuation(
+function scheduleMemoryCleanupContinuation(
   state: BrowserState,
   deferExcessWhileActive: boolean,
 ): void {

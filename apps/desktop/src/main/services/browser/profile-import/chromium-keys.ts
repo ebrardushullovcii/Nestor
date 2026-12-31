@@ -19,10 +19,7 @@ const CHROMIUM_SALT = "saltysalt";
 
 const CHROMIUM_IV = Buffer.alloc(16, 0x20);
 
-export function deriveChromiumKey(
-  password: string,
-  iterations: number,
-): Buffer {
+function deriveChromiumKey(password: string, iterations: number): Buffer {
   return pbkdf2Sync(password, CHROMIUM_SALT, iterations, 16, "sha1");
 }
 

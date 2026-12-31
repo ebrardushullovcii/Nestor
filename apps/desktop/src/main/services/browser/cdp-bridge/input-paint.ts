@@ -6,7 +6,7 @@ export const WAIT_FOR_PAINT =
 /** Coalesce hidden-view compositor frame subscriptions across sequential input steps. */
 const INPUT_PAINT_HOLD_MS = 150;
 
-export function acquirePaintSubscription(target: AttachedPage): boolean {
+function acquirePaintSubscription(target: AttachedPage): boolean {
   const contents = target.page.contents;
   const canSubscribe =
     !contents.isDestroyed() &&
@@ -25,7 +25,7 @@ export function acquirePaintSubscription(target: AttachedPage): boolean {
   return true;
 }
 
-export function releasePaintSubscription(target: AttachedPage): void {
+function releasePaintSubscription(target: AttachedPage): void {
   if ((target.paintSubscriptions ?? 0) <= 0) return;
   target.paintSubscriptions = (target.paintSubscriptions ?? 1) - 1;
   const contents = target.page.contents;

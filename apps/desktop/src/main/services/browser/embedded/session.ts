@@ -7,7 +7,7 @@ import type { BrowserState } from "./state";
 import { requestAttention } from "./attention";
 import { passwords } from "./password-access";
 
-export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
+const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 
 /** Tells the app window when a site's icon lands in the cache. Once. */
 export function watchSiteIcons(

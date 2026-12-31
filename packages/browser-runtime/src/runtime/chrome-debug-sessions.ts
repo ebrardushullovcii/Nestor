@@ -30,7 +30,7 @@ const REMOTE_DEBUGGING_PORT_PATTERN =
 const USER_DATA_DIR_PATTERN =
   /(?:^|\s)--user-data-dir(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s]+))(?=\s|$)/iu;
 
-export interface RunningChromeDebugSession {
+interface RunningChromeDebugSession {
   debugPort: number;
   userDataDir: string;
 }
@@ -102,7 +102,7 @@ async function listChromeProcessCommandLines(): Promise<string[]> {
   }
 }
 
-export function parseRunningChromeDebugSession(
+function parseRunningChromeDebugSession(
   commandLine: string,
 ): RunningChromeDebugSession | null {
   const debugPortMatch = commandLine.match(REMOTE_DEBUGGING_PORT_PATTERN);
@@ -131,7 +131,7 @@ export function parseRunningChromeDebugSession(
   };
 }
 
-export function findRunningChromeDebugPortInCommandLines(
+function findRunningChromeDebugPortInCommandLines(
   commandLines: readonly string[],
   userDataDir: string,
 ): number | null {
