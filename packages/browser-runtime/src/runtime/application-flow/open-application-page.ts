@@ -1,9 +1,5 @@
 import type { BrowserContext, Page } from "playwright";
 import type { createPlaywrightApplyPageSession } from "../../apply-page-mechanics";
-import {
-  createApplicationRunServiceWorkerSentinel,
-  type ApplicationRunServiceWorkerSentinel,
-} from "../../playwright-application-flow";
 
 import { getContext } from "../connect-browser";
 import {
@@ -19,6 +15,10 @@ import {
 } from "../target-page";
 import type { ApplicationFlowRun, ApplicationFlowTarget } from "./flow-run";
 import { closeTaskAuxiliaryTabs } from "../../task-tabs/task-pages";
+import {
+  createApplicationRunServiceWorkerSentinel,
+  type ApplicationRunServiceWorkerSentinel,
+} from "../../prepare-only/service-worker-sentinel";
 
 /** The tab one attempt works in, and what must be given back after it. */
 export interface WorkingPage {

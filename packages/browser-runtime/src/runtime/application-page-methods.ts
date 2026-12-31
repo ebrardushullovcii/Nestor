@@ -1,8 +1,6 @@
 import { withNavigationLiveness } from "../browser-navigation";
 import type { BrowserSessionRuntime } from "../runtime-types";
 import {
-  ACCOUNT_WINDOW_OPEN_MESSAGE,
-  hasActiveAccountWindow,
   ensurePrepareOnlyMutationGuard,
   closePrepareOnlyAuthorizedFormActionWindow,
   closePrepareOnlyFinalActionWindow,
@@ -33,6 +31,10 @@ import {
 import { readRawApplyPage } from "../page-mechanics/read-page";
 import { armPlaywrightApplicationFormAction } from "../page-mechanics/locators";
 import { isHttpUrlLike } from "./reusable-page";
+import {
+  ACCOUNT_WINDOW_OPEN_MESSAGE,
+  hasActiveAccountWindow,
+} from "../prepare-only/service-worker-sentinel";
 
 /**
  * How long a prepared page stays open to the person's own submit after they

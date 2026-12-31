@@ -9,9 +9,9 @@ import type { Page } from "playwright";
 import {
   allowPrepareOnlyRunNavigation,
   hasPrepareOnlyPreparedValues,
-  isClaimedAccountWindow,
 } from "../playwright-application-flow";
 import { describeWriteFailure } from "./write-failure";
+import { isClaimedAccountWindow } from "../prepare-only/service-worker-sentinel";
 
 /**
  * Tabs the page opened for itself.

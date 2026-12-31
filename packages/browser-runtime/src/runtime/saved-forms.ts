@@ -6,12 +6,12 @@ import type {
 } from "@nestor/contracts";
 import type { NativePreparedFormSyncInput } from "../runtime-types";
 import {
-  capturePreparedForm,
   describePreparedFormAttachments,
   type PreparedFormSnapshot,
 } from "../prepared-form-recovery";
 import { ensurePrepareOnlyMutationGuard } from "../playwright-application-flow";
 import type { RuntimeState } from "./runtime-state";
+import { capturePreparedForm } from "../prepared-form/capture-form";
 
 export function runFormSave(
   runtime: RuntimeState,

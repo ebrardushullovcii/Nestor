@@ -1,11 +1,6 @@
 import type { Page } from "playwright";
 import type { BrowserSessionRuntime } from "../runtime-types";
-import {
-  capturePreparedForm,
-  describePreparedFormAttachments,
-  matchRecoveryFile,
-  restorePreparedForm,
-} from "../prepared-form-recovery";
+import { describePreparedFormAttachments } from "../prepared-form-recovery";
 import {
   ensurePrepareOnlyMutationGuard,
   closePrepareOnlyAuthorizedFormActionWindow,
@@ -23,6 +18,11 @@ import {
   rebindPreparedApplicationPage,
 } from "./prepared-pages";
 import { sendPressedOn } from "./form-actions";
+import { capturePreparedForm } from "../prepared-form/capture-form";
+import {
+  matchRecoveryFile,
+  restorePreparedForm,
+} from "../prepared-form/restore-form";
 
 /** Forms kept so they can be opened again after their page closed. */
 export function createSavedFormMethods(

@@ -6,8 +6,9 @@ import type {
   RawApplyPage,
 } from "@nestor/contracts";
 import type { Locator, Page } from "playwright";
-import type { ApplicationRunServiceWorkerSentinel } from "./playwright-application-flow";
+
 import { inheritTaskPageOwner } from "./task-tabs/task-pages";
+import type { ApplicationRunServiceWorkerSentinel } from "./prepare-only/service-worker-sentinel";
 
 type AccountSession = ApplyPageSession & {
   closeAccountWindow(): Promise<void>;

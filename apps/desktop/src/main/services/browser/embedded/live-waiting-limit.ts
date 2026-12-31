@@ -11,11 +11,13 @@ import {
 import { closeIdleFinishedTabs } from "./close-page";
 import {
   MEMORY_SAMPLE_INTERVAL_MS,
-  hasWaitingFormTabs,
-  getWaitingFormMemory,
   reduceWaitingFormMemory,
   runReduceWaitingFormMemory,
 } from "./waiting-memory";
+import {
+  hasWaitingFormTabs,
+  getWaitingFormMemory,
+} from "./waiting-memory/read-memory";
 
 /** How many waiting pages stay live: the Speed setting's level or custom count. */
 export function setLiveWaitingPageLimit(

@@ -54,10 +54,8 @@ import {
   noteSourceAccess,
   noteSent,
 } from "./embedded/send-notices";
-import {
-  getWaitingFormMemory,
-  reduceWaitingFormMemory,
-} from "./embedded/waiting-memory";
+import { reduceWaitingFormMemory } from "./embedded/waiting-memory";
+import { getWaitingFormMemory } from "./embedded/waiting-memory/read-memory";
 import {
   setLiveWaitingPageLimit,
   markPreparedForm,

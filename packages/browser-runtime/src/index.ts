@@ -55,11 +55,13 @@ export {
 } from "./runtime/runtime-options";
 
 export {
-  buildPreparationResult,
   ensurePrepareOnlyMutationGuard,
   getPrepareOnlyRequestPermit,
-  loadVerifiedResumeBytes,
 } from "./playwright-application-flow";
+export {
+  buildPreparationResult,
+  loadVerifiedResumeBytes,
+} from "./prepare-only/preparation-result";
 
 export {
   classifySourceAccess,
@@ -83,7 +85,7 @@ export {
   collectPreparedFormInDocument,
   finalizePreparedFormCapture,
   type RawPreparedFormCapture,
-} from "./prepared-form-recovery";
+} from "./prepared-form/capture-form";
 
 export { createHttpPageReader } from "./http-page-reader";
 
@@ -101,8 +103,8 @@ export type {
 export {
   createCompanionCdpPage,
   type CompanionCdpPage,
-  type CompanionCdpPageOptions,
 } from "./companion/companion-cdp-page";
+export { type CompanionCdpPageOptions } from "./companion/page/tab-group";
 export {
   observeCompanionApplicationForm,
   executeCompanionExactlyOneFinalAction,

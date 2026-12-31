@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Page, Request, Response } from "playwright";
-import {
-  installMutationResponseBodyObserver,
-  inspectPageMutationResponse,
-  readPageMutationResponseText,
-} from "../mutation-response-body";
+import { installMutationResponseBodyObserver } from "../mutation-response-body";
 import {
   type UploadRecord,
   ledgers,
@@ -21,6 +17,10 @@ import {
   observeRequestFiles,
 } from "./request-files";
 import { attachmentUploadOutcome } from "./evidence";
+import {
+  inspectPageMutationResponse,
+  readPageMutationResponseText,
+} from "../mutation-response/read-body";
 
 async function settle(page: Page, record: UploadRecord, response: Response) {
   // Ordered by when the answer arrived, not by when its body was read.

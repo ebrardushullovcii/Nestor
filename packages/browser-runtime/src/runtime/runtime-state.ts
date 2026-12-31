@@ -9,10 +9,7 @@ import {
   type BrowserSessionState,
 } from "@nestor/contracts";
 import { createSearchResultCache } from "./browser-agent";
-import type {
-  PreparedFormSnapshot,
-  RecoveryFile,
-} from "../prepared-form-recovery";
+import type { PreparedFormSnapshot } from "../prepared-form-recovery";
 import {
   applicationPreparationConcurrency,
   createApplicationPreparationScheduler,
@@ -20,6 +17,7 @@ import {
 } from "../application-preparation-scheduler";
 import { createApplicationSitePacing } from "../application-site-pacing";
 import type { BrowserAgentRuntimeOptions } from "./runtime-options";
+import type { RecoveryFile } from "../prepared-form/restore-form";
 
 /** What is needed to open one prepared form again after its page closed. */
 export interface FormRecovery {

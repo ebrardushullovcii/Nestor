@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { ApplyRawPageHands, ApplyWriteResult } from "@nestor/contracts";
 import type { Locator, Page } from "playwright";
-import { openPrepareOnlyProviderWriteWindow } from "./playwright-application-flow";
+
+import { openPrepareOnlyProviderWriteWindow } from "./prepare-only/service-worker-sentinel";
 
 /** Called only after the host's exact-site saved-account autofill succeeded. */
 export async function clickPreparedLoginAction(

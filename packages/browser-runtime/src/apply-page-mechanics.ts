@@ -1,4 +1,3 @@
-import { watchFormMutations } from "./page-press-facts";
 import { withTaskPageTabs } from "./task-page-tabs";
 import { clickPreparedLoginAction } from "./application-login-action";
 import {
@@ -27,7 +26,6 @@ import {
   registerPrepareOnlyPreparedValue,
   readPrepareOnlyIntermediateWriteCount,
   drainPrepareOnlyIntermediateWrites,
-  type ApplicationRunServiceWorkerSentinel,
 } from "./playwright-application-flow";
 import { adoptApplyPopup } from "./page-mechanics/task-popups";
 import {
@@ -51,6 +49,8 @@ import { watchAttachmentUploads } from "./upload-ledger/watch-uploads";
 import { tracePage } from "./page-trace/capture-trace";
 import { tracePageHands } from "./page-trace/trace-hands";
 import { activeTaskPage, configureTaskPageOwner } from "./task-tabs/task-pages";
+import { watchFormMutations } from "./page-press/watch-form-mutations";
+import type { ApplicationRunServiceWorkerSentinel } from "./prepare-only/service-worker-sentinel";
 
 /**
  * Reading and writing an application form, and nothing else.

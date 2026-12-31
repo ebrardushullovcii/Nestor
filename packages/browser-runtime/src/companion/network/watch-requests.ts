@@ -3,10 +3,11 @@ import type {
   SubmissionFieldAction,
 } from "@nestor/contracts";
 import { traceSafe } from "@nestor/core/run-trace";
-import { isSameFormSiteOrigin } from "../../page-press-facts";
+
 import type { CompanionCdpEvent } from "../companion-transport";
 import type { NetworkState } from "./network-state";
 import { trackUploadEvent } from "./track-uploads";
+import { isSameFormSiteOrigin } from "../../page-press/form-site";
 
 export type Watch = {
   origin?: string;

@@ -8,7 +8,7 @@ import {
 
 import type { CompanionCdpPage } from "./companion-cdp-page";
 import type { CompanionTab } from "./companion-tab";
-import { captureTab, type NativeControl } from "./companion-snapshot";
+import { captureTab } from "./companion-snapshot";
 
 import { dispatchPointer } from "./companion-input";
 import { clickFacts, safePage } from "./network/click-facts";
@@ -20,6 +20,7 @@ import type {
   ExecuteExactlyOneFinalActionInput,
   ObserveApplicationFormOptions,
 } from "../submission-hands/submission-types";
+import type { NativeControl } from "./page/capture-document";
 
 const targets = new WeakMap<CompanionTab, readonly ApplyFinalActionTarget[]>();
 const locks = new WeakMap<CompanionCdpPage, Promise<void>>();

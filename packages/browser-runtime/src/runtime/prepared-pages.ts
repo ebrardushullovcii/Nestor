@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from "playwright";
 import type { ApplicationPageReopenProgress } from "@nestor/contracts";
-import { restorePreparedForm } from "../prepared-form-recovery";
+
 import { ensurePrepareOnlyMutationGuard } from "../playwright-application-flow";
 
 import {
@@ -16,6 +16,7 @@ import { bindTracePage } from "../page-trace/trace-bindings";
 import { traceFinalPage } from "../page-trace/capture-trace";
 import { closeTaskAuxiliaryTabs, taskSendPage } from "../task-tabs/task-pages";
 import { bringPageToFrontBestEffort } from "./reusable-page";
+import { restorePreparedForm } from "../prepared-form/restore-form";
 
 export function selectPreparedApplicationPage<
   TPage extends Pick<Page, "isClosed">,

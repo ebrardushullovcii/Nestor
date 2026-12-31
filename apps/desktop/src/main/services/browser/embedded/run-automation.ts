@@ -19,9 +19,9 @@ import { markFinishedTabs, closeIdleFinishedTabs } from "./close-page";
 import {
   MEMORY_SAMPLE_INTERVAL_MS,
   scheduleIdleMemoryCleanup,
-  hasWaitingFormTabs,
   runReduceWaitingFormMemory,
 } from "./waiting-memory";
+import { hasWaitingFormTabs } from "./waiting-memory/read-memory";
 import { automationRefused } from "./pausing";
 import { closeReleasedOwnedTabs } from "./tab-ownership";
 

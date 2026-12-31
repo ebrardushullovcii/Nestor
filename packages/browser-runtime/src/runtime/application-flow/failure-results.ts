@@ -4,13 +4,13 @@ import {
 } from "@nestor/contracts";
 import { ApplicationNavigationError } from "../../application-navigation-error";
 
-import { buildPreparationResult } from "../../playwright-application-flow";
 import type {
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
 } from "../../runtime-types";
 import { isTransientPreNavigationTargetError } from "../navigation-failure";
 import { isHttpUrlLike } from "../reusable-page";
+import { buildPreparationResult } from "../../prepare-only/preparation-result";
 
 export function buildUnsupportedApplyResult(input: {
   job: ExecuteEasyApplyInput["job"];

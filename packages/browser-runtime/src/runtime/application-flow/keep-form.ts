@@ -3,17 +3,13 @@ import type {
   PreparedApplicationForm,
   PreparedFormAttachment,
 } from "@nestor/contracts";
-import {
-  ensurePrepareOnlyMutationGuard,
-  loadVerifiedResumeBytes,
-} from "../../playwright-application-flow";
-import {
-  capturePreparedForm,
-  describePreparedFormAttachments,
-} from "../../prepared-form-recovery";
+import { ensurePrepareOnlyMutationGuard } from "../../playwright-application-flow";
+import { describePreparedFormAttachments } from "../../prepared-form-recovery";
 import type { ExecuteApplicationFlowInput } from "../../runtime-types";
 import type { RuntimeState } from "../runtime-state";
 import type { ApplicationFlowRun } from "./flow-run";
+import { capturePreparedForm } from "../../prepared-form/capture-form";
+import { loadVerifiedResumeBytes } from "../../prepare-only/preparation-result";
 
 /** Keeps form-recovery closures decoupled from the flow's async frame. */
 function createLiveReclaimCheck(
