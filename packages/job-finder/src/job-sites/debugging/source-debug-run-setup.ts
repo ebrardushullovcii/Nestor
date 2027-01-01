@@ -8,7 +8,7 @@ import {
   resolveActiveSourceInstructionArtifact,
   resolveAdapterKind,
 } from "../instructions/source-instruction-versions";
-import { resolveSourceDebugPhases } from "../workspace-service-helpers";
+import { resolveSourceDebugPhases } from "./workspace-source-debug-helpers";
 
 export function resolveSourceDebugRoute(
   normalizedTarget: SourceDebugTarget,

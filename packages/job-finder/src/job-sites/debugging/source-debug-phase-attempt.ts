@@ -11,13 +11,13 @@ import type {
   SourceDebugTarget,
   SourceDebugResult,
 } from "./source-debug-run-state";
-import type { buildSourceDebugPhasePacket } from "../workspace-service-helpers";
+import type { buildSourceDebugPhasePacket } from "./workspace-source-debug-helpers";
 import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import {
   prefixedLines,
   filterSourceDebugWarnings,
   formatStatusLabel,
-} from "../instructions/source-instructions";
+} from "../instructions/source-instruction-filtering";
 import { isAiProviderAccessMessage } from "@nestor/ai-providers";
 import { buildSourceDebugTimingSummary } from "./source-debug-timing";
 

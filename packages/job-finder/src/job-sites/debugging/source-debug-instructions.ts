@@ -5,7 +5,7 @@ import type {
 } from "@nestor/contracts";
 import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import type { ResolvedDiscoveryAdapter } from "../../shared/workspace-defaults";
-import { splitCustomDiscoveryInstructions } from "../instructions/source-instructions";
+import { splitCustomDiscoveryInstructions } from "../instructions/source-instruction-filtering";
 import { buildInstructionGuidance } from "../instructions/source-instruction-versions";
 import type { buildSourceDebugPhasePacket } from "./workspace-source-debug-helpers";
 

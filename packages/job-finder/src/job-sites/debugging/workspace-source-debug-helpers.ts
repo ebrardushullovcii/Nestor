@@ -9,7 +9,7 @@ import {
   type SourceDebugWorkerAttempt,
   type SourceInstructionArtifact,
 } from "@nestor/contracts";
-import { formatStatusLabel } from "../instructions/source-instructions";
+import { formatStatusLabel } from "../instructions/source-instruction-filtering";
 import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import {
   canonicalizeRouteForReuse,

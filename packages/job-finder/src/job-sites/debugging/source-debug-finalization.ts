@@ -12,7 +12,7 @@ import {
 } from "@nestor/contracts";
 import { buildSourceDebugRunTimingSummary } from "./source-debug-timing";
 import { buildSourceInstructionVersionInfo } from "../instructions/source-instruction-versions";
-import { synthesizeSourceInstructionArtifact } from "../workspace-service-helpers";
+import { synthesizeSourceInstructionArtifact } from "../instructions/workspace-source-instruction-synthesis";
 
 export function failedReplayRun(
   state: SourceDebugRunState,

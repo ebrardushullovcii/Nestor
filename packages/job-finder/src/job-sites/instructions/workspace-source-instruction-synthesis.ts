@@ -8,9 +8,9 @@ import {
 } from "@nestor/contracts";
 import {
   collectAttemptInstructionGuidance,
-  filterSourceDebugWarnings,
   isSourceDebugRunDiagnostic,
-} from "./source-instructions";
+} from "./source-instruction-evidence";
+import { filterSourceDebugWarnings } from "./source-instruction-filtering";
 import {
   normalizeText,
   uniqueStrings,

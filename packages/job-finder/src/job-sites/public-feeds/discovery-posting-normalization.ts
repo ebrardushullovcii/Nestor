@@ -5,7 +5,7 @@ import {
   type JobSource,
 } from "@nestor/contracts";
 import { prepareDiscoveryPosting } from "../../matching/discovery-posting-preparation";
-import { assessJobPostingDetailQuality } from "../../matching/job-posting-detail-quality";
+import { assessJobPostingDetailQuality } from "@nestor/contracts";
 import {
   normalizeListingText,
   stripPictographGlyphs,

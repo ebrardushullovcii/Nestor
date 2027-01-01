@@ -20,7 +20,7 @@ import {
   prepareBodySalaryRange,
 } from "../../matching/discovery-posting-preparation";
 import { toProviderAwarePosting } from "./discovery-posting-normalization";
-import { prepareJobIdentity } from "../../matching/job-identity";
+import { prepareJobIdentity } from "@nestor/job-list-policy/identity";
 import { createDiscoveryListingFingerprints } from "../../matching/workspace-discovery-ledger";
 import { isDeepStrictEqual } from "node:util";
 

@@ -10,7 +10,7 @@ import {
   SOURCE_DEBUG_PROMPT_PROFILE_VERSION,
   SOURCE_DEBUG_TOOLSET_VERSION,
 } from "../../shared/workspace-defaults";
-import { prefixedLines } from "./source-instructions";
+import { prefixedLines } from "./source-instruction-filtering";
 
 export function resolveAdapterKind(target: JobDiscoveryTarget): JobSource {
   JobSourceAdapterKindSchema.parse(target.adapterKind);

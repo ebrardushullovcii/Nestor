@@ -9,12 +9,12 @@ import {
   prepareSourceDebugPhase,
   sourceDebugBrowserRequest,
 } from "./source-debug-browser-request";
-import { formatStatusLabel } from "../instructions/source-instructions";
+import { formatStatusLabel } from "../instructions/source-instruction-filtering";
 import { summarizeAgentProgressForSourceDebug } from "./source-debug-progress";
 import { abortable } from "../../job-search/discovery/search-concurrency";
 import { inspectDebugPhaseEvidence } from "./source-debug-phase-evidence";
 import { buildDebugPhaseAttempt } from "./source-debug-phase-attempt";
-import { shouldFinishSourceDebugEarly } from "../workspace-service-helpers";
+import { shouldFinishSourceDebugEarly } from "./workspace-source-debug-helpers";
 
 import type { SourceDebugPhasePorts } from "./source-debug-run-state";
 

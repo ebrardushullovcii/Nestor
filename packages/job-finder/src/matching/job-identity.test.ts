@@ -5,7 +5,7 @@ import {
   createJobIdentityIndex,
   normalizeJobIdentityUrl,
   type JobIdentityInput,
-} from "./job-identity";
+} from "@nestor/job-list-policy/identity";
 
 function identity(overrides: Partial<JobIdentityInput> = {}): JobIdentityInput {
   return {

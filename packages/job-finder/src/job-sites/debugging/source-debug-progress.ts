@@ -5,7 +5,7 @@ import {
   type SourceDebugProgressEvent,
 } from "@nestor/contracts";
 
-import { formatStatusLabel } from "../instructions/source-instructions";
+import { formatStatusLabel } from "../instructions/source-instruction-filtering";
 
 /**
  * What each stage of a source check is actually doing, said the way a person

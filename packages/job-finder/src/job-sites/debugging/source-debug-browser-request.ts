@@ -9,13 +9,13 @@ import {
   buildSourceDebugPhasePacket,
   deriveSourceDebugStartingUrls,
   getSourceDebugTargetJobCount,
-} from "../workspace-service-helpers";
+} from "./workspace-source-debug-helpers";
 import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import {
   discoveryAdapters,
   DEFAULT_ROLE,
 } from "../../shared/workspace-defaults";
-import { formatStatusLabel } from "../instructions/source-instructions";
+import { formatStatusLabel } from "../instructions/source-instruction-filtering";
 
 export function prepareSourceDebugPhase(
   {

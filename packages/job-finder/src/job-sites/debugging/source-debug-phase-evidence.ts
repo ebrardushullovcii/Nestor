@@ -14,11 +14,11 @@ import type {
 import {
   isInternalSourceDebugFailure,
   formatStatusLabel,
-} from "../instructions/source-instructions";
+} from "../instructions/source-instruction-filtering";
 import {
   classifySourceDebugAttemptOutcome,
   resolveSourceDebugCompletion,
-} from "../workspace-service-helpers";
+} from "./workspace-source-debug-helpers";
 import { describeSourceDebugOpenFailure } from "./source-debug-progress";
 
 /** What each check phase is doing, in the words a source row can show. */

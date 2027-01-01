@@ -4,11 +4,9 @@ import {
   type SourceDebugWorkerAttempt,
   SourceDebugRunRecordSchema,
 } from "@nestor/contracts";
-import {
-  buildSourceDebugPhaseSummary,
-  synthesizeSourceInstructionArtifact,
-} from "../workspace-service-helpers";
-import { formatStatusLabel } from "../instructions/source-instructions";
+import { buildSourceDebugPhaseSummary } from "./workspace-source-debug-helpers";
+import { synthesizeSourceInstructionArtifact } from "../instructions/workspace-source-instruction-synthesis";
+import { formatStatusLabel } from "../instructions/source-instruction-filtering";
 import { buildSourceDebugRunTimingSummary } from "./source-debug-timing";
 
 export async function afterSourceDebugPhase(

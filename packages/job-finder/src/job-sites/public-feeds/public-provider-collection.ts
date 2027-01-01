@@ -21,7 +21,7 @@ import { preparePublicProviderFeed } from "./public-provider-feed-preparation";
 import {
   rememberPreparedListingContent,
   rememberPreparedJobIdentity,
-} from "../../matching/job-identity";
+} from "@nestor/job-list-policy/identity";
 import { rememberPreparedBodySalaryRange } from "../../matching/discovery-posting-preparation";
 import { rememberDiscoveryListingFingerprints } from "../../matching/workspace-discovery-ledger";
 
@@ -146,9 +146,7 @@ function rethrowAbortedFeed(signal: AbortSignal | undefined, error: unknown) {
   if (signal?.aborted) throw error;
 }
 
-function rememberFeedPreparations(
-  parsedPublicApiRecords: DiscoveryFeedResult,
-) {
+function rememberFeedPreparations(parsedPublicApiRecords: DiscoveryFeedResult) {
   const { jobs, preparations } = parsedPublicApiRecords;
   for (const [position, preparation] of preparations.entries()) {
     const raw = jobs[position]!;

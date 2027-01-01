@@ -18,7 +18,7 @@ import {
   buildSourceDebugTimingSummary,
   buildSourceDebugRunTimingSummary,
 } from "../debugging/source-debug-timing";
-import { buildSourceDebugPhaseSummary } from "../workspace-service-helpers";
+import { buildSourceDebugPhaseSummary } from "../debugging/workspace-source-debug-helpers";
 
 export function prepareVerifiedProviderResult(input: {
   publicProviderCheck: Extract<
