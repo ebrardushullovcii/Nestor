@@ -8,7 +8,7 @@ import {
   areEquivalentEducationRecords,
   areEquivalentCertificationReadings,
   areEquivalentExperienceRecords,
-} from "../saved-profile/resume-record-identity";
+} from "../record-identity/resume-record-identity";
 import { normalizeText } from "../../shared/shared";
 import {
   sameRecordField,

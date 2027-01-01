@@ -25,7 +25,7 @@ import { overlapsNoSavedRole } from "../saved-profile/resume-import-role-overlap
 import {
   scoreExperienceRecordCompleteness,
   scoreEducationRecordCompleteness,
-} from "../saved-profile/resume-record-identity";
+} from "../record-identity/resume-record-identity";
 import { normalizeText } from "../../shared/shared";
 
 export function shouldMergeRecordCandidate(

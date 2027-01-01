@@ -8,7 +8,7 @@ import {
   areEquivalentCertificationReadings,
   areEquivalentEducationRecords,
   areEquivalentExperienceRecords,
-} from "./resume-record-identity";
+} from "../record-identity/resume-record-identity";
 import { normalizeText } from "../../shared/shared";
 
 type SavedRecord = { id: string } & Record<string, unknown>;

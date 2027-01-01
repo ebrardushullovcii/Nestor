@@ -1,11 +1,11 @@
-import { normalizeRecordDate } from "../saved-profile/resume-record-dates";
+import { normalizeRecordDate } from "../record-identity/resume-record-dates";
 import {
   isObjectRecord,
   normalizeRecordText,
   fieldsMatch,
   fieldsCompatible,
   countTruthyFields,
-} from "../saved-profile/resume-record-comparison";
+} from "../record-identity/resume-record-comparison";
 
 export function areEquivalentEducationRecords(
   left: unknown,

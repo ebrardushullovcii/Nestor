@@ -1,6 +1,6 @@
 import type { ResumeImportFieldCandidate } from "@nestor/contracts";
 
-import { canonicalizeRecordDateText } from "../saved-profile/resume-record-identity";
+import { canonicalizeRecordDateText } from "../record-identity/resume-record-identity";
 import { normalizeText } from "../../shared/shared";
 
 import {

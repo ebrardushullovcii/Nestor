@@ -1,4 +1,4 @@
-import { canonicalizeRecordDateText } from "./resume-record-identity";
+import { canonicalizeRecordDateText } from "../record-identity/resume-record-identity";
 import { normalizeText } from "../../shared/shared";
 import type {
   CandidateProfile,

@@ -5,7 +5,7 @@ import {
 } from "../saved-profile/resume-import-record-aliases";
 import { splitImportedRole } from "./resume-import-source-validation";
 import { toStringArray, toNarrativeStringArray } from "../workflow/resume-import-common";
-import { canonicalizeRecordDateText } from "../saved-profile/resume-record-identity";
+import { canonicalizeRecordDateText } from "../record-identity/resume-record-identity";
 
 export function normalizeExperience(
   value: Record<string, unknown>,

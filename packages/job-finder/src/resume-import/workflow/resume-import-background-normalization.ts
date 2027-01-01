@@ -3,7 +3,7 @@ import {
   readAliasString,
   readAliasDateText,
 } from "../saved-profile/resume-import-record-aliases";
-import { canonicalizeRecordDateText } from "../saved-profile/resume-record-identity";
+import { canonicalizeRecordDateText } from "../record-identity/resume-record-identity";
 import { toStringArray } from "./resume-import-common";
 
 export function normalizeCertification(value: Record<string, unknown>) {

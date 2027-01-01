@@ -6,7 +6,7 @@ import type {
 import {
   scoreExperienceRecordCompleteness,
   scoreEducationRecordCompleteness,
-} from "../saved-profile/resume-record-identity";
+} from "../record-identity/resume-record-identity";
 import {
   candidateScore,
   recommendationForCandidate,

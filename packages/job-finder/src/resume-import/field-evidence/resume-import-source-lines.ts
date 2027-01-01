@@ -5,7 +5,7 @@ import { normalizeText } from "../../shared/shared";
 import {
   importedRoleWordPattern as roleWordPattern,
   splitRoleTitleAndEmployer,
-} from "../saved-profile/resume-role-title";
+} from "../record-identity/resume-role-title";
 
 export const headingPattern =
   /^(?:(?:work|professional|relevant|employment|career|selected|additional)(?: work)? (?:experience|history|background)|(?:internships?|intern) experience|internships?|experience|employment|work history|employment history|career history|professional background|education(?:\s*(?:,|&|and)?\s*(?:training|certifications?|certificates?))?|academic background|training(?: (?:and|&) education)?|(?:technical|core|key|additional) skills|skills|projects?|project experience|certifications?|certificates?|languages?|language skills|(?:career )?objective|target roles|(?:work|employment) preferences|(?:extracurricular )?activities|extracurricular|volunteer(?:ing| experience)?|summary|profile|about me|references|disclaimer)\s*[:–—-]?$/i;

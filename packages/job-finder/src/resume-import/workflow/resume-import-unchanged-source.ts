@@ -24,7 +24,7 @@ import {
   areEquivalentCertificationReadings,
   areEquivalentEducationRecords,
   areEquivalentExperienceRecords,
-} from "../saved-profile/resume-record-identity";
+} from "../record-identity/resume-record-identity";
 import { normalizeText } from "../../shared/shared";
 
 const UNCHANGED_SOURCE_ALREADY_IMPORTED_REASON =

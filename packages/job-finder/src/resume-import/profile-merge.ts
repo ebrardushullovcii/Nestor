@@ -7,7 +7,7 @@ import {
   CandidateProfileSchema,
   type CandidateProfile,
 } from "@nestor/contracts";
-import { areEquivalentCertificationReadings } from "./saved-profile/resume-record-identity";
+import { areEquivalentCertificationReadings } from "./record-identity/resume-record-identity";
 
 import { uniqueStrings } from "../shared/shared";
 import {
@@ -15,11 +15,11 @@ import {
   uniqueRecordId,
   buildExtractionId,
   safeStringArray,
-} from "./saved-profile/profile-record-merge-identity";
-export { buildExtractionId } from "./saved-profile/profile-record-merge-identity";
+} from "./record-identity/profile-record-merge-identity";
+export { buildExtractionId } from "./record-identity/profile-record-merge-identity";
 export { parseLocationParts } from "./saved-profile/profile-import-location";
-export { mergeExperienceRecords } from "./saved-profile/profile-career-record-merge";
-export { mergeEducationRecords } from "./saved-profile/profile-career-record-merge";
+export { mergeExperienceRecords } from "./record-identity/profile-career-record-merge";
+export { mergeEducationRecords } from "./record-identity/profile-career-record-merge";
 
 export function normalizeProfileBeforeSave(
   currentProfile: CandidateProfile,

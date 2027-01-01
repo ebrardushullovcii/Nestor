@@ -18,7 +18,7 @@ import {
   canonicalizeRecordDateText,
   areEquivalentExperienceRecords,
   areEquivalentEducationRecords,
-} from "./resume-record-identity";
+} from "../record-identity/resume-record-identity";
 import { recordFieldText } from "../adjudication/resume-import-candidate-targets";
 import {
   linkRecordUrl,

@@ -13,7 +13,7 @@ import { normalizeText } from "../../shared/shared";
 import {
   importedRoleWordPattern as roleWordPattern,
   splitRoleTitleAndEmployer,
-} from "../saved-profile/resume-role-title";
+} from "../record-identity/resume-role-title";
 import {
   type SourceLine,
   headingPattern,

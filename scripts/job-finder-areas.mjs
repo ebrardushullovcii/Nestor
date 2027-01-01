@@ -87,7 +87,7 @@ export const JOB_FINDER_CORE_AREAS = {
   "job-search": ["fit-recovery", "inventory"],
   "job-sites": ["applying", "job-search", "matching"],
   // The person: their resume file, their profile, a resume per job.
-  "resume-import": [],
+  "resume-import": ["record-identity"],
   profile: ["job-sites", "resume-import"],
   resumes: ["job-search", "resume-import"],
   // Applying and what comes back.
