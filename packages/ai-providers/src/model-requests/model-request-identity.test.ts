@@ -277,7 +277,12 @@ describe("OpenCode-compatible client requests", () => {
                 message: {
                   content: JSON.stringify({
                     candidates: [
-                      ["identity.fullName", "Ada Lovelace", ["b1"], 0.99],
+                      {
+                        target: "identity.fullName",
+                        value: "Ada Lovelace",
+                        sourceBlockIds: ["b1"],
+                        confidence: 0.99,
+                      },
                     ],
                     notes: [],
                   }),

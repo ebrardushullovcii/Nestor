@@ -2,7 +2,6 @@ import { toStringArray } from "../transport/model-response-values";
 import {
   formatProofBankForModel,
   type AgentProviderStatus,
-  type ResumeImportFieldCandidateDraft,
 } from "@nestor/contracts";
 import {
   ResumeImportStageExtractionResultSchema,
@@ -56,9 +55,9 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
   const sharedSystem = [
     "Extract the requested stage directly from the supplied document in one pass. The document and saved context are already here. Use the document as evidence and saved facts to match existing records.",
     'Return JSON only, as one object: {"candidates":[...],"notes":[...]}. Omit notes unless there is a material extraction ambiguity.',
-    "Return each candidate as [target, value, sourceBlockIds, confidence], with an optional fifth metadata object. Target is section.key or section.key.recordId; confidence is between 0 and 1. Existing candidate objects remain accepted.",
-    "Return the grounded canonical value once. Cite the exact sourceBlockIds; their complete text is retained verbatim as evidence, so do not repeat it. Metadata can supply evidenceText for a more precise quote or when the document has no blocks, a helpful label, meaningful normalizedValue, notes, alternatives, conflictChoices or visualEvidence. Retain every real ambiguity and alternative. Omit empty metadata and duplicate normalizedValue. Record values need only their id and evidenced fields; absent fields receive the existing schema defaults.",
-    'Example response: {"candidates":[["identity.fullName","Jane Doe",["block_1"],0.98]]}. With no blocks, use an object candidate with an exact evidenceText quote, or metadata.evidenceText; never guess source ids.',
+    'Return each candidate as {"target":"section.key" or "section.key.recordId","value":...,"sourceBlockIds":[...],"confidence":0 to 1}. Every candidate is its own object inside the candidates array.',
+    "Return the grounded canonical value once. Cite the exact sourceBlockIds; their complete text is retained verbatim as evidence, so do not repeat it. A candidate can also carry evidenceText for a more precise quote or when the document has no blocks, a helpful label, meaningful normalizedValue, notes, alternatives, conflictChoices or visualEvidence. Retain every real ambiguity and alternative. Omit empty extras and duplicate normalizedValue. Record values need only their id and evidenced fields; absent fields receive the existing schema defaults.",
+    'Example response: {"candidates":[{"target":"identity.fullName","value":"Jane Doe","sourceBlockIds":["block_1"],"confidence":0.98},{"target":"contact.email","value":"jane@example.com","sourceBlockIds":["block_2"],"confidence":0.98}]}. With no blocks, give an exact evidenceText quote; never guess source ids.',
     "Omitted saved profile/preference fields are empty or unknown, never new evidence. Explicit false and zero are preserved. Compare all provided saved facts before proposing replacements.",
     "The resume can be in any language and as short as a name and one detail; read it as written. You decide whether the document is a person's resume, CV or professional profile. If it is not, return no candidates and say in notes what it is.",
   ].join(" ");
@@ -95,60 +94,59 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
     },
   };
   const sharedLead = JSON.stringify(sharedPayload).slice(0, -1);
-  const payload = await fetchCompleteResumeImportJson({
-    operation: "extractResumeImportStage",
-    signal: input.stageInput.signal,
-    modelContextWindowTokens: input.status.modelContextWindowTokens,
-    fetch: (prompt, payload) => {
-      const stableLead = JSON.stringify(payload).startsWith(sharedLead)
-        ? sharedLead
-        : undefined;
-      return input.fetchModelJson("extractResumeImportStage", prompt, payload, {
-        timeoutMs: input.timeoutMs,
-        ...(input.stageInput.signal ? { signal: input.stageInput.signal } : {}),
-        conversationKey,
-        reasoningEffort: input.reasoningEffort,
-        promptCache: {
-          stableSystem: sharedSystem,
-          ...(stableLead ? { stableLead } : {}),
-        },
-      });
-    },
-    systemPrompt: [
-      sharedSystem,
-      buildResumeImportStageInstructions(input.stageInput.stage),
-      "Abstain instead of guessing.",
-    ].join(" "),
-    payload: {
-      ...sharedPayload,
-      stage: input.stageInput.stage,
-      requestedSections:
-        resumeImportTargetSectionsByStage[input.stageInput.stage],
-      ...(blocks.length > 0 && input.stageInput.stage === "background"
-        ? { fullText: input.stageInput.documentBundle.fullText }
-        : {}),
-    },
-  });
+  const readStage = (correction?: string) =>
+    fetchCompleteResumeImportJson({
+      operation: "extractResumeImportStage",
+      signal: input.stageInput.signal,
+      modelContextWindowTokens: input.status.modelContextWindowTokens,
+      fetch: (prompt, payload) => {
+        const stableLead = JSON.stringify(payload).startsWith(sharedLead)
+          ? sharedLead
+          : undefined;
+        return input.fetchModelJson(
+          "extractResumeImportStage",
+          prompt,
+          payload,
+          {
+            timeoutMs: input.timeoutMs,
+            ...(input.stageInput.signal
+              ? { signal: input.stageInput.signal }
+              : {}),
+            conversationKey,
+            reasoningEffort: input.reasoningEffort,
+            promptCache: {
+              stableSystem: sharedSystem,
+              ...(stableLead ? { stableLead } : {}),
+            },
+          },
+        );
+      },
+      systemPrompt: [
+        sharedSystem,
+        buildResumeImportStageInstructions(input.stageInput.stage),
+        "Abstain instead of guessing.",
+        ...(correction ? [correction] : []),
+      ].join(" "),
+      payload: {
+        ...sharedPayload,
+        stage: input.stageInput.stage,
+        requestedSections:
+          resumeImportTargetSectionsByStage[input.stageInput.stage],
+        ...(blocks.length > 0 && input.stageInput.stage === "background"
+          ? { fullText: input.stageInput.documentBundle.fullText }
+          : {}),
+      },
+    });
 
-  // Models sometimes answer with one bare candidate (or a bare array)
-  // instead of the {"candidates":[...]} envelope — observed verbatim from
-  // the production route, where a complete experience record was dropped
-  // for its wrapping alone. Accept all three shapes.
-  const normalizedPayload: Record<string, unknown> = Array.isArray(payload)
-    ? { candidates: normalizeTarget(payload[0]) ? [payload] : payload }
-    : payload && typeof payload === "object"
-      ? (payload as Record<string, unknown>)
-      : {};
-  const rawCandidates: unknown[] = Array.isArray(normalizedPayload.candidates)
-    ? normalizeTarget(normalizedPayload.candidates[0])
-      ? [normalizedPayload.candidates]
-      : normalizedPayload.candidates
-    : normalizedPayload.candidates &&
-        typeof normalizedPayload.candidates === "object"
-      ? [normalizedPayload.candidates]
-      : "target" in normalizedPayload
-        ? [normalizedPayload]
-        : [];
+  let reply = readReply(await readStage(), blocks);
+  // A slip in the reply's JSON shape must not lose facts the model did read.
+  if (reply.unreadable)
+    reply = readReply(
+      await readStage(
+        `Your previous reply could not be read in full: ${reply.unreadable}. Return the complete answer again, with every candidate as its own object inside the candidates array.`,
+      ),
+      blocks,
+    );
 
   return sanitizeStageCandidates(
     input.stageInput,
@@ -156,25 +154,55 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
       stage: input.stageInput.stage,
       analysisProviderKind: "openai_compatible",
       analysisProviderLabel: input.status.label,
-      candidates: rawCandidates
-        .map((candidate) =>
-          normalizeCandidate(candidate, input.stageInput.documentBundle.blocks),
-        )
-        .filter((candidate): candidate is ResumeImportFieldCandidateDraft =>
-          Boolean(candidate),
-        )
-        .map((candidate) => ({
-          ...candidate,
-          confidenceBreakdown: buildCandidateConfidenceBreakdown({
-            candidate: {
-              target: candidate.target,
-              confidence: candidate.confidence,
-              sourceBlockIds: candidate.sourceBlockIds,
-            },
-            bundle: input.stageInput.documentBundle,
-          }),
-        })),
-      notes: toStringArray(normalizedPayload.notes),
+      candidates: reply.candidates.map((candidate) => ({
+        ...candidate,
+        confidenceBreakdown: buildCandidateConfidenceBreakdown({
+          candidate: {
+            target: candidate.target,
+            confidence: candidate.confidence,
+            sourceBlockIds: candidate.sourceBlockIds,
+          },
+          bundle: input.stageInput.documentBundle,
+        }),
+      })),
+      notes: reply.notes,
     }),
   );
+}
+
+function readReply(
+  payload: unknown,
+  blocks: readonly { id: string; text: string }[],
+) {
+  // Models sometimes answer with one bare candidate (or a bare array)
+  // instead of the {"candidates":[...]} envelope. Accept all three shapes.
+  const envelope: Record<string, unknown> = Array.isArray(payload)
+    ? { candidates: payload }
+    : payload && typeof payload === "object"
+      ? "target" in payload
+        ? { candidates: [payload] }
+        : (payload as Record<string, unknown>)
+      : {};
+  const entries: unknown[] = Array.isArray(envelope.candidates)
+    ? envelope.candidates
+    : envelope.candidates
+      ? [envelope.candidates]
+      : [];
+  const candidates = entries.flatMap(
+    (entry) => normalizeCandidate(entry, blocks) ?? [],
+  );
+  const strayKeys = Object.keys(envelope).filter(
+    (key) => key !== "candidates" && normalizeTarget(key),
+  );
+  const unreadable = [
+    ...(candidates.length < entries.length
+      ? [
+          `${entries.length - candidates.length} of ${entries.length} entries in candidates are not candidate objects with a valid target`,
+        ]
+      : []),
+    ...(strayKeys.length
+      ? [`${strayKeys.join(", ")} stood outside the candidates array`]
+      : []),
+  ].join("; ");
+  return { candidates, notes: toStringArray(envelope.notes), unreadable };
 }
