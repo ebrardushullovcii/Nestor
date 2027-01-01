@@ -2,8 +2,6 @@ import {
   normalizePublicLinkUrl,
   CandidateProfileSchema,
   followPrimaryContacts,
-  type CandidateProfile,
-  type JobSearchPreferences,
 } from "@nestor/contracts";
 import type { CandidateProfile } from "@nestor/contracts";
 import {
@@ -20,7 +18,6 @@ import {
   buildTimelineRecords,
   buildSupportingRecords,
 } from "./drafts/profile-payload-records";
-import { buildComparableValueFingerprint } from "./review/profile-editor-review-candidates";
 
 export function buildProfilePayload(
   profile: CandidateProfile,
@@ -242,7 +239,7 @@ export {
 export {
   hasProfileDraftChanges,
   hasSearchPreferencesDraftChanges,
-} from "./profile-editor";
+} from "./drafts/profile-draft-fingerprint";
 
 export {
   getProfileEmailValidationMessage,
@@ -309,47 +306,4 @@ function buildProfileContacts(
     githubUrl: values.identity.githubUrl.trim() || null,
     personalWebsiteUrl: values.identity.personalWebsiteUrl.trim() || null,
   };
-}
-
-// The saved profile and preferences are the same object until the workspace
-// changes them, and fingerprinting about 900 job sources each time a tab
-// mounted its fields cost a Profile tab switch about 0.1 s.
-const savedValueFingerprints = new WeakMap<object, string>();
-
-function savedValueFingerprint(value: object): string {
-  let fingerprint = savedValueFingerprints.get(value);
-  if (fingerprint === undefined) {
-    fingerprint = buildComparableValueFingerprint(value);
-    savedValueFingerprints.set(value, fingerprint);
-  }
-  return fingerprint;
-}
-
-function hasProfileDraftChanges(
-  profile: CandidateProfile,
-  draftProfile: CandidateProfile | undefined,
-): boolean {
-  // An untouched form saves the profile it was given.
-  if (!draftProfile || draftProfile === profile) {
-    return false;
-  }
-
-  return (
-    savedValueFingerprint(profile) !==
-    buildComparableValueFingerprint(draftProfile)
-  );
-}
-
-function hasSearchPreferencesDraftChanges(
-  searchPreferences: JobSearchPreferences,
-  draftSearchPreferences: JobSearchPreferences | undefined,
-): boolean {
-  if (!draftSearchPreferences || draftSearchPreferences === searchPreferences) {
-    return false;
-  }
-
-  return (
-    savedValueFingerprint(searchPreferences) !==
-    buildComparableValueFingerprint(draftSearchPreferences)
-  );
 }
