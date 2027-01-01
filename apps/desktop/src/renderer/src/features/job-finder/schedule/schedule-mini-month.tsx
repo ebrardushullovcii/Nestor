@@ -30,7 +30,7 @@ import {
   UNDATED_LABEL,
   weekdayShortName,
   type ScheduleKind,
-} from "../application-detail/schedule-model";
+} from "../application-detail/timeline/schedule-model";
 
 export interface MiniMonthProps {
   /** First day of the month shown. */

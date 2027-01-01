@@ -3,7 +3,7 @@ import {
   type ApplicationDetails,
   type TrackerRow,
 } from "@nestor/contracts";
-import { applicationNextStep } from "./application-next-step";
+import { applicationNextStep } from "./handoff/application-next-step";
 import type {
   applicationDetailState,
   applicationRelatedLinks,
@@ -15,8 +15,8 @@ import {
   plainApplyReason,
 } from "../shared/apply-failure";
 
-import { EvidenceReview } from "./evidence-review";
-import { RecordJumps } from "./record-jumps";
+import { EvidenceReview } from "./record/evidence-review";
+import { RecordJumps } from "./record/record-jumps";
 
 /** What stands in the way or comes next, and how sure the send is. */
 export function ApplicationRecordSummary({

@@ -6,7 +6,7 @@ import { BoardDetailSheet } from "../application-detail/board-detail-sheet";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
 
 import { ScheduleEmptyCard } from "./schedule-agenda";
-import type { ScheduleScope } from "../application-detail/schedule-model";
+import type { ScheduleScope } from "../application-detail/timeline/schedule-model";
 
 /** Day 1: no application yet, so no calendar grid either; where to start. */
 export function ScheduleDayOne() {

@@ -2,7 +2,7 @@ import { useTrackerChangeToast } from "../application-detail/application-detail"
 import {
   EventOutcomeDialog,
   isTrackedRoundKind,
-} from "../application-detail/event-outcome";
+} from "../application-detail/timeline/event-outcome";
 import type { ScheduleDialogRequest } from "./schedule-dialog-request";
 import { EventFormDialog } from "./schedule-event-form";
 import { RescheduleDialog } from "./schedule-reschedule-dialog";

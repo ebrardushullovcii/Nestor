@@ -3,17 +3,17 @@ import type {
   applicationDetailState,
   applicationRelatedLinks,
 } from "./application-detail-state";
-import type { useApplicationTrackerActions } from "./use-application-tracker-actions";
+import type { useApplicationTrackerActions } from "./timeline/use-application-tracker-actions";
 
 import { Archive } from "lucide-react";
 import { ActionMenu, type MenuAction } from "../shared/action-menu";
-import { isQuietAppliedRow } from "./tracker-format";
-import { type EventOutcomeTarget } from "./event-outcome";
+import { isQuietAppliedRow } from "./timeline/tracker-format";
+import { type EventOutcomeTarget } from "./timeline/event-outcome";
 import type { ApplicationDetailProps } from "./application-detail-props";
-import { isArchivableStatus } from "./tracker-status-actions";
+import { isArchivableStatus } from "./timeline/tracker-status-actions";
 
 import { ApplicationTitle } from "./application-title";
-import { StageStatus } from "./application-stage-status";
+import { StageStatus } from "./handoff/application-stage-status";
 
 export function ApplicationDetailHeader({
   headerClass,

@@ -1,9 +1,9 @@
-import type { useApplicationTrackerActions } from "./use-application-tracker-actions";
+import type { useApplicationTrackerActions } from "./timeline/use-application-tracker-actions";
 import { type TrackerRow } from "@nestor/contracts";
 
 import { ArchiveRestore } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { formatDay } from "./tracker-format";
+import { formatDay } from "./timeline/tracker-format";
 
 export function ArchivedApplicationBanner({
   row,

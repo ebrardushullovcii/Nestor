@@ -1,5 +1,5 @@
 import type { ScheduleEventItem } from "@nestor/contracts";
-import { isTrackedRoundKind } from "../application-detail/event-outcome";
+import { isTrackedRoundKind } from "../application-detail/timeline/event-outcome";
 import { ActionMenu, type MenuAction } from "../shared/action-menu";
 import type { ScheduleRowActions } from "./schedule-row-actions";
 

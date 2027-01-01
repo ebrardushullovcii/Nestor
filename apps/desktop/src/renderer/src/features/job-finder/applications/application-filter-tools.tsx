@@ -7,7 +7,7 @@ import {
   ListFilters,
   ListSummary,
 } from "../lists";
-import { countGroup, STAGE_GROUPS } from "../application-detail/tracker-format";
+import { countGroup, STAGE_GROUPS } from "../application-detail/timeline/tracker-format";
 import {
   APPLICATION_STAGE_SECTIONS,
   stageSelectionSort,

@@ -1,7 +1,7 @@
 import type { NeedsYouDetails } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 import { useEffect, useLayoutEffect, useState } from "react";
-import { captchaFormUrl } from "../../application-detail/action-needed";
+import { captchaFormUrl } from "../../application-detail/handoff/action-needed";
 import { useListDetailRegionId } from "../../lists";
 import { HOLD_MS } from "../../lists/use-store-list";
 import { useWorkThrough } from "../../shared/work-through";

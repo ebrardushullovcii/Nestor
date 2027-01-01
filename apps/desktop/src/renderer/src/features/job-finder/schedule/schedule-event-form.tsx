@@ -7,17 +7,17 @@ import { Textarea } from "@renderer/components/ui/textarea";
 import {
   EventStatusSelect,
   isTrackedRoundKind,
-} from "../application-detail/event-outcome";
+} from "../application-detail/timeline/event-outcome";
 import {
   ApplicationPicker,
   DateTimeFields,
   DEFAULT_TIME,
-} from "../application-detail/schedule-event-fields";
+} from "../application-detail/timeline/schedule-event-fields";
 import {
   KIND_LABEL,
   SCHEDULE_KINDS,
   type ScheduleKind,
-} from "../application-detail/schedule-model";
+} from "../application-detail/timeline/schedule-model";
 import type { ScheduleDialogRequest } from "./schedule-dialog-request";
 import { useScheduleEventForm } from "./use-schedule-event-form";
 

@@ -1,4 +1,4 @@
-import { pageHost } from "./record-description";
+import { pageHost } from "./record/record-description";
 import {
   applicationPageUrl,
   type ApplicationDetails,
@@ -8,13 +8,13 @@ import { Button } from "@renderer/components/ui/button";
 import { Briefcase, ExternalLink, FileText, History } from "lucide-react";
 import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
 import { savedJobHref } from "../shared/job-finder-route-hrefs";
-import { useApplyActions } from "./apply-actions";
-import { TrackerBadge } from "./tracker-badge";
+import { useApplyActions } from "./actions/apply-actions";
+import { TrackerBadge } from "./timeline/tracker-badge";
 import { DetailFold, DetailFolds } from "./detail-fold";
-import { ApplicationSoFar } from "./application-so-far";
-import { ApplicationTimeline } from "./application-timeline";
-import { useApplicationDraft } from "./application-event-draft";
-import { useApplicationTrackerActions } from "./use-application-tracker-actions";
+import { ApplicationSoFar } from "./record/application-so-far";
+import { ApplicationTimeline } from "./timeline/application-timeline";
+import { useApplicationDraft } from "./timeline/application-event-draft";
+import { useApplicationTrackerActions } from "./timeline/use-application-tracker-actions";
 import { useId } from "react";
 import { useNavigate } from "react-router-dom";
 import { useDeviceOffline } from "../shared/use-device-offline";
@@ -25,14 +25,14 @@ import {
 } from "../lists";
 import { cn } from "@renderer/lib/cn";
 import { JobPosting } from "./job-posting";
-import { EventOutcomeDialog } from "./event-outcome";
+import { EventOutcomeDialog } from "./timeline/event-outcome";
 import type { ApplicationDetailProps } from "./application-detail-props";
 import {
   useDisplayedApplication,
   useApplicationDetailMotion,
 } from "./use-displayed-application";
 
-import { useTimelineFocus } from "./use-timeline-focus";
+import { useTimelineFocus } from "./timeline/use-timeline-focus";
 
 import { renderApplicationReadState } from "./application-detail-read-state";
 import {
@@ -40,15 +40,15 @@ import {
   applicationRelatedLinks,
 } from "./application-detail-state";
 
-import { applicationAddTag } from "./application-detail-commands";
+import { applicationAddTag } from "./actions/application-detail-commands";
 
 import { ApplicationDetailHeader } from "./application-detail-header";
 import { DETAIL_FRAME_CLASS } from "./application-detail-style";
 
 import { ArchivedApplicationBanner } from "./archived-application-banner";
-import { ApplicationWorkStatus } from "./application-work-status";
+import { ApplicationWorkStatus } from "./handoff/application-work-status";
 import { ApplicationRecordSummary } from "./application-record-summary";
-import { ApplicationWorkRecord } from "./application-work";
+import { ApplicationWorkRecord } from "./handoff/application-work";
 
 import { ApplicationTags } from "./application-tags";
 
@@ -322,5 +322,5 @@ function OpenInShortlisted({ jobId }: { jobId: number }) {
   );
 }
 
-export { useTrackerChangeToast } from "./tracker-change-toast";
-export { useSetStatus, useSetArchived } from "./tracker-status-actions";
+export { useTrackerChangeToast } from "./timeline/tracker-change-toast";
+export { useSetStatus, useSetArchived } from "./timeline/tracker-status-actions";

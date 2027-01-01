@@ -4,7 +4,7 @@ import type {
 } from "@nestor/contracts";
 import { CountFigure } from "../lists";
 import { PageTabs } from "../shared/page-tabs";
-import { countGroup, STAGE_GROUPS } from "../application-detail/tracker-format";
+import { countGroup, STAGE_GROUPS } from "../application-detail/timeline/tracker-format";
 import { NO_FILTER } from "./application-list-filter";
 import type { useApplicationsView } from "./application-view-preferences";
 

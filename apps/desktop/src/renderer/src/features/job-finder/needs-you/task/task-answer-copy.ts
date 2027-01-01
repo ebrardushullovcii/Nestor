@@ -10,13 +10,13 @@ import {
   PROFILE_ANSWER_TARGETS,
   reusableAnswerCountry,
 } from "@nestor/contracts";
-import type { ActionNeeded } from "../../application-detail/action-needed";
+import type { ActionNeeded } from "../../application-detail/handoff/action-needed";
 import {
   actionSite,
   doneSoFar,
   sentStatus,
   taskAction,
-} from "../../application-detail/action-needed";
+} from "../../application-detail/handoff/action-needed";
 
 /** Why Apply handed a question back, in the person's words. */
 export const ASK_REASON_LEAD: Record<

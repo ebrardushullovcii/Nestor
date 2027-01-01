@@ -5,7 +5,7 @@ import {
   checking,
   unavailable,
   type ApplicationNotice as Notice,
-} from "../application-detail/application-outcome";
+} from "../application-detail/handoff/application-outcome";
 import { describeFailure } from "../shared/describe-failure";
 
 type Check = {

@@ -8,7 +8,7 @@ import { useStoreList } from "../lists";
 import {
   affectsTracker,
   STAGE_GROUPS,
-} from "../application-detail/tracker-format";
+} from "../application-detail/timeline/tracker-format";
 import type { FilterState } from "./application-list-filter";
 
 const EMPTY_COUNTS = Object.fromEntries(

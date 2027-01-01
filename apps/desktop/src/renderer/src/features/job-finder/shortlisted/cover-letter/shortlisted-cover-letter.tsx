@@ -10,7 +10,7 @@ import { useToast } from "@renderer/components/ui/toast";
 import { cn } from "@renderer/lib/cn";
 
 import { aiAccessFailureCause } from "../../shared/ai-access-wait";
-import { buildCoverLetterPdfBytes } from "../../application-detail/sent-review";
+import { buildCoverLetterPdfBytes } from "../../application-detail/record/sent-review";
 
 type LetterJob = Pick<JobRow, "id" | "title" | "company">;
 

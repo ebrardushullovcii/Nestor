@@ -1,7 +1,7 @@
 import type { ApplicationDetails } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Check, ExternalLink, X } from "lucide-react";
-import { formProgress } from "../../application-detail/form-progress";
+import { formProgress } from "../../application-detail/record/form-progress";
 import { formatReviewGrounding } from "../../shared/handoff-text";
 import { BrowserAnswerSheet } from "./browser-answer-sheet";
 import { finishFiles, Step } from "./browser-finish-details";

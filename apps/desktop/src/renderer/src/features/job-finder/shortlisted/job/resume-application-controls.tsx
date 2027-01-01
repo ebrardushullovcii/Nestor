@@ -12,7 +12,7 @@ import { ExternalLink, RotateCcw } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { openUrlInJobFinderBrowser } from "../../shared/open-outside-links";
 import { OpenApplicationNeed } from "../../shared/open-application-need";
-import { openPreparedApplication } from "../../application-detail/open-application";
+import { openPreparedApplication } from "../../application-detail/actions/open-application";
 import { describeError } from "../resume/resume-command-error";
 
 interface ResumeApplicationControlsProps {

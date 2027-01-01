@@ -1,13 +1,13 @@
 import type { ScheduleEventItem, ScheduleUndatedItem } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { ScheduleApplicationRef } from "../application-detail/schedule-event-fields";
+import type { ScheduleApplicationRef } from "../application-detail/timeline/schedule-event-fields";
 import {
   dayKey,
   UNDATED_KIND,
   UNDATED_TITLE,
   type ScheduleKind,
-} from "../application-detail/schedule-model";
+} from "../application-detail/timeline/schedule-model";
 import { type ScheduleDialogRequest } from "./schedule-event-dialog";
 import { useScheduleRowActions } from "./use-schedule-actions";
 

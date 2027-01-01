@@ -1,5 +1,5 @@
 import { isStepHandoverPrompt } from "@nestor/contracts";
-import { ActionNeededLine } from "../../application-detail/action-needed-line";
+import { ActionNeededLine } from "../../application-detail/handoff/action-needed-line";
 import { BlockedTaskStep } from "../browser-steps/blocked-task-step";
 import { ConfirmPageStep } from "../browser-steps/confirm-page-step";
 import { MatchingRoles } from "../answers/matching-roles";

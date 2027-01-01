@@ -10,7 +10,7 @@ import { cn } from "@renderer/lib/cn";
 import {
   type AgendaModel,
   type ScheduleScope,
-} from "../application-detail/schedule-model";
+} from "../application-detail/timeline/schedule-model";
 import { ScheduleRow, type ScheduleRowActions } from "./schedule-row";
 
 export const SCHEDULE_CARD_CLASS =

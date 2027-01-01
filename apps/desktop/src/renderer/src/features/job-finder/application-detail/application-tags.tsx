@@ -7,7 +7,7 @@ import {
 import { X } from "lucide-react";
 import { type FormEvent } from "react";
 import { Input } from "@renderer/components/ui/input";
-import type { ApplicationDraft } from "./application-event-draft";
+import type { ApplicationDraft } from "./timeline/application-event-draft";
 
 export function ApplicationTags({
   row,
