@@ -16,7 +16,6 @@ import { TaskRememberAnswer } from "./task-remember-answer";
 import { TaskRoleSelection } from "./task-role-selection";
 import { TaskTextAnswer } from "./task-text-answer";
 
-import type { NeedsYouDetails, NeedsYouTask } from "@nestor/contracts";
 import type { TaskPaneProps } from "./task-pane-props";
 import type { TaskPaneFlow } from "./use-task-pane-flow";
 import { handoffText } from "../../shared/notices/handoff-text";
