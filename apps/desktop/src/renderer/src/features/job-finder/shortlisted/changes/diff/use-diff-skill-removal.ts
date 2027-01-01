@@ -1,4 +1,4 @@
-import { isLanguageSkillsSection } from "./resume-review-fields";
+import { isLanguageSkillsSection } from "../review/resume-review-fields";
 import type { ResumeDraft } from "@nestor/contracts";
 import { useState } from "react";
 import { findSkillMentions } from "./resume-skill-removal";

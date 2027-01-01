@@ -1,12 +1,12 @@
-import { useResumeProposals } from "./use-resume-proposals";
+import { useResumeProposals } from "../review/use-resume-proposals";
 import { useDiffSkillRemoval } from "./use-diff-skill-removal";
-import { useResumeReviewEditing } from "./use-resume-review-editing";
+import { useResumeReviewEditing } from "../review/use-resume-review-editing";
 import { ResumeProseDiff } from "./resume-prose-diff";
 import { ResumeDiffHeading } from "./resume-diff-heading";
-import { ResumeAssumptions } from "./resume-assumptions";
-import { ResumeWriterRevision } from "./resume-writer-revision";
+import { ResumeAssumptions } from "../review/resume-assumptions";
+import { ResumeWriterRevision } from "../review/resume-writer-revision";
 import { ResumeSkillDiff } from "./resume-skill-diff";
-import { ResumeRewriteNote } from "./resume-rewrite-note";
+import { ResumeRewriteNote } from "../review/resume-rewrite-note";
 import type { ResumeDraft, ResumeLevel } from "@nestor/contracts";
 import { useMemo, type ReactNode } from "react";
 

@@ -2,9 +2,9 @@ import type { ResumeDraftEntry } from "@nestor/contracts";
 import {
   isCandidateProfile,
   resolveProfileSummary,
-} from "./resume-diff-profile";
+} from "../diff/resume-diff-profile";
 import type { CandidateProfile, ResumeDraft } from "@nestor/contracts";
-import { type ResumeBaseProfile } from "./resume-diff-types";
+import { type ResumeBaseProfile } from "../diff/resume-diff-types";
 
 const IDENTITY_FIELD_LABELS: Record<string, string> = {
   fullName: "Name",

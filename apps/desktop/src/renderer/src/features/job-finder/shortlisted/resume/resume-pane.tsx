@@ -7,7 +7,7 @@ import { isMacPlatform, useListDetailRegionId } from "../../lists";
 import {
   computeResumeBaseDiff,
   EMPTY_RESUME_BASE_DIFF,
-} from "../changes/resume-diff";
+} from "../changes/diff/resume-diff";
 import { EmptyResumePane } from "./notices/empty-resume-pane";
 import { useOriginalResumeFile } from "./original-resume";
 import { resumePaneCommands } from "./controls/resume-pane-commands";

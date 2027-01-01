@@ -11,7 +11,7 @@ import {
 
 import { Button } from "@renderer/components/ui/button";
 import { STOP_LABEL, type StopReason } from "../../job/application-stop-reason";
-import type { CompactNoteItem } from "../../changes/compact-note";
+import type { CompactNoteItem } from "../../changes/review/compact-note";
 import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
 
 interface BuildResumeNoticeItemsInput {

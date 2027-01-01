@@ -10,7 +10,7 @@ import {
   proposalFingerprint,
 } from "./proposal-review-controls";
 import { cn } from "@renderer/lib/cn";
-import { type ResumeBaseProfile } from "./resume-diff-types";
+import { type ResumeBaseProfile } from "../diff/resume-diff-types";
 
 interface ResumeAssumptionListProps {
   groupedSummaryProposals: GroupedProposalNote[];

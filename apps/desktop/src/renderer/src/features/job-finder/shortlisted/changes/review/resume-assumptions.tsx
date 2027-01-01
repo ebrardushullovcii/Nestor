@@ -6,7 +6,7 @@ import { ResumeAssumptionsHeading } from "./resume-assumptions-heading";
 import { ResumeAssumptionList } from "./resume-assumption-list";
 import type { ResumeDraft, ResumeLevel } from "@nestor/contracts";
 import { type ReactNode } from "react";
-import { type ResumeBaseProfile } from "./resume-diff-types";
+import { type ResumeBaseProfile } from "../diff/resume-diff-types";
 
 interface ResumeAssumptionsProps {
   showAssumptionsSummary: boolean;

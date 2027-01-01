@@ -11,11 +11,11 @@ import type {
   PaneSnapshot,
 } from "../resume/resume-pane-model";
 import type { ResumePreviewTarget } from "../../shared/resume/resume-preview";
-import type { ResumeBaseProfile } from "../changes/resume-diff-types";
+import type { ResumeBaseProfile } from "../changes/diff/resume-diff-types";
 import type { shortlistedBadge } from "../../shared/resume/resume-format";
-import { ResumeReviewApproval } from "../changes/resume-review-approval";
+import { ResumeReviewApproval } from "../changes/review/resume-review-approval";
 import { cn } from "@renderer/lib/cn";
-import { ResumeDiffPanel } from "../changes/resume-diff-panel";
+import { ResumeDiffPanel } from "../changes/diff/resume-diff-panel";
 import { ResumeEditor } from "./resume-editor";
 import { ResumePreview } from "../../shared/resume/resume-preview";
 

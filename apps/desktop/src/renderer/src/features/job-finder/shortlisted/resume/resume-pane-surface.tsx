@@ -27,7 +27,7 @@ import { ShortlistedCoverLetter } from "../cover-letter/shortlisted-cover-letter
 import type {
   ResumeBaseDiff,
   ResumeBaseProfile,
-} from "../changes/resume-diff-types";
+} from "../changes/diff/resume-diff-types";
 import type { useResumeNoticeDismissals } from "./notices/resume-notice-dismissal";
 import type { resumePreviewFocus, useResumeMode } from "./loading/use-resume-mode";
 import type { useResumePaneSnapshot } from "./loading/use-resume-pane-snapshot";

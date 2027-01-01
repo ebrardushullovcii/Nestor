@@ -1,8 +1,8 @@
 import type { ResumeDraft, ResumeLevel } from "@nestor/contracts";
-import type { ResumeBaseProfile, ResumeBaseDiff } from "./resume-diff-types";
+import type { ResumeBaseProfile, ResumeBaseDiff } from "../diff/resume-diff-types";
 import type { ActiveProposalItem } from "./resume-review-proposals";
 import { groupProposalsByNote } from "./resume-review-proposals";
-import { normalizeCompare } from "./resume-diff-profile";
+import { normalizeCompare } from "../diff/resume-diff-profile";
 import {
   revisionLabel,
   resolveCurrentField,

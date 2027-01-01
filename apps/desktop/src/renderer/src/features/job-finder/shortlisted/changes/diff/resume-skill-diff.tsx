@@ -2,7 +2,7 @@ import type { ResumeBaseDiff } from "./resume-diff-types";
 import type {
   ActiveProposalItem,
   GroupedProposalNote,
-} from "./resume-review-proposals";
+} from "../review/resume-review-proposals";
 import type { Dispatch, SetStateAction, RefObject } from "react";
 import { ResumeProposedSkillDiff } from "./resume-proposed-skill-diff";
 import type { ResumeDraft } from "@nestor/contracts";

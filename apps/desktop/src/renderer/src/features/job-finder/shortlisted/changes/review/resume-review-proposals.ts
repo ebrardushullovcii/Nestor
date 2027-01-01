@@ -1,4 +1,4 @@
-import { normalizeCompare } from "./resume-diff-profile";
+import { normalizeCompare } from "../diff/resume-diff-profile";
 import type { ResolvedField } from "./resume-review-fields";
 
 export interface ActiveProposalItem {

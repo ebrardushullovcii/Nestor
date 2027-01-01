@@ -45,6 +45,8 @@ export const JOB_FINDER_AREA_PARTS = {
   "shared": ["fields","notices","layout","resume","navigation","tools"],
   "application-detail": ["actions","record","timeline","handoff"],
   shortlisted: [
+    "changes/diff",
+    "changes/review",
     "resume/loading",
     "resume/controls",
     "resume/notices",

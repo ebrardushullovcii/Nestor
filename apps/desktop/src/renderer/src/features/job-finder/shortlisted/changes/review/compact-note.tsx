@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { PopoverButton } from "../../shared/tools/popover-button";
+import { PopoverButton } from "../../../shared/tools/popover-button";
 import { cn } from "@renderer/lib/cn";
 
 type NoteTone = "neutral" | "warning" | "critical";

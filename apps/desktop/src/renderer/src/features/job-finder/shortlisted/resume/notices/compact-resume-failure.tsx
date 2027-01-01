@@ -3,7 +3,7 @@ import { type StoredResume } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
 import { plainBrowserFailureText } from "../../../shared/notices/describe-failure";
-import type { CompactNoteItem } from "../../changes/compact-note";
+import type { CompactNoteItem } from "../../changes/review/compact-note";
 import {
   describeResumeFailure,
   EXCLUSION_KIND_LABEL,

@@ -1,8 +1,8 @@
-import type { GroupedProposalNote } from "./resume-review-proposals";
+import type { GroupedProposalNote } from "../review/resume-review-proposals";
 import type { ResumeDraft } from "@nestor/contracts";
 import type { RefObject } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { ReviewSourceGroups } from "./resume-review-sources";
+import { ReviewSourceGroups } from "../review/resume-review-sources";
 import { X } from "lucide-react";
 import { cn } from "@renderer/lib/cn";
 

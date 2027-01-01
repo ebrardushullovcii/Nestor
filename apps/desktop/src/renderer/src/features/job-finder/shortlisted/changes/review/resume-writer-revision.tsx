@@ -1,5 +1,5 @@
 import type { ResumeWriterReview, ResumeDraft } from "@nestor/contracts";
-import type { ResumeBaseDiff } from "./resume-diff-types";
+import type { ResumeBaseDiff } from "../diff/resume-diff-types";
 import { WriterSources } from "./resume-review-sources";
 import { revisionLabel, draftFieldId } from "./resume-review-fields";
 

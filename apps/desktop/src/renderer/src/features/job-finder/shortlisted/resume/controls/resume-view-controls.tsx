@@ -4,7 +4,7 @@ import type { Dispatch, ReactNode, SetStateAction } from "react";
 import type { useOriginalResumeFile } from "../original-resume";
 import { ResumeFileTools } from "./resume-file-tools";
 import type { useResume } from "../use-resume";
-import type { ResumeBaseDiff } from "../../changes/resume-diff-types";
+import type { ResumeBaseDiff } from "../../changes/diff/resume-diff-types";
 import {
   RESUME_VIEW_MODE_OPTIONS,
   type ResumeViewMode,

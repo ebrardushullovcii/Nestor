@@ -6,7 +6,7 @@ import type {
 } from "@nestor/contracts";
 import type { useResume } from "./use-resume";
 import type { PaneSnapshot, ResumePaneProps } from "./resume-pane-model";
-import type { ResumeBaseProfile } from "../changes/resume-diff-types";
+import type { ResumeBaseProfile } from "../changes/diff/resume-diff-types";
 import type { shortlistedBadge } from "../../shared/resume/resume-format";
 import type { useOriginalResumeFile } from "./original-resume";
 import { ResumeEditablePaper } from "../editor/resume-editable-paper";
