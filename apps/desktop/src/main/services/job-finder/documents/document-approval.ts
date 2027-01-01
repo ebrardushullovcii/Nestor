@@ -99,15 +99,17 @@ export function approve(
   });
 }
 
+export interface SaveEditedCoverLetterInput {
+  job: SavedJob;
+  applicationRecord: ApplicationDocumentGrounding["applicationRecord"];
+  text: string;
+}
+
 /** Save the person's exact revision directly. No profile-based generation
  * runs here, and a failed file import must not leave a generated draft. */
 export function saveEditedCoverLetter(
   state: ApplicationDocumentLibraryState,
-  input: {
-    job: SavedJob;
-    applicationRecord: ApplicationDocumentGrounding["applicationRecord"];
-    text: string;
-  },
+  input: SaveEditedCoverLetterInput,
 ): Promise<ApplicationDocumentRevision> {
   return runExclusive(state, async () => {
     const job = documentJob(input.job, input.applicationRecord);

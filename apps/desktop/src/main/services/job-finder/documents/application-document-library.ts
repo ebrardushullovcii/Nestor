@@ -5,7 +5,6 @@ import type {
   JobCoverLetter,
   JobDetail,
   ListApplicationDocumentsInput,
-  SavedJob,
 } from "@nestor/contracts";
 import type { CandidateAssetLibrary } from "./candidate-asset-library";
 
@@ -18,6 +17,7 @@ import {
 import {
   edit,
   approve,
+  type SaveEditedCoverLetterInput,
   saveEditedCoverLetter,
   getApproved,
   recordExport,
@@ -148,11 +148,9 @@ export class ApplicationDocumentLibrary {
 
   /** Save the person's exact revision directly. No profile-based generation
    * runs here, and a failed file import must not leave a generated draft. */
-  saveEditedCoverLetter(input: {
-    job: SavedJob;
-    applicationRecord: ApplicationDocumentGrounding["applicationRecord"];
-    text: string;
-  }): Promise<ApplicationDocumentRevision> {
+  saveEditedCoverLetter(
+    input: SaveEditedCoverLetterInput,
+  ): Promise<ApplicationDocumentRevision> {
     return saveEditedCoverLetter(this.state, input);
   }
 
