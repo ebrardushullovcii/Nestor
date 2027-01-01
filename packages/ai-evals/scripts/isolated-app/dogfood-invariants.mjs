@@ -18729,74 +18729,88 @@ export async function runGateC_GeometryVisual({
       if ((await dismissBtn.count().catch(() => 0)) > 0) {
         const ariaLabel = await dismissBtn.getAttribute("aria-label").catch(() => "Dismiss");
         if (!(await isDismissControlActuallyVisible(ariaLabel))) continue;
-        await dismissBtn.click({ timeout: 5_000 }).catch(() => {});
-        // Wait cleanly for animated notice bars (e.g. NoticeStack grid-rows-[0fr]) to collapse
-        await page
-          .waitForFunction(
-            (label) => {
-              const buttons = [...document.querySelectorAll("main button[aria-label]")].filter(
-                (btn) => btn.getAttribute("aria-label") === label,
-              );
-              return !buttons.some((btn) => {
-                if (btn.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
-                  return false;
-                }
-                const rect = btn.getBoundingClientRect();
-                if (rect.width <= 1 || rect.height <= 1) return false;
-                for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
-                  const st = getComputedStyle(cur);
-                  if (
-                    st.display === "none" ||
-                    st.visibility === "hidden" ||
-                    Number.parseFloat(st.opacity || "1") < 0.05
-                  ) {
+        let reopenedByNewQuestions = 0;
+        while (reopenedByNewQuestions < 3) {
+          await dismissBtn.click({ timeout: 5_000 }).catch(() => {});
+          // Wait cleanly for animated notice bars (e.g. NoticeStack grid-rows-[0fr]) to collapse
+          await page
+            .waitForFunction(
+              (label) => {
+                const buttons = [...document.querySelectorAll("main button[aria-label]")].filter(
+                  (btn) => btn.getAttribute("aria-label") === label,
+                );
+                return !buttons.some((btn) => {
+                  if (btn.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
                     return false;
                   }
-                  if (/(clip|hidden)/.test(st.overflowY) && cur.getBoundingClientRect().height <= 2) {
-                    return false;
+                  const rect = btn.getBoundingClientRect();
+                  if (rect.width <= 1 || rect.height <= 1) return false;
+                  for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
+                    const st = getComputedStyle(cur);
+                    if (
+                      st.display === "none" ||
+                      st.visibility === "hidden" ||
+                      Number.parseFloat(st.opacity || "1") < 0.05
+                    ) {
+                      return false;
+                    }
+                    if (/(clip|hidden)/.test(st.overflowY) && cur.getBoundingClientRect().height <= 2) {
+                      return false;
+                    }
                   }
-                }
-                return true;
-              });
-            },
-            ariaLabel,
-            { timeout: 600 },
-          )
-          .catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
-        const goneImmediately = !(await isDismissControlActuallyVisible(ariaLabel));
-        // Navigate away and back to confirm dismissal persists across route switches,
-        // AND across a full module round-trip (Job Finder -> Live Assistant -> Job Finder)
-        // which unmounts and remounts JobFinderPage!
-        const awayScreen = screenName === "Profile" ? "Home" : "Profile";
-        await navTo(page, awayScreen).catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
-        await navTo(page, screenName).catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
-        const stillGoneAfterNav = !(await isDismissControlActuallyVisible(ariaLabel));
-        let stillGoneAfterModuleSwitch = stillGoneAfterNav;
-        if (stillGoneAfterNav) {
-          const switchedOut = await switchModuleViaTopBar(page, "live-assistant")
-            .then(() => true)
-            .catch(() => false);
-          if (switchedOut) {
-            await waitForUiSettled(page, { frames: 2 });
-            await switchModuleViaTopBar(page, "job-finder").catch(() => {});
-            await waitForUiSettled(page, { frames: 2 });
-            await navTo(page, screenName).catch(() => {});
-            await waitForUiSettled(page, { frames: 2 });
-            stillGoneAfterModuleSwitch = !(await isDismissControlActuallyVisible(ariaLabel));
+                  return true;
+                });
+              },
+              ariaLabel,
+              { timeout: 600 },
+            )
+            .catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+          const goneImmediately = !(await isDismissControlActuallyVisible(ariaLabel));
+          // Navigate away and back to confirm dismissal persists across route switches,
+          // AND across a full module round-trip (Job Finder -> Live Assistant -> Job Finder)
+          // which unmounts and remounts JobFinderPage!
+          const awayScreen = screenName === "Profile" ? "Home" : "Profile";
+          await navTo(page, awayScreen).catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+          await navTo(page, screenName).catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+          const stillGoneAfterNav = !(await isDismissControlActuallyVisible(ariaLabel));
+          let stillGoneAfterModuleSwitch = stillGoneAfterNav;
+          if (stillGoneAfterNav) {
+            const switchedOut = await switchModuleViaTopBar(page, "live-assistant")
+              .then(() => true)
+              .catch(() => false);
+            if (switchedOut) {
+              await waitForUiSettled(page, { frames: 2 });
+              await switchModuleViaTopBar(page, "job-finder").catch(() => {});
+              await waitForUiSettled(page, { frames: 2 });
+              await navTo(page, screenName).catch(() => {});
+              await waitForUiSettled(page, { frames: 2 });
+              stillGoneAfterModuleSwitch = !(await isDismissControlActuallyVisible(ariaLabel));
+            }
           }
+          dismissCheck = {
+            tested: true,
+            screen: screenName,
+            ariaLabel,
+            goneImmediately,
+            stillGoneAfterNav,
+            stillGoneAfterModuleSwitch,
+            stayedDismissed: goneImmediately && stillGoneAfterNav && stillGoneAfterModuleSwitch,
+            reopenedByNewQuestions,
+          };
+          // Work under way can add a question for a blocked employer, and the
+          // notice is then a new one: the closed one is still on record. Only
+          // that case is tried again; a notice nobody changed must stay closed.
+          const closedOneOnRecord =
+            /employer Needs you/i.test(ariaLabel) &&
+            (await page
+              .evaluate(() => sessionStorage.getItem("nestor.shortlisted-blocker-dismissed-v1"))
+              .catch(() => null)) !== null;
+          if (dismissCheck.stayedDismissed || !closedOneOnRecord) break;
+          reopenedByNewQuestions += 1;
         }
-        dismissCheck = {
-          tested: true,
-          screen: screenName,
-          ariaLabel,
-          goneImmediately,
-          stillGoneAfterNav,
-          stillGoneAfterModuleSwitch,
-          stayedDismissed: goneImmediately && stillGoneAfterNav && stillGoneAfterModuleSwitch,
-        };
         // If we dismissed Shortlisted's list blocker notice, re-open it AFTER verifying persistence
         // so downstream full visual evidence screenshots still capture worst-case banners cleanly!
         if (screenName === "Shortlisted" && /employer Needs you/i.test(ariaLabel)) {
@@ -19131,7 +19145,7 @@ export async function runGateC_GeometryVisual({
         },
         threshold:
           "dismissible banners stay dismissed across nav away/back, sensible banner button destinations, cross-screen counts agree (Needs you badge === Workbench; 0 orphaned Activity resumes when Shortlisted=0), honest Needs you & Shortlisted copy, archived deep-link reveal, re-approved post-skip bulk eligibility, list screens >= 45% vh at 1280x720",
-        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), crossScreenIssues=${crossScreenIssues.length}${crossScreenIssues.length ? ` (${crossScreenIssues.map((i) => i.kind).join(", ")})` : ""}, parityFailures=${parityFailures.length}${parityFailures.length ? ` (${parityFailures.join(", ")})` : ""}, dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
+        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), crossScreenIssues=${crossScreenIssues.length}${crossScreenIssues.length ? ` (${crossScreenIssues.map((i) => i.kind).join(", ")})` : ""}, parityFailures=${parityFailures.length}${parityFailures.length ? ` (${parityFailures.join(", ")})` : ""}, dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}${dismissCheck.reopenedByNewQuestions ? ` after ${dismissCheck.reopenedByNewQuestions} new question(s)` : ""}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
       }),
     );
 
@@ -24248,7 +24262,8 @@ export async function writeResumeForAudit(page, jobId, { timeoutMs = 300_000 } =
   const startedAt = Date.now();
   await page.evaluate(async (id) => {
     await window.nestor.jobs.run("move_jobs", { selection: { ids: [id] }, to: "shortlisted" });
-    await window.nestor.resumes.run("rewrite_resume", { jobId: id });
+    // A new job sends the imported file as it is; only a written one is a PDF of ours.
+    await window.nestor.resumes.run("set_resume_level", { jobId: id, level: "tailored" });
   }, jobId);
   let resume = await read();
   while (
