@@ -1,5 +1,5 @@
 import type { candidateLinkKindValues } from "@nestor/contracts";
-import { formatStatusLabel } from "../../shared/job-finder-utils";
+import { formatStatusLabel } from "../../../shared/job-finder-utils";
 
 export function joinProfileSummaryParts(
   parts: Array<string | null | undefined>,

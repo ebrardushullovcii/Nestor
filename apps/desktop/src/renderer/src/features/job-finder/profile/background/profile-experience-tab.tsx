@@ -7,8 +7,8 @@ import {
   getProfileFormRecordOrigin,
 } from "../editing/review/profile-editor-review-candidates";
 import { useRevealedSuggestionRows } from "../resume/use-revealed-suggestion-rows";
-import type { ProfileExperienceTabProps } from "./profile-experience-types";
-import { renderProfileExperienceRow } from "./profile-experience-record";
+import type { ProfileExperienceTabProps } from "./records/profile-experience-types";
+import { renderProfileExperienceRow } from "./records/profile-experience-record";
 
 export function ProfileExperienceTab({
   isProfileSetupPending = false,
@@ -139,4 +139,4 @@ export function ProfileExperienceTab({
   );
 }
 
-export { formatRecordMonth } from "./profile-experience-record";
+export { formatRecordMonth } from "./records/profile-experience-record";

@@ -15,7 +15,7 @@ import type { BooleanSelectValue } from "../../shared/job-finder-types";
 import type { ProfileEditorValues } from "../../profile/editing/profile-editor";
 import { ProfileTextarea } from "../../shared/fields/profile-form-primitives";
 
-import { ProfileListEditor } from "../../profile/background/profile-list-editor";
+import { ProfileListEditor } from "../../profile/background/records/profile-list-editor";
 import {
   PROFILE_WORK_CONSTRAINT_COPY,
   workAuthorizationInOwnWordsExample,

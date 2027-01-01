@@ -1,13 +1,13 @@
 import type { UseFormReturn } from "react-hook-form";
 import { Button } from "@renderer/components/ui/button";
-import type { ProfileEditorValues } from "../editing/profile-editor";
-import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
-import { EmptyState } from "../../shared/notices/empty-state";
-import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
-import { ProfileProjectRecords } from "./profile-project-records";
-import { ProfileLinkRecords } from "./profile-link-records";
-import { ProfileLanguageRecords } from "./profile-language-records";
+import type { ProfileEditorValues } from "../../editing/profile-editor";
+import type { ProfileBackgroundArrays } from "../../basics/profile-field-array-types";
+import { EmptyState } from "../../../shared/notices/empty-state";
+import { ProfileSectionHeader } from "../../../shared/profile-section-header";
+import { useProfileAppendedRecordOpenSignal } from "../../editing/fields/use-profile-appended-record-open-signal";
+import { ProfileProjectRecords } from "../records/profile-project-records";
+import { ProfileLinkRecords } from "../records/profile-link-records";
+import { ProfileLanguageRecords } from "../records/profile-language-records";
 
 type SupportingDetailsProps = {
   backgroundArrays: ProfileBackgroundArrays;

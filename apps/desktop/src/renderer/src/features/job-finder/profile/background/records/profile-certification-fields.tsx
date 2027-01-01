@@ -1,11 +1,11 @@
 import type { UseFormRegister } from "react-hook-form";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
-import type { ProfileEditorValues } from "../editing/profile-editor";
-import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
+import type { ProfileEditorValues } from "../../editing/profile-editor";
+import type { ProfileBackgroundArrays } from "../../basics/profile-field-array-types";
 import {
   ProfileInput,
   ProfileMonthInput,
-} from "../../shared/fields/profile-form-primitives";
+} from "../../../shared/fields/profile-form-primitives";
 
 export function ProfileCertificationFields({
   buildCertificationFieldId,

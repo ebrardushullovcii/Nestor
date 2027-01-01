@@ -1,7 +1,7 @@
 import type { UseFormSetValue, UseFormWatch } from "react-hook-form";
 import type { SearchPreferencesEditorValues } from "../editing/profile-editor";
 import { joinListInput, parseListInput } from "../../shared/job-finder-utils";
-import { ProfileListEditor } from "../background/profile-list-editor";
+import { ProfileListEditor } from "../background/records/profile-list-editor";
 
 export function ProfileTargetCompanyFields({
   setValue,

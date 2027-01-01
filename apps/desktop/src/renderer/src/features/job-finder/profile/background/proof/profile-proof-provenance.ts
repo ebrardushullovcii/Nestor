@@ -1,8 +1,8 @@
-import { formatProofBankExperienceOptions } from "../editing/profile-editor";
+import { formatProofBankExperienceOptions } from "../../editing/profile-editor";
 import type {
   ProfileEditorValues,
   ProofBankExperienceOption,
-} from "../editing/profile-editor";
+} from "../../editing/profile-editor";
 
 export type ProofBankProjectOption = {
   value: string;

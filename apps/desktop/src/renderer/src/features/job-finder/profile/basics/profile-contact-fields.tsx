@@ -11,7 +11,7 @@ import {
 import { ProfileOptionalSection } from "../background/profile-optional-section";
 import { PROFILE_BASICS_BACKUP_PHONE_HINT } from "./profile-basics-copy";
 import { BasicsGroup } from "./profile-basics-group";
-import { ProfileWebsiteField } from "../background/profile-public-link-fields";
+import { ProfileWebsiteField } from "../background/proof/profile-public-link-fields";
 
 /**
  * Shared optional personal details (time zone, secondary email, extra website)

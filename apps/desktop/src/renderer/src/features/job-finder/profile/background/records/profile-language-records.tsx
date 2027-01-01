@@ -1,19 +1,19 @@
 import type { UseFormWatch, UseFormRegister, Control } from "react-hook-form";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
-import type { ProfileEditorValues } from "../editing/profile-editor";
-import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
+import type { ProfileEditorValues } from "../../editing/profile-editor";
+import type { ProfileBackgroundArrays } from "../../basics/profile-field-array-types";
 import {
   ProfileInput,
   ProfileTextarea,
-} from "../../shared/fields/profile-form-primitives";
+} from "../../../shared/fields/profile-form-primitives";
 import { ProfileRecordCard } from "./profile-record-card";
 import { Controller } from "react-hook-form";
-import { CheckboxField } from "../../shared/fields/checkbox-field";
+import { CheckboxField } from "../../../shared/fields/checkbox-field";
 import { joinRecordSubtitle } from "./profile-record-display";
 import {
   SupportingDetailGroup,
   ProfileSupportingRecordHeader,
-} from "./profile-supporting-detail-group";
+} from "../proof/profile-supporting-detail-group";
 
 export function ProfileLanguageRecords({
   languageArray,

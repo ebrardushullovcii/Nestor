@@ -1,4 +1,4 @@
-import { ProfileRemoveMenu } from "../background/profile-remove-menu";
+import { ProfileRemoveMenu } from "../background/records/profile-remove-menu";
 import type { UseFormRegister, UseFormGetValues } from "react-hook-form";
 import type { Control, UseFormReturn } from "react-hook-form";
 import { Controller } from "react-hook-form";

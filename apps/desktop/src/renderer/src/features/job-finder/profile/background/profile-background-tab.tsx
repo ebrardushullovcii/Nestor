@@ -10,8 +10,8 @@ import {
   ProfileBackgroundSupportingDetailSection,
 } from "./profile-background-sections";
 import { formatRecordMonth } from "./profile-experience-tab";
-import { ProfileRemoveMenu } from "./profile-remove-menu";
-import { ProfileRecordCard } from "./profile-record-card";
+import { ProfileRemoveMenu } from "./records/profile-remove-menu";
+import { ProfileRecordCard } from "./records/profile-record-card";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
 import {
@@ -22,8 +22,8 @@ import {
   SUGGESTION_STATUS_LABEL,
   useRevealedSuggestionRows,
 } from "../resume/use-revealed-suggestion-rows";
-import { ProfileEducationFields } from "./profile-education-fields";
-import { ProfileCertificationFields } from "./profile-certification-fields";
+import { ProfileEducationFields } from "./records/profile-education-fields";
+import { ProfileCertificationFields } from "./records/profile-certification-fields";
 
 interface ProfileBackgroundTabProps {
   backgroundArrays: ProfileBackgroundArrays;

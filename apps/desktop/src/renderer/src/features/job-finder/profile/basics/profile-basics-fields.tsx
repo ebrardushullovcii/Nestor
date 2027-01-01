@@ -8,7 +8,7 @@ import {
   ProfileBirthdayFields,
   ProfileAddressFields,
 } from "./profile-personal-fields";
-import { ProfilePublicLinkFields } from "../background/profile-public-link-fields";
+import { ProfilePublicLinkFields } from "../background/proof/profile-public-link-fields";
 import { ProfileSummaryField } from "./profile-summary-field";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;

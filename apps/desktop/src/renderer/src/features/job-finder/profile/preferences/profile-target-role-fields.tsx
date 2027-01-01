@@ -14,7 +14,7 @@ import {
 import {
   parseProfileLocationDraft,
   ProfileListEditor,
-} from "../background/profile-list-editor";
+} from "../background/records/profile-list-editor";
 
 export function ProfileTargetRoleFields({
   setValue,

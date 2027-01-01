@@ -21,7 +21,7 @@ import type {
 import {
   parseProfileLocationDraft,
   ProfileListEditor,
-} from "../../profile/background/profile-list-editor";
+} from "../../profile/background/records/profile-list-editor";
 import { PROFILE_WORK_CONSTRAINT_COPY } from "../../profile/preferences/profile-work-constraints-copy";
 
 import { SetupBlockHeading } from "./setup-target-block";

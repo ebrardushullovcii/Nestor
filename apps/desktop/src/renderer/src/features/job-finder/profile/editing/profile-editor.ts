@@ -246,9 +246,9 @@ export {
   getProfileLinkValidationMessage,
 } from "./fields/profile-editor-validation";
 
-export { formatProofBankExperienceOptions } from "../background/proof-bank-experience-options";
+export { formatProofBankExperienceOptions } from "../background/proof/proof-bank-experience-options";
 
-export type { ProofBankExperienceOption } from "../background/proof-bank-experience-options";
+export type { ProofBankExperienceOption } from "../background/proof/proof-bank-experience-options";
 
 function buildProfileLocation(
   profile: CandidateProfile,

@@ -3,13 +3,13 @@ import { Field, FieldLabel } from "@renderer/components/ui/field";
 import type {
   ProfileEditorValues,
   ProofBankExperienceOption,
-} from "../editing/profile-editor";
+} from "../../editing/profile-editor";
 import {
   ProfileInput,
   profileSelectTriggerClassName,
-} from "../../shared/fields/profile-form-primitives";
+} from "../../../shared/fields/profile-form-primitives";
 import { Controller } from "react-hook-form";
-import { FormSelect } from "../../shared/fields/form-select";
+import { FormSelect } from "../../../shared/fields/form-select";
 import type { ProofBankProjectOption } from "./profile-proof-provenance";
 import { describeActiveProofProvenance } from "./profile-proof-provenance";
 

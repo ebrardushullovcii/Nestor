@@ -1,7 +1,7 @@
 import type { ProfileRecordCollection } from "@nestor/contracts";
 import { Input } from "@renderer/components/ui/input";
 import { Button } from "@renderer/components/ui/button";
-import type { StoredProfile } from "../stored-profile-types";
+import type { StoredProfile } from "../../stored-profile-types";
 import type { RecordPages } from "./use-profile-record-pages";
 
 export function getProfilePageControls(

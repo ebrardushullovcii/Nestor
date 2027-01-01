@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { ProfileStatusText } from "../profile-status-text";
+import { ProfileStatusText } from "../../profile-status-text";
 import { cn } from "@renderer/lib/cn";
 
 interface ProfileRecordCardProps {

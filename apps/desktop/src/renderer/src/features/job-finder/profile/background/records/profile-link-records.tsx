@@ -1,15 +1,15 @@
 import type { UseFormWatch, UseFormRegister, Control } from "react-hook-form";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
-import type { ProfileEditorValues } from "../editing/profile-editor";
-import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
+import type { ProfileEditorValues } from "../../editing/profile-editor";
+import type { ProfileBackgroundArrays } from "../../basics/profile-field-array-types";
 import {
   ProfileInput,
   profileSelectTriggerClassName,
-} from "../../shared/fields/profile-form-primitives";
+} from "../../../shared/fields/profile-form-primitives";
 import { ProfileRecordCard } from "./profile-record-card";
 import { Controller } from "react-hook-form";
 import { candidateLinkKindValues } from "@nestor/contracts";
-import { FormSelect } from "../../shared/fields/form-select";
+import { FormSelect } from "../../../shared/fields/form-select";
 import {
   joinRecordSubtitle,
   formatLinkKindLabel,
@@ -18,7 +18,7 @@ import {
 import {
   SupportingDetailGroup,
   ProfileSupportingRecordHeader,
-} from "./profile-supporting-detail-group";
+} from "../proof/profile-supporting-detail-group";
 
 export function ProfileLinkRecords({
   linkArray,

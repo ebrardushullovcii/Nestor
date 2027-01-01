@@ -23,12 +23,12 @@ import { StoredProfileLoading } from "./stored-profile-loading";
 import {
   useProfileRecordPages,
   useProfileRecordEditor,
-} from "./background/use-profile-record-pages";
+} from "./background/records/use-profile-record-pages";
 import {
   getProfilePageControls,
   ProfileRecordPaging,
   ProfileRecordPageStatus,
-} from "./background/profile-record-paging";
+} from "./background/records/profile-record-paging";
 import {
   useProfileWriteState,
   useClearProfileWriteExpectations,

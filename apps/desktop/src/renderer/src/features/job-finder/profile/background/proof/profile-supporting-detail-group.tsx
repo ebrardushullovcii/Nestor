@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn";
-import { ProfileRemoveMenu } from "./profile-remove-menu";
+import { ProfileRemoveMenu } from "../records/profile-remove-menu";
 
 export function SupportingDetailGroup(props: {
   children: ReactNode;

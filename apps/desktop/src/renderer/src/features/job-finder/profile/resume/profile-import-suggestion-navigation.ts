@@ -8,7 +8,7 @@ import {
   focusProfileRecord,
   openProfileDisclosures,
   profileRecordCardId,
-} from "../background/profile-record-focus";
+} from "../background/records/profile-record-focus";
 import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 
 interface ProfileImportSuggestionDestination {

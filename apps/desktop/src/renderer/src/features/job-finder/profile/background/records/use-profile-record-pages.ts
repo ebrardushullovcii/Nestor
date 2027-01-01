@@ -1,17 +1,17 @@
-import type { ProofBankProjectOption } from "./profile-proof-provenance";
+import type { ProofBankProjectOption } from "../proof/profile-proof-provenance";
 import { useMemo } from "react";
 import type { ProfileRecordCollection } from "@nestor/contracts";
 import {
   useProfileRecordPage,
   useProfileExperienceRecords,
   useProfileProjectChoices,
-} from "../use-stored-profile";
-import { formatProofBankExperienceOptions } from "../editing/profile-editor";
-import { editorProfile } from "../editing/drafts/profile-edits";
+} from "../../use-stored-profile";
+import { formatProofBankExperienceOptions } from "../../editing/profile-editor";
+import { editorProfile } from "../../editing/drafts/profile-edits";
 import type {
   StoredProfile,
   SavedProfileRecords,
-} from "../stored-profile-types";
+} from "../../stored-profile-types";
 import type { Dispatch, SetStateAction } from "react";
 
 type ProfileRecordPage = ReturnType<typeof useProfileRecordPage>;

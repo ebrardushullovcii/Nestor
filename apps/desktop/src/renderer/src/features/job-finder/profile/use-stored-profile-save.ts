@@ -11,7 +11,7 @@ import type { ProfileWorkflow } from "./use-profile-workflow";
 import type {
   RecordPages,
   ProfileEditorRecords,
-} from "./background/use-profile-record-pages";
+} from "./background/records/use-profile-record-pages";
 import type {
   StoredProfile,
   SavedProfileRecords,

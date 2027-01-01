@@ -10,7 +10,7 @@ import {
   ProfileTextarea,
 } from "../../shared/fields/profile-form-primitives";
 
-import { ProfileRecordCard } from "../../profile/background/profile-record-card";
+import { ProfileRecordCard } from "../../profile/background/records/profile-record-card";
 import {
   ProofBankProvenanceFields,
   deriveExperienceOptionsFromForm,

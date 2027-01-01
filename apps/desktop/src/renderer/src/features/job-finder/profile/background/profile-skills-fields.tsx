@@ -11,7 +11,7 @@ import {
   ProfileFieldHint,
   ProfileTextarea,
 } from "../../shared/fields/profile-form-primitives";
-import { ProfileListEditor } from "./profile-list-editor";
+import { ProfileListEditor } from "./records/profile-list-editor";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import { buildProfileCoreFieldId } from "../editing/fields/profile-core-field-id";
 import { PROFILE_LATER_SECTION_CLASS } from "../editing/fields/profile-core-field-id";

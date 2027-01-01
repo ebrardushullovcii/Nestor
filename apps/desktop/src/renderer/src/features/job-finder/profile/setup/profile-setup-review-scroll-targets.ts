@@ -1,4 +1,4 @@
-import { profileRecordCardId } from "../background/profile-record-focus";
+import { profileRecordCardId } from "../background/records/profile-record-focus";
 import {
   getReviewItemFormRecordId,
   type ProfileSetupReviewItem,

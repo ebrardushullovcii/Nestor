@@ -5,17 +5,17 @@ import { Field, FieldLabel } from "@renderer/components/ui/field";
 import type {
   ProfileEditorValues,
   ProofBankExperienceOption,
-} from "../editing/profile-editor";
-import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
-import { EmptyState } from "../../shared/notices/empty-state";
+} from "../../editing/profile-editor";
+import type { ProfileBackgroundArrays } from "../../basics/profile-field-array-types";
+import { EmptyState } from "../../../shared/notices/empty-state";
 import {
   ProfileInput,
   ProfileTextarea,
-} from "../../shared/fields/profile-form-primitives";
-import { ProfileRecordCard } from "./profile-record-card";
-import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
-import { joinProfileSummaryParts } from "./profile-record-display";
+} from "../../../shared/fields/profile-form-primitives";
+import { ProfileRecordCard } from "../records/profile-record-card";
+import { ProfileSectionHeader } from "../../../shared/profile-section-header";
+import { useProfileAppendedRecordOpenSignal } from "../../editing/fields/use-profile-appended-record-open-signal";
+import { joinProfileSummaryParts } from "../records/profile-record-display";
 import type { ProofBankProjectOption } from "./profile-proof-provenance";
 import {
   deriveExperienceOptionsFromForm,

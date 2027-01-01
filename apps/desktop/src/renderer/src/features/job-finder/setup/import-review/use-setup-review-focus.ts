@@ -5,7 +5,7 @@ import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-s
 import {
   focusProfileRecord,
   openProfileDisclosures,
-} from "../../profile/background/profile-record-focus";
+} from "../../profile/background/records/profile-record-focus";
 import {
   getReviewItemRecordCardId,
   getReviewItemScrollTargetId,
