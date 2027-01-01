@@ -8,7 +8,7 @@ import {
   type JobFinderSettings,
 } from "@nestor/contracts";
 import type { JobFinderDocumentManager } from "../../shared/workspace-service-contracts";
-import { buildResumeRenderDocument } from "../../resumes/resume-render-document";
+import { buildResumeRenderDocument } from "../../resumes/documents/resume-render-document";
 import {
   applicationResumeSkills,
   applicationResumeText,

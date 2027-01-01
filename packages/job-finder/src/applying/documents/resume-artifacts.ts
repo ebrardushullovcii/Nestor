@@ -10,7 +10,7 @@ import {
   applicationResumeSkills,
   applicationResumeText,
 } from "./application-resume-content";
-import { buildResumeRenderDocument } from "../../resumes/resume-render-document";
+import { buildResumeRenderDocument } from "../../resumes/documents/resume-render-document";
 
 import {
   approvedJobResumeIdentity,

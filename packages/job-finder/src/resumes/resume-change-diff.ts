@@ -13,14 +13,14 @@ import {
   TAILOR_REASON_PREFIX,
   TAILOR_BASE_PREFIX,
   TAILOR_APPLIED_NOTE_SOURCE_ID,
-} from "./resume-tailoring-metadata";
+} from "./content/resume-tailoring-metadata";
 
 import {
   MAX_REASON_TERMS,
   normalizeCompare,
   buildTextChangeReason,
-} from "./resume-wording-change-reason";
-import { annotateEntry } from "./resume-entry-change-reasons";
+} from "./comparison/resume-wording-change-reason";
+import { annotateEntry } from "./comparison/resume-entry-change-reasons";
 
 function isLanguageSkillsSection(section: ResumeDraftSection): boolean {
   return (

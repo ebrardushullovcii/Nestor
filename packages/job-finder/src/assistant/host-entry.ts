@@ -18,4 +18,4 @@ export {
   createScriptedAssistantModelHandle,
 } from "./session-state/model-handle";
 export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./actions/grants";
-export { savedResumeDigestMatches } from "../resumes/resume-file-integrity";
+export { savedResumeDigestMatches } from "../resumes/documents/resume-file-integrity";

@@ -19,17 +19,17 @@ export {
   TAILOR_BASE_PREFIX,
   TAILOR_REASON_PREFIX,
   TAILOR_REWRITE_NOTE_SOURCE_ID,
-} from "./resume-tailoring-metadata";
+} from "./content/resume-tailoring-metadata";
 export {
   attachUserRewriteNoteToDraft,
   extractUserRewriteNoteFromDraft,
   stripPendingUserRewriteNote,
-} from "./resume-rewrite-note";
-export { buildAllModesResumeCraftContext } from "./resume-writer-craft-context";
+} from "./review/resume-rewrite-note";
+export { buildAllModesResumeCraftContext } from "./writing/resume-writer-craft-context";
 
-export { buildResumeDocxParts } from "./resume-docx";
-export { escapeXml, stripInvalidXmlChars } from "./resume-docx-paragraphs";
+export { buildResumeDocxParts } from "./documents/resume-docx";
+export { escapeXml, stripInvalidXmlChars } from "./documents/resume-docx-paragraphs";
 export { createResumeCommandReads } from "./resume-command-reads";
 // The key a written line's claim check is stored under, for evals that read
 // which checked lines a finished draft still shows.
-export { resumeClaimContentHash } from "./resume-claim-assessment";
+export { resumeClaimContentHash } from "./review/resume-claim-assessment";
