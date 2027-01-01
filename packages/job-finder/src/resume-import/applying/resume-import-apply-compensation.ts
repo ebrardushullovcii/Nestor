@@ -7,8 +7,11 @@ import {
   JobSearchPreferencesSchema,
 } from "@nestor/contracts";
 import type { ResolvedResumeImportSelection } from "./resume-import-apply-input";
-import { isObject, normalizeImportCurrency } from "../workflow/resume-import-common";
-import { uniqueStrings } from "../../shared/shared";
+import {
+  isObject,
+  normalizeImportCurrency,
+} from "../workflow/resume-import-common";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 type ScalarSelectionContext = {
   scalarCandidates: Map<string, ResumeImportFieldCandidate>;

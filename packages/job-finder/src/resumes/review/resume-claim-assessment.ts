@@ -4,7 +4,7 @@ import {
   isGeneratedResumeClaimOrigin as isGeneratedResumeClaimOriginContract,
   type CandidateProfile,
 } from "@nestor/contracts";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import {
   buildResumeClaimEvidenceBank,
   splitCandidateEvidence,

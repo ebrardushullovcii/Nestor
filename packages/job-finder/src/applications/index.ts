@@ -6,7 +6,7 @@ export {
   type ApplicationServiceDeps,
 } from "./application-service";
 
-export { describeSavedFormAnswer } from "../applying/review/questions";
+export { describeSavedFormAnswer } from "../applying/review/application-form-questions";
 export { createNeedsYouCommandRunner } from "./needs-you-commands";
 export { isReadyJobResumeIdentity } from "../applying/documents/ready-job-resume";
 export {

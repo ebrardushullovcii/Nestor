@@ -9,7 +9,7 @@ import {
 } from "@nestor/contracts";
 import { areEquivalentCertificationReadings } from "./record-identity/resume-record-identity";
 
-import { uniqueStrings } from "../shared/shared";
+import { uniqueStrings } from "../shared/job-finder-text-and-ids";
 import {
   normalizeRecordKey,
   uniqueRecordId,

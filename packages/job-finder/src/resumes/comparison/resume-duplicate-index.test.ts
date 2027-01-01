@@ -3,7 +3,7 @@ import { ResumeDraftBulletSchema, ResumeDraftSchema } from "@nestor/contracts";
 import { createSeed } from "../../test-fixtures";
 import { areNearDuplicateResumeLines } from "../content/resume-line-duplicates";
 import { validateResumeDraft } from "../editing/resume-workspace-helpers";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 test("indexed duplicate warnings agree with the original pairwise rule", () => {
   const seed = createSeed();

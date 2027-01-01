@@ -1,4 +1,4 @@
-import { tokenize, normalizeText } from "../../shared/shared";
+import { tokenize, normalizeText } from "../../shared/job-finder-text-and-ids";
 
 const nearDuplicateStopWords = new Set([
   "a",

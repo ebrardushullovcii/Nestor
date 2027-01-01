@@ -11,7 +11,7 @@ import {
 } from "./source-debug-browser-request";
 import { formatStatusLabel } from "../instructions/source-instructions";
 import { summarizeAgentProgressForSourceDebug } from "./source-debug-progress";
-import { abortable } from "../../job-search/discovery/async";
+import { abortable } from "../../job-search/discovery/search-concurrency";
 import { inspectDebugPhaseEvidence } from "./source-debug-phase-evidence";
 import { buildDebugPhaseAttempt } from "./source-debug-phase-attempt";
 import { shouldFinishSourceDebugEarly } from "../workspace-service-helpers";

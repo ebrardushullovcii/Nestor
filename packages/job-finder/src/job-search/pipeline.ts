@@ -1,5 +1,5 @@
 import { createSearchSourcesStore } from "@nestor/db/job-store";
-import { abortable, concurrency } from "./discovery/async";
+import { abortable, concurrency } from "./discovery/search-concurrency";
 import { createCardWaves } from "./discovery/card-waves";
 import type { PipelineInput } from "./discovery/pipeline-context";
 import { type SourceWork } from "./run/source-work";

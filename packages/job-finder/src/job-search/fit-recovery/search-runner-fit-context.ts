@@ -1,4 +1,4 @@
-import { abortable } from "../discovery/async";
+import { abortable } from "../discovery/search-concurrency";
 import { fitContextFingerprints } from "../fit-queue/fit-input";
 import type { FitQueue } from "../run/search-run-state";
 import type {
@@ -10,7 +10,10 @@ import type {
   ScoreUnscored,
   SearchProgressEffects,
 } from "../run/search-runner-context";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 const PROFILE_FIT_QUIET_MS = 10_000;
 
 /** Puts the jobs on screen that have an earlier score in the fit queue. */

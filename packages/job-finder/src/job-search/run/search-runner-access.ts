@@ -17,7 +17,7 @@ import type {
   SearchProgressEffects,
 } from "./search-runner-context";
 import type { createFitContinuation } from "../fit-recovery/search-runner-fit-schedule";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 type AiAccess = NonNullable<JobSearchRunnerDeps["aiAccess"]>;
 

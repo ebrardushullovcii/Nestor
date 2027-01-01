@@ -10,8 +10,11 @@ import {
   deriveSourceDebugStartingUrls,
   getSourceDebugTargetJobCount,
 } from "../workspace-service-helpers";
-import { uniqueStrings } from "../../shared/shared";
-import { discoveryAdapters, DEFAULT_ROLE } from "../../shared/workspace-defaults";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
+import {
+  discoveryAdapters,
+  DEFAULT_ROLE,
+} from "../../shared/workspace-defaults";
 import { formatStatusLabel } from "../instructions/source-instructions";
 
 export function prepareSourceDebugPhase(

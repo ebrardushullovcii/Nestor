@@ -3,7 +3,10 @@ export {
   type AssistantModelHandle,
   type AssistantModelResolution,
 } from "./session-host";
-export type { AssistantBrowserLease, AssistantBrowserPort } from "./ports";
+export type {
+  AssistantBrowserLease,
+  AssistantBrowserPort,
+} from "./assistant-browser-port";
 export type { AssistantHostPorts } from "./turns/tool-contracts";
 export type {
   AssistantPersonalState,
@@ -17,5 +20,9 @@ export {
   createAssistantModelHandle,
   createScriptedAssistantModelHandle,
 } from "./session-state/model-handle";
-export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./actions/grants";
+export {
+  decideUnderGrants,
+  checkGrantTargets,
+  narrowGrant,
+} from "./actions/grants";
 export { savedResumeDigestMatches } from "../resumes/documents/resume-file-integrity";

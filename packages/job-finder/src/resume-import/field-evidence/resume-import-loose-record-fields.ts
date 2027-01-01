@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { isObject } from "../workflow/resume-import-common";
 import { candidateOverallConfidence } from "../adjudication/resume-import-candidate-scoring";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import { buildValuePreview } from "@nestor/ai-providers";
 
 export const FOLDED_INTO_RECORD_REASON = "folded_into_record_candidate";

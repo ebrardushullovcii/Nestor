@@ -23,7 +23,10 @@ import type {
 import type { z, ZodTypeAny } from "zod";
 
 import type { AssistantWorkspaceCommands } from "../actions/workspace-commands";
-import type { AssistantBrowserLease, AssistantBrowserPort } from "../ports";
+import type {
+  AssistantBrowserLease,
+  AssistantBrowserPort,
+} from "../assistant-browser-port";
 
 import type {
   AssistantPersonalState,

@@ -10,7 +10,10 @@ import {
   type TailoredResumeDraft,
   filterCandidateFacingResumeKeywords,
 } from "@nestor/ai-providers";
-import { uniqueStrings, normalizeText } from "../../shared/shared";
+import {
+  uniqueStrings,
+  normalizeText,
+} from "../../shared/job-finder-text-and-ids";
 import {
   buildProfileSummarySourceRefs,
   buildProfileSkillSourceRefs,
@@ -20,7 +23,10 @@ import {
   resolveCoverageMetadataByRecordId,
   appendTailoredExperience,
 } from "./resume-tailored-experience";
-import { createSection, createSourceRef } from "../editing/resume-workspace-primitives";
+import {
+  createSection,
+  createSourceRef,
+} from "../editing/resume-workspace-primitives";
 import {
   appendTailoredProjects,
   appendTailoredEducation,

@@ -7,7 +7,7 @@ import {
   fitInputFingerprint,
   fitWireContext,
 } from "./fit-input";
-import { type JobSearchContext } from "../discovery/types";
+import { type JobSearchContext } from "../discovery/job-search-runner-contracts";
 import { type FitQueueConfig } from "./fit-queue-contract";
 import { type FitPrefixState } from "./fit-queue-state";
 import { type FitQueueContext } from "./fit-queue-context";

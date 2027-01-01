@@ -1,4 +1,4 @@
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import type { ResumeImportFieldCandidate } from "@nestor/contracts";
 
 type EducationCandidateFieldKind = "degree" | "fieldOfStudy" | "location";

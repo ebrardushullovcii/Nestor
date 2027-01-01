@@ -2,7 +2,7 @@ import { listingCardFacts } from "@nestor/browser-agent";
 import type { FoundJob, ListingCard } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import type { CardEvidenceState } from "./pipeline-context";
-import type { JobSearchRunnerDeps } from "./types";
+import type { JobSearchRunnerDeps } from "./job-search-runner-contracts";
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");

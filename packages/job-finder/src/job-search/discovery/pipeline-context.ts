@@ -7,7 +7,10 @@ import type { createSearchSourcesStore } from "@nestor/db/job-store";
 import type { createCardWaves } from "./card-waves";
 import type { createFitQueue } from "../fit-queue";
 import { type SourceWork } from "../run/source-work";
-import type { JobSearchContext, JobSearchRunnerDeps } from "./types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "./job-search-runner-contracts";
 
 export interface PipelineInput {
   deps: JobSearchRunnerDeps;

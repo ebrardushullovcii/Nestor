@@ -1,5 +1,5 @@
 import { isObject } from "../workflow/resume-import-common";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import type { ResumeImportFieldCandidate } from "@nestor/contracts";
 
 export function recordFieldText(value: unknown, key: string): string {

@@ -29,7 +29,7 @@ import { NO_USABLE_RESUME_MESSAGE } from "../workflow/resume-import-workflow-err
 import { modelRolesFor } from "../field-evidence/resume-import-model-roles";
 import type { maybeAdjudicateResumeImportCandidates } from "./resume-import-adjudication";
 import { hasReviewableTextVisionConflict } from "./resume-import-adjudication";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import { summarizeCandidateWarnings } from "./resume-import-candidate-utils";
 
 export function reconcileReadCandidates(

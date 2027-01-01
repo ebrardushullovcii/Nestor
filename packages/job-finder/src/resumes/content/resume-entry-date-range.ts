@@ -1,5 +1,5 @@
 import type { ResumeDraftEntry, ResumeDraftSection } from "@nestor/contracts";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 const orderedSectionKinds = new Set<ResumeDraftSection["kind"]>([
   "experience",

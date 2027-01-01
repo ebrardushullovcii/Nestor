@@ -25,7 +25,7 @@ import {
   areEquivalentEducationRecords,
   areEquivalentExperienceRecords,
 } from "../record-identity/resume-record-identity";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 const UNCHANGED_SOURCE_ALREADY_IMPORTED_REASON =
   "unchanged_source_already_imported";

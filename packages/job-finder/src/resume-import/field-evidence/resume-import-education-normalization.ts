@@ -4,7 +4,7 @@ import {
   readAliasDateText,
 } from "../saved-profile/resume-import-record-aliases";
 import { normalizeSupportedEducationValue } from "./resume-import-education-evidence";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import { canonicalizeRecordDateText } from "../record-identity/resume-record-identity";
 
 export function normalizeEducation(

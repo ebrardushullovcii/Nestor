@@ -1,4 +1,4 @@
-import { abortable } from "../discovery/async";
+import { abortable } from "../discovery/search-concurrency";
 import { fitContextInput } from "./fit-input";
 import { type JobDetail } from "@nestor/contracts";
 import { type FitQueueConfig } from "./fit-queue-contract";

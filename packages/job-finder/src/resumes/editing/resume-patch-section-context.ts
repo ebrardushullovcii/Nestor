@@ -4,7 +4,10 @@ import type {
   ResumeDraftOrigin,
   ResumeDraftPatch,
 } from "@nestor/contracts";
-import { createUniqueId, normalizeText } from "../../shared/shared";
+import {
+  createUniqueId,
+  normalizeText,
+} from "../../shared/job-finder-text-and-ids";
 
 export function requireTargetEntry(
   section: ResumeDraftSection,

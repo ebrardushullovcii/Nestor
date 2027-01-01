@@ -22,7 +22,7 @@ import {
   recoverInterruptedDeferredVisionRun,
   recoverInterruptedTextImportRun,
 } from "../../resume-import/workflow/resume-import-recovery";
-import { createUniqueId } from "../../shared/shared";
+import { createUniqueId } from "../../shared/job-finder-text-and-ids";
 import { normalizeSearchPreferences } from "../../shared/search-preferences";
 import type { ProfileContext } from "../../shared/profile-context";
 

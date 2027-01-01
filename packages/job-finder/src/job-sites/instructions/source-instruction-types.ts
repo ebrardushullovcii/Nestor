@@ -9,7 +9,7 @@ import type {
   SourceDebugPhaseEvidence,
   SourceDebugWorkerAttempt,
 } from "@nestor/contracts";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 export interface SourceInstructionQualityAssessment {
   highSignalNavigationOrSearch: string[];

@@ -23,7 +23,7 @@ import {
   json,
   type AssistantToolContext,
 } from "../../turns/tool-kit";
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 
 /** Top-level profile fields an operation writes, in the editor's field names. */
 function fieldsTouchedByOperation(

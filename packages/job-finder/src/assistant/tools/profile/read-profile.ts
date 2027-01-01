@@ -1,5 +1,8 @@
 import type { AssistantPersonalState } from "../../session-state/store-reads";
-import type { AssistantToolContext, AssistantTurnSession } from "../../turns/tool-kit";
+import type {
+  AssistantToolContext,
+  AssistantTurnSession,
+} from "../../turns/tool-kit";
 import {
   setupReadiness,
   basics,
@@ -20,7 +23,7 @@ import { z } from "zod";
 import { defaultResumeLevelLabel } from "../../prompt";
 import { argText, defineTool, json } from "../../turns/tool-kit";
 import { readAssistantWorkState } from "../../run-progress/work-state";
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 
 /**
  * The long editing rules from the old Profile chat, returned with the first

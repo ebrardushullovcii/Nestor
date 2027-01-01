@@ -5,7 +5,7 @@ import {
 import { z } from "zod";
 import { assistantToolParameters } from "../../actions/command-tools";
 import { defineTool } from "../../turns/tool-kit";
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 
 const input = AssistantRecommendedSourcesPartSchema.omit({ type: true }).extend(
   {

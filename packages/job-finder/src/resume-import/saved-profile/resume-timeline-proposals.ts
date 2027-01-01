@@ -9,7 +9,10 @@ import {
 } from "@nestor/contracts";
 
 import { isObject } from "../workflow/resume-import-common";
-import { normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 
 type ExperienceSource = {
   candidate: ResumeImportFieldCandidate;

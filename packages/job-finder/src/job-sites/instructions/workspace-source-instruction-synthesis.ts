@@ -11,7 +11,10 @@ import {
   filterSourceDebugWarnings,
   isSourceDebugRunDiagnostic,
 } from "./source-instructions";
-import { normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 import { buildSourceInstructionVersionInfo } from "./source-instruction-versions";
 import {
   areNearDuplicateGuidanceLines,

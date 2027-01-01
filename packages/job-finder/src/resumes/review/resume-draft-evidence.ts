@@ -1,6 +1,9 @@
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import type { ResumeDraftSourceRef, CandidateProfile } from "@nestor/contracts";
-import { safeSnippet, createSourceRef } from "../editing/resume-workspace-primitives";
+import {
+  safeSnippet,
+  createSourceRef,
+} from "../editing/resume-workspace-primitives";
 
 // Imported resume text can be much longer than the first source-ref preview.
 // Keep every word-packed ref so downstream evidence panels can locate later

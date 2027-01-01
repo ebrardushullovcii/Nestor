@@ -12,7 +12,10 @@ import type {
   ScoreUnscored,
   SearchStatusEffects,
 } from "../run/search-runner-context";
-import type { JobSearchRunner, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchRunner,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 import { createFitAccess } from "../run/search-runner-access";
 import {

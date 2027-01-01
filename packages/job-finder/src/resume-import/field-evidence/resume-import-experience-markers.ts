@@ -6,7 +6,7 @@ import {
 import { buildValuePreview } from "@nestor/ai-providers";
 
 import { isObject } from "../workflow/resume-import-common";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 function isCompanyMarkerText(text: string): boolean {
   return /^[A-Z0-9&.'()/-]+(?:\s+[A-Z0-9&.'()/-]+)*\s*[–—-]\s*[A-Z][A-Z\s.'-]+,\s*[A-Z][A-Z\s.'-]+$/.test(

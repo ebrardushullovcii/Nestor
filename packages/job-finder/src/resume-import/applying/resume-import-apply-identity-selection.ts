@@ -1,6 +1,6 @@
 import type { ResumeImportFieldCandidate } from "@nestor/contracts";
 import type { ResolvedResumeImportSelection } from "./resume-import-apply-input";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import { toStringArray } from "../workflow/resume-import-common";
 
 export function selectIdentity(

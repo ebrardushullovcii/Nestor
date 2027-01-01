@@ -4,8 +4,11 @@ import {
   type WorkMode,
   workModeValues,
 } from "@nestor/contracts";
-import { uniqueStrings } from "../../shared/shared";
-import { toStringArray, toCandidateListValues } from "../workflow/resume-import-common";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
+import {
+  toStringArray,
+  toCandidateListValues,
+} from "../workflow/resume-import-common";
 
 export function selectList(
   selection: ResolvedResumeImportSelection,

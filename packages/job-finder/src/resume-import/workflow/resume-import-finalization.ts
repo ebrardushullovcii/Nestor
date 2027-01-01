@@ -18,7 +18,7 @@ import {
   hasBlockingResumeImportCandidates,
   countResumeImportCandidates,
 } from "../adjudication/resume-import-candidate-utils";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 /**
  * A resume import that loses its optimistic-revision race is not a failed

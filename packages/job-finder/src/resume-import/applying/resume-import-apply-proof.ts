@@ -9,7 +9,10 @@ import {
   proofHasExplicitProvenance,
   buildEffectiveExperiencesForProofReconciliation,
 } from "../workflow/resume-import-common";
-import { normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 import type { ResolvedResumeImportSelection } from "./resume-import-apply-input";
 import { mergeExperienceRecords, mergeProjectRecords } from "../profile-merge";
 

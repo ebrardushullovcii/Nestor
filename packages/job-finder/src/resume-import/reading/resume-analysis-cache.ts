@@ -16,7 +16,7 @@ import {
 
 import type { ProfileContext } from "../../shared/profile-context";
 import { hasDocumentIdentityHold } from "../resume-identity";
-import { createUniqueId } from "../../shared/shared";
+import { createUniqueId } from "../../shared/job-finder-text-and-ids";
 
 const RESUME_ANALYSIS_PROMPT_VERSION = "resume-analysis-prompts-v8";
 const RESUME_ANALYSIS_SCHEMA_VERSION = "resume-analysis-schema-v1";

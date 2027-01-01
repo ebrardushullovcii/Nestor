@@ -1,5 +1,5 @@
 import { type ResumeImportFieldCandidate } from "@nestor/contracts";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 export interface ResumeIdentityValues {
   fullName: string | null;

@@ -12,7 +12,7 @@ import {
   generalizeConcreteDetailPathname,
   isBroadFacetOnlyDetailPattern,
 } from "./source-detail-route-shape";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import {
   decodeRoutePathname,
   isBrokenOrTemplatedRoutePath,

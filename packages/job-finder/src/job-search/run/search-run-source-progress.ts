@@ -6,7 +6,7 @@ import type {
   SearchProgressEffects,
 } from "./search-runner-context";
 import { type SourceWork } from "./source-work";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 const SOURCE_WRITE_GATHER_MS = 200;
 

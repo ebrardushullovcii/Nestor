@@ -7,7 +7,10 @@ import {
   areEquivalentRecordCandidates,
 } from "../workflow/resume-import-common";
 import { buildValuePreview } from "@nestor/ai-providers";
-import { uniqueStrings, normalizeText } from "../../shared/shared";
+import {
+  uniqueStrings,
+  normalizeText,
+} from "../../shared/job-finder-text-and-ids";
 import {
   recordFieldText,
   isRecordTarget,

@@ -1,4 +1,4 @@
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import type { CandidateProfile, SavedJob } from "@nestor/contracts";
 
 // A listing title only becomes the resume headline when it reads like a

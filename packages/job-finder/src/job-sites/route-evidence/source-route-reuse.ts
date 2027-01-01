@@ -1,6 +1,6 @@
 import type { SourceIntelligenceArtifact } from "@nestor/contracts";
 import { tryParseUrl } from "./source-observed-urls";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 export type ReusableRouteKind =
   SourceIntelligenceArtifact["collection"]["startingRoutes"][number]["kind"];

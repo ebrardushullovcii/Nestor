@@ -3,7 +3,10 @@ import type {
   ResumeImportWorkflowInput,
   ImportSource,
 } from "./resume-import-workflow-types";
-import { createUniqueId, uniqueStrings } from "../../shared/shared";
+import {
+  createUniqueId,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 import {
   ResumeDocumentBundleSchema,
   type ResumeImportRun,

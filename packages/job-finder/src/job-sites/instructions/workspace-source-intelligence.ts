@@ -9,17 +9,23 @@ import {
 import type { BuildSourceIntelligenceInput } from "./source-intelligence-input";
 import { isSourceDebugRunDiagnostic } from "./source-instruction-evidence";
 import { extractDetailRoutePatterns } from "../route-evidence/source-detail-route-evidence";
-import { extractSameHostUrls, tryParseUrl } from "../route-evidence/source-observed-urls";
+import {
+  extractSameHostUrls,
+  tryParseUrl,
+} from "../route-evidence/source-observed-urls";
 import { detectProvider } from "../public-feeds/source-provider-capability";
 import { buildStartingRoutes } from "../route-evidence/source-starting-routes";
-import { uniqueRoutes, inferRouteKind } from "../route-evidence/source-route-reuse";
+import {
+  uniqueRoutes,
+  inferRouteKind,
+} from "../route-evidence/source-route-reuse";
 import {
   extractConciseControlNames,
   extractSelectorFingerprints,
 } from "../route-evidence/source-control-evidence";
 import { collectListingMarkers } from "../route-evidence/source-listing-markers";
 import { collectApplyEvidence } from "../route-evidence/source-apply-evidence";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import { inferApplyPath } from "../route-evidence/source-apply-path";
 
 function inferPreferredCollectionMethod(

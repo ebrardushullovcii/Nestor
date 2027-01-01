@@ -11,7 +11,7 @@ import {
   type SourceInstructionVersionInfo,
 } from "@nestor/contracts";
 
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import { collectPublicProviderJobs } from "./public-provider-collection";
 import { inferSourceIntelligenceFromTarget } from "../instructions/workspace-source-intelligence";
 

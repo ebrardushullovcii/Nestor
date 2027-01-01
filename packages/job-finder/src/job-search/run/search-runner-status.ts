@@ -7,7 +7,7 @@ import type {
   RunnerStores,
   SearchProgressEffects,
 } from "./search-runner-context";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 export function createSearchRunStatus(
   deps: JobSearchRunnerDeps,

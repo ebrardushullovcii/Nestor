@@ -1,6 +1,6 @@
 import { aiAccessNeedsYouBlocks } from "@nestor/ai-providers/access-state";
 import { needsYouWorkload, type NeedsYouCounts } from "@nestor/contracts";
-import { plural } from "../tools/format";
+import { plural } from "../tools/job-and-tool-display";
 
 /**
  * Account steps live outside the job store. Only a person's own key adds

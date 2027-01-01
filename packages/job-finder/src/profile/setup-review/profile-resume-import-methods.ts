@@ -20,7 +20,7 @@ import {
 
 import type { createWorkspaceProfileSetupContextHelpers } from "./workspace-profile-setup-context";
 
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 import type { createProfileImportLifecycle } from "./profile-import-lifecycle";
 

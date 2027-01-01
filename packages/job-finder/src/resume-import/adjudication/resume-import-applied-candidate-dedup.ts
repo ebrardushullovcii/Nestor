@@ -7,7 +7,7 @@ import {
   savedProfileLinkUrls,
   normalizeLinkForComparison,
 } from "../saved-profile/resume-import-link-comparison";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import { applyCandidateResolution } from "./resume-import-candidate-resolution";
 import { normalizePhoneDigits } from "../workflow/resume-import-scalar-matching";
 import { isObject, toStringArray } from "../workflow/resume-import-common";

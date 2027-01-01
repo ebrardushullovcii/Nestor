@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { AssistantToolError, defineTool, json } from "../../turns/tool-kit";
 
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 
 export const listDocumentsTool = defineTool({
   name: "list_documents",

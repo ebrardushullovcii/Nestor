@@ -29,9 +29,7 @@ export function concurrency(
   value: number | undefined,
   fallback: number,
 ): number {
-  return Number.isFinite(value)
-    ? Math.max(1, Math.floor(value!))
-    : fallback;
+  return Number.isFinite(value) ? Math.max(1, Math.floor(value!)) : fallback;
 }
 
 export function errorMessage(error: unknown): string {

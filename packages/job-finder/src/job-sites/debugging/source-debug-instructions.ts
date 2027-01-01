@@ -3,7 +3,7 @@ import type {
   SourceDebugPhase,
   SourceInstructionArtifact,
 } from "@nestor/contracts";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import type { ResolvedDiscoveryAdapter } from "../../shared/workspace-defaults";
 import { splitCustomDiscoveryInstructions } from "../instructions/source-instructions";
 import { buildInstructionGuidance } from "../instructions/source-instruction-versions";

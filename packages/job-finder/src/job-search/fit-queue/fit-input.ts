@@ -1,7 +1,7 @@
 import { buildListingFitPerson } from "@nestor/browser-agent";
 import { createHash } from "node:crypto";
 import { toJobSearchGoals } from "@nestor/contracts";
-import type { JobSearchContext } from "../discovery/types";
+import type { JobSearchContext } from "../discovery/job-search-runner-contracts";
 export {
   expiredPostingDeadlineDate,
   fitInputFingerprint,
@@ -17,7 +17,8 @@ const hash = (value: unknown) =>
 export function fitWireContext(context: JobSearchContext) {
   return {
     profile: context.profile,
-    eligibilityConflictBehavior: context.eligibilityConflictBehavior ?? "ask_once",
+    eligibilityConflictBehavior:
+      context.eligibilityConflictBehavior ?? "ask_once",
     goals: toJobSearchGoals({
       ...context.searchPreferences,
       remoteCountsAsAnyLocation: context.remoteCountsAsAnyLocation ?? true,
@@ -30,7 +31,8 @@ export function fitWireContext(context: JobSearchContext) {
 export function fitContextInput(context: JobSearchContext, request = "") {
   // Conflict handling travels to the model, but changing what happens at
   // Apply does not change eligibility or invalidate a saved Fit judgment.
-  const { profile, eligibilityConflictBehavior, ...evidence } = fitWireContext(context);
+  const { profile, eligibilityConflictBehavior, ...evidence } =
+    fitWireContext(context);
   void eligibilityConflictBehavior;
   return {
     scorerVersion: LISTING_FIT_SCORER_VERSION,

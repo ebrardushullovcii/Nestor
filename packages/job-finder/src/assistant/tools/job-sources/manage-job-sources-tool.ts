@@ -27,7 +27,7 @@ import {
   type AssistantHandleStore,
 } from "../../turns/tool-kit";
 
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 
 const BatchManageJobSourcesToolInputSchema =
   BatchManageJobSourcesInputSchema.omit({ addedBy: true })

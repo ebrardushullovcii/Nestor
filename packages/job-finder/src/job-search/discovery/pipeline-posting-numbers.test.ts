@@ -8,7 +8,7 @@ import { openJobStore } from "@nestor/db/job-store";
 import { afterEach, expect, test, vi } from "vitest";
 import type { JobSearchEngine } from "../engine";
 import { createJobSearchRunner } from "../runner";
-import type { JobSearchContext } from "./types";
+import type { JobSearchContext } from "./job-search-runner-contracts";
 
 const stores: ReturnType<typeof openJobStore>[] = [];
 const runners: ReturnType<typeof createJobSearchRunner>[] = [];

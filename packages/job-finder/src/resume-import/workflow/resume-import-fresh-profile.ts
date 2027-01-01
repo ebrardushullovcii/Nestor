@@ -21,7 +21,7 @@ import {
 } from "../saved-profile/resume-import-saved-scalar-values";
 import { scalarValueConflictsWithWorkspace } from "./resume-import-scalar-matching";
 import { deriveResumeNameParts } from "../resume-identity";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import { applyCandidateResolution } from "../adjudication/resume-import-candidate-resolution";
 
 // Form answers and preferred contact details stay suggestions even into an

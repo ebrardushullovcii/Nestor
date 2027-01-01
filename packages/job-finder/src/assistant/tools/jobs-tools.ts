@@ -4,7 +4,7 @@ import { batchManageJobSourcesTool } from "./job-sources/manage-job-sources-tool
 import { NonEmptyStringSchema, type JobDetail } from "@nestor/contracts";
 import { z } from "zod";
 import { defineTool, json } from "../turns/tool-kit";
-import { plural } from "./format";
+import { plural } from "./job-and-tool-display";
 
 const Id = NonEmptyStringSchema.max(200);
 

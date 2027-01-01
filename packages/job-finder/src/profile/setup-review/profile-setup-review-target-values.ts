@@ -5,7 +5,10 @@ import {
   savedCurrencyForResumeImport,
   hasProfileSetupPlaceholderValue,
 } from "@nestor/contracts";
-import { uniqueStrings, normalizeText } from "../../shared/shared";
+import {
+  uniqueStrings,
+  normalizeText,
+} from "../../shared/job-finder-text-and-ids";
 
 export type TargetDomain = ProfileReviewItem["target"]["domain"];
 export type TargetKey = ProfileReviewItem["target"]["key"];

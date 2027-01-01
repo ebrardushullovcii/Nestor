@@ -5,7 +5,7 @@ import {
 } from "@nestor/contracts";
 
 import { isObject, toStringArray } from "./resume-import-common";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 function isHeldAgainstSavedProfile(
   candidate: ResumeImportFieldCandidate,

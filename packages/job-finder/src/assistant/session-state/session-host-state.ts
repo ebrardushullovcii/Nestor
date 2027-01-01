@@ -26,7 +26,7 @@ import {
 } from "@nestor/contracts";
 import { type AssistantRepository } from "@nestor/db";
 import { type AssistantWorkspaceCommands } from "../actions/workspace-commands";
-import { type AssistantBrowserLease } from "../ports";
+import { type AssistantBrowserLease } from "../assistant-browser-port";
 import { type AssistantHostPorts } from "../turns/tool-contracts";
 import type * as AssistantPrompt from "../prompt";
 import type { toConversationTool } from "../turns/tool-kit";

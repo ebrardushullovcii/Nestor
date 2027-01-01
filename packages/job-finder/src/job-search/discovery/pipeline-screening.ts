@@ -12,7 +12,7 @@ import type {
   PipelineStore,
 } from "./pipeline-context";
 import { settledState, type SourceWork } from "../run/source-work";
-import type { JobSearchRunnerDeps } from "./types";
+import type { JobSearchRunnerDeps } from "./job-search-runner-contracts";
 
 export function createPipelineScreening(
   input: Pick<

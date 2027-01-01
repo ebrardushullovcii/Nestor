@@ -1,4 +1,4 @@
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 export function buildExtractionId(
   prefix: string,

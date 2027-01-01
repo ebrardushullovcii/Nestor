@@ -1,6 +1,6 @@
 import type { ListingCard } from "@nestor/contracts";
-import { concurrency } from "./async";
-import type { JobSearchRunnerDeps } from "./types";
+import { concurrency } from "./search-concurrency";
+import type { JobSearchRunnerDeps } from "./job-search-runner-contracts";
 
 /**
  * Related cards' detail reads, one ordered queue per source. Screening the

@@ -3,7 +3,7 @@ import {
   createSearchSourcesStore,
   createSourceAccessStore,
 } from "@nestor/db/job-store";
-import { errorMessage } from "./discovery/async";
+import { errorMessage } from "./discovery/search-concurrency";
 import type {
   BeginSearch,
   FitRecoveryState,
@@ -11,7 +11,10 @@ import type {
   RunnerSession,
   SearchProgressEffects,
 } from "./run/search-runner-context";
-import type { JobSearchRunner, JobSearchRunnerDeps } from "./discovery/types";
+import type {
+  JobSearchRunner,
+  JobSearchRunnerDeps,
+} from "./discovery/job-search-runner-contracts";
 
 import { createSearchExecution } from "./run/search-run-execution";
 import { createSearchPlanning } from "./run/search-run-planning";

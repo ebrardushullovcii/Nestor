@@ -1,6 +1,6 @@
 import { getRejectedModelRequest } from "@nestor/ai-providers";
 import { type SourceInventory } from "@nestor/contracts";
-import { errorMessage } from "../discovery/async";
+import { errorMessage } from "../discovery/search-concurrency";
 import type {
   FitAccessEffects,
   RunnerSession,
@@ -10,7 +10,7 @@ import type {
 } from "./search-runner-context";
 import { type SourceWork } from "./source-work";
 
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 export function createSourceAccess(
   input: {

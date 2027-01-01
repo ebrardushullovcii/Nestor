@@ -4,7 +4,7 @@ import type {
   ResumeDraftSection,
 } from "@nestor/contracts";
 import { fnv1a32 } from "@nestor/core";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 /**
  * Mirrors the canonical generated-class origin set used by resume claim

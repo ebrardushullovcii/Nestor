@@ -7,7 +7,10 @@ import {
 } from "@nestor/contracts";
 import { fnv1a32 } from "@nestor/core";
 import { buildResumeClaimDescriptors } from "../review/resume-claim-assessment";
-import { normalizeText, createUniqueId } from "../../shared/shared";
+import {
+  normalizeText,
+  createUniqueId,
+} from "../../shared/job-finder-text-and-ids";
 
 function omitResumeVersionTimestamps(value: unknown): unknown {
   if (Array.isArray(value)) {

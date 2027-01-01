@@ -10,7 +10,7 @@ import {
   CandidateLanguageSchema,
   CandidateProofBankEntrySchema,
 } from "@nestor/contracts";
-import { createUniqueId } from "../../shared/shared";
+import { createUniqueId } from "../../shared/job-finder-text-and-ids";
 import {
   areEquivalentExperienceRecords,
   areEquivalentEducationRecords,

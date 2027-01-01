@@ -1,4 +1,4 @@
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 import {
   getModelRequestYield,
   type ModelRequestYieldControl,

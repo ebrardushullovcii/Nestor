@@ -1,4 +1,7 @@
-import { normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 export type {
   SourceInstructionFinalReviewPhaseContext,
   SourceInstructionQualityAssessment,

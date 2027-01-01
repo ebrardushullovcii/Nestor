@@ -1,5 +1,5 @@
 import type { JobDiscoveryTarget } from "@nestor/contracts";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 export function tryParseUrl(value: string | null | undefined): URL | null {
   if (!value) {

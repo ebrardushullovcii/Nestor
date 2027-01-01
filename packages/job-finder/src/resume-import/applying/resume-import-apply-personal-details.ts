@@ -5,7 +5,10 @@ import {
 import type { ResolvedResumeImportSelection } from "./resume-import-apply-input";
 import { deriveResumeNameParts } from "../resume-identity";
 import { parseLocationParts, mergeLinkRecords } from "../profile-merge";
-import { normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 import { selfLimitSlice } from "@nestor/core";
 
 export function preparePersonalDetails(

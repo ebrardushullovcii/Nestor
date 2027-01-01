@@ -4,8 +4,14 @@ import type {
   ResumeImportRun,
   CandidateProfile,
 } from "@nestor/contracts";
-import { isObject, stripImportFormatting } from "../workflow/resume-import-common";
-import { normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  isObject,
+  stripImportFormatting,
+} from "../workflow/resume-import-common";
+import {
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 import { enrichExperienceCandidatesFromNearbyMarkers } from "../field-evidence/resume-import-experience-markers";
 import { hasExplicitUserDecision } from "../workflow/resume-import-concurrent-edits";
 

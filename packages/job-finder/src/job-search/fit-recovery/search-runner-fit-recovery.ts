@@ -11,7 +11,7 @@ import type {
   SearchStatusEffects,
 } from "../run/search-runner-context";
 import type { createFitRecoveryWork } from "./search-runner-fit-recovery-work";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 export function createScoreUnscored(
   deps: JobSearchRunnerDeps,

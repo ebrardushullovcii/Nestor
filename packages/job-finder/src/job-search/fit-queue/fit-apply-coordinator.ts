@@ -4,7 +4,7 @@ import {
 } from "@nestor/ai-providers";
 import { traceEvent } from "@nestor/core/run-trace";
 import type { JobStore } from "@nestor/db/job-store";
-import { errorMessage } from "../discovery/async";
+import { errorMessage } from "../discovery/search-concurrency";
 import { hasActiveApplyWork } from "../fit-queue";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;

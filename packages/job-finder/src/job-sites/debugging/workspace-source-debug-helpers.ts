@@ -10,7 +10,7 @@ import {
   type SourceInstructionArtifact,
 } from "@nestor/contracts";
 import { formatStatusLabel } from "../instructions/source-instructions";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import {
   canonicalizeRouteForReuse,
   resolveRouteKindForReuse,

@@ -8,7 +8,7 @@ import type {
 } from "./search-runner-context";
 import type { createRunRateLimitProgress } from "./search-runner-rate-limit";
 import { settledState, type SourceWork } from "./source-work";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 export function createSourceSettlement(
   deps: JobSearchRunnerDeps,

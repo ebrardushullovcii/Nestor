@@ -1,5 +1,5 @@
 import type { ListingCard } from "@nestor/contracts";
-import { abortable } from "./async";
+import { abortable } from "./search-concurrency";
 import { reportSelfLimitHit } from "@nestor/core";
 
 interface CardWaveQueue {

@@ -12,7 +12,7 @@ import {
 } from "@nestor/contracts";
 import { NO_USABLE_RESUME_MESSAGE } from "./resume-import-workflow-errors";
 import { RESUME_IMPORT_AI_UNAVAILABLE_MESSAGE } from "../reading/resume-import-text-reading";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 /** Saves why an import stopped. The caller still throws the original error. */
 export async function recordFailedImport(

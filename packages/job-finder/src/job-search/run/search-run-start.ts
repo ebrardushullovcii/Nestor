@@ -2,7 +2,7 @@ import { withModelUsageContext } from "@nestor/ai-providers";
 import type { JobDiscoveryTarget, JobSearchRecord } from "@nestor/contracts";
 import { JobSearchSettingsSchema } from "@nestor/contracts";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import { errorMessage } from "../discovery/async";
+import { errorMessage } from "../discovery/search-concurrency";
 import type { createSearchPlanning } from "./search-run-planning";
 import type { ActiveSearch, FitQueue } from "./search-run-state";
 import type {
@@ -16,7 +16,10 @@ import type {
   RunnerSession,
   SearchStatusEffects,
 } from "./search-runner-context";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 /**
  * Forced sites run alone, ahead of any pending sign-in. Full reads them

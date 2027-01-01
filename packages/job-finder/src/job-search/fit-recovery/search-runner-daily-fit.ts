@@ -1,5 +1,5 @@
 import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
-import { abortable } from "../discovery/async";
+import { abortable } from "../discovery/search-concurrency";
 import type { createFitApplyCoordinator } from "../fit-queue/fit-apply-coordinator";
 import type {
   FitRecoveryState,
@@ -9,7 +9,10 @@ import type {
   ScoreUnscored,
 } from "../run/search-runner-context";
 import { requestVisibleFits } from "./search-runner-fit-context";
-import type { JobSearchRunner, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchRunner,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 export function createDailyFitRefresh(
   deps: JobSearchRunnerDeps,

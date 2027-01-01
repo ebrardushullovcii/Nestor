@@ -7,7 +7,7 @@ import type {
   SearchProgressEffects,
 } from "./search-runner-context";
 import { requestVisibleFits } from "../fit-recovery/search-runner-fit-context";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 export function subscribeSearchStore(
   deps: JobSearchRunnerDeps,

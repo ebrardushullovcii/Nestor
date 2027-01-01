@@ -17,7 +17,7 @@ import {
   hasExplicitUserDecision,
   keepConcurrentImportEdits,
 } from "../workflow/resume-import-concurrent-edits";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import {
   removeVisionDeferredWarnings,
   messageFromUnknownError,

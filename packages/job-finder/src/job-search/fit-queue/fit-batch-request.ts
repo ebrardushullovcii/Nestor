@@ -1,4 +1,4 @@
-import { abortable } from "../discovery/async";
+import { abortable } from "../discovery/search-concurrency";
 import {
   withModelRequestYield,
   withoutModelRequestYield,
@@ -6,7 +6,7 @@ import {
 } from "@nestor/ai-providers";
 import { normalizeEmployerKey, type JobDetail } from "@nestor/contracts";
 import { runTraceEnabled, traceEvent } from "@nestor/core/run-trace";
-import { type JobSearchContext } from "../discovery/types";
+import { type JobSearchContext } from "../discovery/job-search-runner-contracts";
 import { type FitBatch, type FitQueueConfig } from "./fit-queue-contract";
 import { type FitRequests } from "./fit-requests";
 import { type PersistFitBatch } from "./fit-batch-persistence";

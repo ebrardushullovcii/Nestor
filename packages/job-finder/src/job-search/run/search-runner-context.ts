@@ -16,7 +16,10 @@ import type {
   PendingRateLimitContinuation,
 } from "./search-run-state";
 import { type SourceWork } from "./source-work";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 export interface RunnerSession {
   search: JobSearchRecord | null;

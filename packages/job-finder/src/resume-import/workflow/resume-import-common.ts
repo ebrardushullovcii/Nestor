@@ -9,7 +9,7 @@ import {
   areEquivalentCertificationReadings,
   areEquivalentExperienceRecords,
 } from "../record-identity/resume-record-identity";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import {
   sameRecordField,
   isObject,

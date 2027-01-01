@@ -7,7 +7,7 @@ import {
   type SharedAgentHandoffCompaction,
 } from "@nestor/contracts";
 
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import type { SourceInstructionFinalReviewPhaseContext } from "./source-instruction-types";
 
 const NORMALIZED_CONTEXT_EXHAUSTED_REASON =

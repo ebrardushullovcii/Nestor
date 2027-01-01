@@ -9,7 +9,7 @@ import type {
 } from "./search-runner-context";
 import { FIT_RETRY_INITIAL_MS } from "../fit-recovery/search-runner-fit-schedule";
 import { type SourceWork } from "./source-work";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 export function finishSearchExecution(
   deps: JobSearchRunnerDeps,

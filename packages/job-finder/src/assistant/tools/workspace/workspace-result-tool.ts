@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AssistantToolError, defineTool, json } from "../../turns/tool-kit";
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 import { Id } from "./workspace-planning-tools";
 
 /** Where a page sits in a stored list, stated plainly when it is empty. */

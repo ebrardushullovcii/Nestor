@@ -8,7 +8,7 @@ import type {
   ScoreUnscored,
   SearchProgressEffects,
 } from "../run/search-runner-context";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 export const FIT_RETRY_INITIAL_MS = 5_000;
 const FIT_RETRY_MAX_MS = 5 * 60_000;

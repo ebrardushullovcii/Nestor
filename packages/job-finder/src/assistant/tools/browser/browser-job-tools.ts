@@ -1,7 +1,7 @@
 import { JobPostingSchema, type JobPosting } from "@nestor/contracts";
 import { z } from "zod";
 import { AssistantToolError, defineTool, json } from "../../turns/tool-kit";
-import { JOB_ROUTE, SHORTLIST_ROUTE, plural } from "../format";
+import { JOB_ROUTE, SHORTLIST_ROUTE, plural } from "../job-and-tool-display";
 import { Id, leaseFor, readPageTextWithLinks } from "./browser-page-access";
 
 /** Where a saved job is, as the app's screens name it. */

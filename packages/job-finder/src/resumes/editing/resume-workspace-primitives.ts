@@ -5,7 +5,11 @@ import type {
   ResumeDraftSourceRef,
   SavedJob,
 } from "@nestor/contracts";
-import { createUniqueId, normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  createUniqueId,
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 
 export function createBullet({
   id,

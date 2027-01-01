@@ -1,6 +1,6 @@
 import type { ActiveSearch, FitQueue } from "../run/search-run-state";
 import { traceEvent } from "@nestor/core/run-trace";
-import { abortable, concurrency } from "../discovery/async";
+import { abortable, concurrency } from "../discovery/search-concurrency";
 import type { createFitApplyCoordinator } from "../fit-queue/fit-apply-coordinator";
 import type {
   FitContextEffects,
@@ -11,7 +11,10 @@ import type {
   RunnerSession,
   ScoreUnscored,
 } from "../run/search-runner-context";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 import type {
   createRecoveryQueueFactory,

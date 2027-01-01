@@ -3,7 +3,10 @@ export {
   type AssistantModelHandle,
   type AssistantModelResolution,
 } from "./session-host";
-export type { AssistantBrowserLease, AssistantBrowserPort } from "./ports";
+export type {
+  AssistantBrowserLease,
+  AssistantBrowserPort,
+} from "./assistant-browser-port";
 export type { AssistantHostPorts } from "./turns/tool-contracts";
 export type {
   AssistantReadCommand,
@@ -24,7 +27,11 @@ export {
   listAllAssistantToolNames,
   type AssistantCatalogMode,
 } from "./tools";
-export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./actions/grants";
+export {
+  decideUnderGrants,
+  checkGrantTargets,
+  narrowGrant,
+} from "./actions/grants";
 export {
   JOB_FINDER_ACTIONS,
   executeJobFinderAction,
@@ -49,7 +56,10 @@ export {
   resumeReadResult,
   resumeResultData,
 } from "./actions/resume-command-receipts";
-export type { AssistantToolDefinition, AssistantToolContext } from "./turns/tool-kit";
+export type {
+  AssistantToolDefinition,
+  AssistantToolContext,
+} from "./turns/tool-kit";
 
 export { needsYouCommandTools } from "./actions/needs-you-commands";
 export type { RunNeedsYouCommand } from "./actions/needs-you-command-runner";

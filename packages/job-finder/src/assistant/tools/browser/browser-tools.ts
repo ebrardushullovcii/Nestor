@@ -5,7 +5,7 @@ import {
   json,
   type AssistantToolDefinition,
 } from "../../turns/tool-kit";
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 import { collectPageJobsTool, savePageJobsTool } from "./browser-job-tools";
 import {
   browserUseApplicationTool,

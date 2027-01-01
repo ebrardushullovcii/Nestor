@@ -1,7 +1,10 @@
 import type { ResumeClaimAssessment } from "@nestor/contracts";
 import type { CandidateProfile, ResumeDraft } from "@nestor/contracts";
 import type { TailoredResumeDraft } from "@nestor/ai-providers";
-import { uniqueStrings, normalizeText } from "../../shared/shared";
+import {
+  uniqueStrings,
+  normalizeText,
+} from "../../shared/job-finder-text-and-ids";
 import {
   resumeSentences,
   resumeFactIsCovered,

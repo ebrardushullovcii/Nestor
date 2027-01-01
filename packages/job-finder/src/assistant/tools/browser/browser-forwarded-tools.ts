@@ -5,7 +5,7 @@ import {
 } from "@nestor/browser-agent";
 import { type ApplyRawPageHands } from "@nestor/contracts";
 import { z } from "zod";
-import type { AssistantBrowserLease } from "../../ports";
+import type { AssistantBrowserLease } from "../../assistant-browser-port";
 import {
   AssistantToolError,
   defineTool,

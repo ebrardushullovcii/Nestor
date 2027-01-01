@@ -1,4 +1,4 @@
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 const GUIDANCE_NOTE_LABEL_PREFIX_PATTERN =
   /^(navigation note|reliable control|filter note|apply note|detail note):/iu;

@@ -8,7 +8,7 @@ import {
   isSearchLocationCandidateTarget,
   sanitizeSearchLocationCandidateValue,
 } from "./profile-setup-location-suggestions";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 export type DerivedReviewDraft = {
   step: ProfileReviewItem["step"];

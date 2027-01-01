@@ -7,7 +7,10 @@ import {
 } from "@nestor/contracts";
 import type { ActiveSearch } from "./search-run-state";
 import type { ForcedSearch, RunnerStores } from "./search-runner-context";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 export function createSearchPlanning(
   deps: JobSearchRunnerDeps,

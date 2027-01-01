@@ -5,7 +5,7 @@ import type {
   ResumeDraftSourceRef,
 } from "@nestor/contracts";
 import { resumeSentences } from "../comparison/resume-content-comparison";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 export function createRestatedSourceIds({
   input,

@@ -1,7 +1,7 @@
 import type { ResumeDocumentBundle } from "@nestor/contracts";
 import { stripImportFormatting } from "../workflow/resume-import-common";
 
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import {
   importedRoleWordPattern as roleWordPattern,
   splitRoleTitleAndEmployer,

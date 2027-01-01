@@ -1,4 +1,4 @@
-import { normalizeText, tokenize } from "../../shared/shared";
+import { normalizeText, tokenize } from "../../shared/job-finder-text-and-ids";
 import type {
   SavedJob,
   ResumeDraft,

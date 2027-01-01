@@ -9,7 +9,7 @@ import {
   areEquivalentEducationRecords,
   areEquivalentExperienceRecords,
 } from "../record-identity/resume-record-identity";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 type SavedRecord = { id: string } & Record<string, unknown>;
 

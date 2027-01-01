@@ -4,7 +4,7 @@ import {
 } from "@nestor/ai-providers";
 import type { createHostQueue } from "@nestor/browser-runtime";
 import { type JobDiscoveryTarget } from "@nestor/contracts";
-import { abortable, errorMessage } from "../discovery/async";
+import { abortable, errorMessage } from "../discovery/search-concurrency";
 import type { createSearchPipeline } from "../pipeline";
 import type { ActiveSearch } from "./search-run-state";
 import type {
@@ -18,7 +18,10 @@ import type {
   SourceDispatchEffects,
 } from "./search-runner-context";
 import { settledState, sourceWork, type SourceWork } from "./source-work";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 import type { createSearchBrowserPool } from "./search-run-browser-pool";
 import type { createSourceCollector } from "./search-run-collection";

@@ -7,7 +7,10 @@ import {
   scoreExperienceRecordCompleteness,
 } from "./resume-record-identity";
 
-import { normalizeText, uniqueStrings } from "../../shared/shared";
+import {
+  normalizeText,
+  uniqueStrings,
+} from "../../shared/job-finder-text-and-ids";
 import {
   normalizeRecordKey,
   uniqueRecordId,

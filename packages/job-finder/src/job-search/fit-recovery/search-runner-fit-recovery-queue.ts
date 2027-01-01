@@ -14,7 +14,10 @@ import type {
   RunnerSession,
   SearchProgressEffects,
 } from "../run/search-runner-context";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 export interface FitRecoveryPass {
   rateLimited: ReturnType<typeof getAiProviderRateLimit>;

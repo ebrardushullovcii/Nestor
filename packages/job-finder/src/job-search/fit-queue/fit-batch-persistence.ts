@@ -1,4 +1,4 @@
-import { abortable } from "../discovery/async";
+import { abortable } from "../discovery/search-concurrency";
 import { normalizeEmployerKey } from "@nestor/contracts";
 import { yieldToEventLoop } from "@nestor/core";
 import { readFitCompanyApplicationHistory } from "@nestor/db/applications";
@@ -7,7 +7,10 @@ import {
   fitContextFingerprint,
   fitInputFingerprint,
 } from "./fit-input";
-import { type JobSearchContext, type JobSearchRunnerDeps } from "../discovery/types";
+import {
+  type JobSearchContext,
+  type JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 import { type FitQueueConfig } from "./fit-queue-contract";
 import { type FitBacklog } from "./fit-backlog";
 import { type FitOutcome } from "./fit-queue-state";

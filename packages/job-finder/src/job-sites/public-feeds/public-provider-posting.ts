@@ -6,7 +6,7 @@ import {
   type SourceIntelligenceArtifact,
   JobPostingSchema,
 } from "@nestor/contracts";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import { tryParseUrl } from "../route-evidence/source-observed-urls";
 import type { NormalizedPublicApiJobRecord } from "./public-provider-payload";
 

@@ -16,7 +16,7 @@ import {
   CandidateProfileSchema,
   type CandidateProfile,
 } from "@nestor/contracts";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import { mergeImportedWorkEligibility } from "./resume-import-apply-eligibility";
 import {
   mergeEducationRecords,

@@ -1,5 +1,8 @@
 import { type ModelRequestYieldControl } from "@nestor/ai-providers";
-import { type JobSearchContext, type JobSearchRunnerDeps } from "../discovery/types";
+import {
+  type JobSearchContext,
+  type JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 import { type JobDetail, type JobSearchSettings } from "@nestor/contracts";
 import { type FitRequests } from "./fit-requests";
 

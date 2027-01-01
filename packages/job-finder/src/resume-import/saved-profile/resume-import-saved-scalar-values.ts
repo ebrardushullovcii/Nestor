@@ -4,7 +4,7 @@ import {
   type ResumeImportFieldCandidate,
   savedCurrencyForResumeImport,
 } from "@nestor/contracts";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import {
   PROFILE_PLACEHOLDER_HEADLINE,
   PROFILE_PLACEHOLDER_SUMMARY,

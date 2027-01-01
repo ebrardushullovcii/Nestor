@@ -11,7 +11,10 @@ import type {
   SearchRateLimitEffects,
 } from "./search-runner-context";
 import { markStoppedSearchSources } from "./stop-persisted-search";
-import type { JobSearchRunner, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchRunner,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 export function createSearchCommands(
   deps: JobSearchRunnerDeps,

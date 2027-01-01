@@ -1,7 +1,7 @@
 import { traceEvent } from "@nestor/core/run-trace";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { concurrency } from "../discovery/async";
-import type { JobSearchRunnerDeps } from "../discovery/types";
+import { concurrency } from "../discovery/search-concurrency";
+import type { JobSearchRunnerDeps } from "../discovery/job-search-runner-contracts";
 
 // Keep collect and read lanes separate for ordering (so streamed detail
 // reads never queue behind a long collection backlog), while strictly

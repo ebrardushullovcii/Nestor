@@ -2,7 +2,7 @@ import type { JobSearchStatus, ResumeCommandOutput } from "@nestor/contracts";
 import { JobIdSchema, type ApplicationRow } from "@nestor/contracts";
 import { z } from "zod";
 import { AssistantToolError, defineTool, json } from "../../turns/tool-kit";
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 import {
   followApplicationBatch,
   followApplications,

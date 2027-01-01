@@ -1,6 +1,9 @@
 import { NonEmptyStringSchema } from "@nestor/contracts";
-import type { AssistantBrowserLease } from "../../ports";
-import { AssistantToolError, type AssistantToolContext } from "../../turns/tool-kit";
+import type { AssistantBrowserLease } from "../../assistant-browser-port";
+import {
+  AssistantToolError,
+  type AssistantToolContext,
+} from "../../turns/tool-kit";
 
 export const Id = NonEmptyStringSchema.max(200);
 

@@ -4,7 +4,7 @@ import {
   type ProfileReviewItem,
 } from "@nestor/contracts";
 import type { DerivedReviewDraft } from "./profile-setup-review-mapping";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
 export function reviewIdentityKey(
   item: Pick<ProfileReviewItem, "target" | "label">,

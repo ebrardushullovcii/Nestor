@@ -5,7 +5,7 @@ import { type AssistantHandleStore, defineTool } from "../../turns/tool-kit";
 import { canonicalJobSiteUrl } from "@nestor/contracts";
 import { z } from "zod";
 import { assistantToolParameters } from "../../actions/command-tools";
-import { plural } from "../format";
+import { plural } from "../job-and-tool-display";
 import { probeJobSources } from "../../../job-sites/probing/source-probe";
 
 interface ProbedSourceFacts {

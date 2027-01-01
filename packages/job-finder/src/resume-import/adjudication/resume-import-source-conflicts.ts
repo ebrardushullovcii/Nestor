@@ -21,7 +21,7 @@ import {
   isListTarget,
 } from "./resume-import-candidate-targets";
 import { isStrongLiteralIdentityCandidate } from "../applying/resume-import-scalar-auto-apply";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 
 function sourceLabelForCandidate(
   candidate: ResumeImportFieldCandidate,

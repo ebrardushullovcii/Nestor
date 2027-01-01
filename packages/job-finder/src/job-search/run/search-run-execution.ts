@@ -2,7 +2,11 @@ import { getRejectedModelRequest } from "@nestor/ai-providers";
 import { createHostQueue } from "@nestor/browser-runtime";
 import type { JobSearchRecord } from "@nestor/contracts";
 import { setMaxListeners } from "node:events";
-import { abortable, concurrency, errorMessage } from "../discovery/async";
+import {
+  abortable,
+  concurrency,
+  errorMessage,
+} from "../discovery/search-concurrency";
 import { createFitQueue } from "../fit-queue";
 import { createSearchPipeline } from "../pipeline";
 import type { ActiveSearch } from "./search-run-state";
@@ -22,7 +26,10 @@ import type {
   SearchRateLimitEffects,
 } from "./search-runner-context";
 import { type SourceWork } from "./source-work";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 import { createSearchBrowserPool } from "./search-run-browser-pool";
 import { createSourceCollector } from "./search-run-collection";

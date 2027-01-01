@@ -1,5 +1,5 @@
 import { normalizedStringValuesMatch } from "./resume-import-list-comparison";
-import { normalizeText } from "../../shared/shared";
+import { normalizeText } from "../../shared/job-finder-text-and-ids";
 import {
   type CandidateProfile,
   type JobSearchPreferences,

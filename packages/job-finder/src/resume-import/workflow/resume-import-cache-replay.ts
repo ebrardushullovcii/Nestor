@@ -13,7 +13,7 @@ import {
 } from "@nestor/contracts";
 import type { findCompatibleResumeAnalysisCacheEntry } from "../reading/resume-analysis-cache";
 import { cloneCachedResumeAnalysisArtifacts } from "../reading/resume-analysis-cache";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import {
   holdChangedImportPreferences,
   finalizeResumeImportRunAtRevision,

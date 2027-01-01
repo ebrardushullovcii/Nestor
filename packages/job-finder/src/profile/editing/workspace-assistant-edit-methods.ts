@@ -13,7 +13,7 @@ import {
 
 import { diffValues, undoChangeEntries } from "../../shared/change-diff";
 import { commitProfileCopilotStateWithStaleRetry } from "./profile-commit-stale-conflict";
-import { createUniqueId } from "../../shared/shared";
+import { createUniqueId } from "../../shared/job-finder-text-and-ids";
 import type { ProfileContext } from "../../shared/profile-context";
 import {
   buildProfileRevision,

@@ -8,7 +8,7 @@ import {
   JobSearchPreferencesSchema,
   ProfileSetupStateSchema,
 } from "@nestor/contracts";
-import { createUniqueId } from "../../shared/shared";
+import { createUniqueId } from "../../shared/job-finder-text-and-ids";
 
 export function buildProfileRevision(input: {
   trigger: ProfileRevision["trigger"];

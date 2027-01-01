@@ -12,7 +12,7 @@ import type {
   SourceDebugResult,
 } from "./source-debug-run-state";
 import type { buildSourceDebugPhasePacket } from "../workspace-service-helpers";
-import { uniqueStrings } from "../../shared/shared";
+import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import {
   prefixedLines,
   filterSourceDebugWarnings,

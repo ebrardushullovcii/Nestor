@@ -3,7 +3,7 @@ import type {
   CandidateProfile,
 } from "@nestor/contracts";
 import type { ResumeGenerationEvidenceItem } from "@nestor/ai-providers";
-import { tokenize } from "../../shared/shared";
+import { tokenize } from "../../shared/job-finder-text-and-ids";
 
 interface ResumeClaimCandidateEvidence {
   ref: ResumeClaimAssessment["evidenceRefs"][number];

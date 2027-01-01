@@ -7,8 +7,11 @@ import { assistantCommandTools } from "./command-tools";
 import { savedAnswerFacts, waitingQuestionFacts } from "../turns/answer-facts";
 import { assistantNeedsYouWorkload } from "../run-progress/needs-you-workload";
 import { suggestNeedAnswersTool } from "../tools/profile/suggest-need-answers";
-import { plural } from "../tools/format";
-import type { AssistantToolContext, AssistantToolDefinition } from "../turns/tool-kit";
+import { plural } from "../tools/job-and-tool-display";
+import type {
+  AssistantToolContext,
+  AssistantToolDefinition,
+} from "../turns/tool-kit";
 import type { RunNeedsYouCommand } from "./needs-you-command-runner";
 import { followApplications } from "../run-progress/run-watch";
 

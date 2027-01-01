@@ -1,5 +1,5 @@
 import { type JobSearchRecord, type SourceInventory } from "@nestor/contracts";
-import { abortable } from "../discovery/async";
+import { abortable } from "../discovery/search-concurrency";
 import { lookupKnownPostingsInStore } from "../known-postings/known-postings";
 import type { createSearchPipeline } from "../pipeline";
 import { createCollectionHealth } from "./search-run-collection-health";
@@ -10,7 +10,10 @@ import type {
   SourceDispatchEffects,
 } from "./search-runner-context";
 import { settledState, sourceSettings, type SourceWork } from "./source-work";
-import type { JobSearchContext, JobSearchRunnerDeps } from "../discovery/types";
+import type {
+  JobSearchContext,
+  JobSearchRunnerDeps,
+} from "../discovery/job-search-runner-contracts";
 
 export function createSourceCollector(
   input: {
