@@ -146,7 +146,7 @@ function rethrowAbortedFeed(signal: AbortSignal | undefined, error: unknown) {
   if (signal?.aborted) throw error;
 }
 
-export function rememberFeedPreparations(
+function rememberFeedPreparations(
   parsedPublicApiRecords: DiscoveryFeedResult,
 ) {
   const { jobs, preparations } = parsedPublicApiRecords;
