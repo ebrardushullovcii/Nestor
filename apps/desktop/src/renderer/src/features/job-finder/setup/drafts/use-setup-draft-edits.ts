@@ -1,10 +1,10 @@
-import { FIELD_ARRAY_ROOT_NAMES } from "../profile/editing/use-profile-draft-signal";
+import { FIELD_ARRAY_ROOT_NAMES } from "../../profile/editing/use-profile-draft-signal";
 import { useCallback, useEffect, useRef } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "../profile/editing/profile-editor";
+} from "../../profile/editing/profile-editor";
 
 export function useSetupDraftEdits(
   profileForm: UseFormReturn<ProfileEditorValues>,

@@ -2,7 +2,7 @@ import { type ProfileSetupStep } from "@nestor/contracts";
 
 import { PROFILE_SETUP_STEP_HEADING_ID } from "./profile-setup-step-focus";
 
-import { formatProfileSetupStepLabel } from "../profile/setup/profile-setup-steps";
+import { formatProfileSetupStepLabel } from "../../profile/setup/profile-setup-steps";
 
 import type { ReactNode } from "react";
 

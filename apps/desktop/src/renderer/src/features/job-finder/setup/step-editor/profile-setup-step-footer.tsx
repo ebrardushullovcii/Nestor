@@ -4,8 +4,8 @@ import {
 } from "@nestor/contracts";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { PROFILE_SETUP_VALIDATION_ALERT_ID } from "../profile/setup/profile-setup-screen-helpers";
-import { getNextProfileSetupStep } from "../profile/setup/profile-setup-steps";
+import { PROFILE_SETUP_VALIDATION_ALERT_ID } from "../../profile/setup/profile-setup-screen-helpers";
+import { getNextProfileSetupStep } from "../../profile/setup/profile-setup-steps";
 
 const CONTINUE_LABEL_BY_STEP: Record<string, string> = {
   import: "Save and go to Basics",

@@ -3,21 +3,21 @@ import { Button } from "@renderer/components/ui/button";
 
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 
-import type { ProfileEditorValues } from "../profile/editing/profile-editor";
-import type { ProfileBackgroundArrays } from "../profile/basics/profile-field-array-types";
+import type { ProfileEditorValues } from "../../profile/editing/profile-editor";
+import type { ProfileBackgroundArrays } from "../../profile/basics/profile-field-array-types";
 import {
   ProfileInput,
   ProfileTextarea,
-} from "../shared/fields/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 
-import { ProfileRecordCard } from "../profile/background/profile-record-card";
+import { ProfileRecordCard } from "../../profile/background/profile-record-card";
 import {
   ProofBankProvenanceFields,
   deriveExperienceOptionsFromForm,
   deriveProjectOptionsFromForm,
   describeActiveProofProvenance,
   joinProfileSummaryParts,
-} from "../profile/background/profile-background-sections";
+} from "../../profile/background/profile-background-sections";
 
 export function SetupProofBank(props: {
   backgroundArrays: ProfileBackgroundArrays;

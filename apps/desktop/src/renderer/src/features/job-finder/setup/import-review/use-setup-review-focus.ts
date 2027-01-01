@@ -1,16 +1,16 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ProfileSetupStep } from "@nestor/contracts";
 
-import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 import {
   focusProfileRecord,
   openProfileDisclosures,
-} from "../profile/background/profile-record-focus";
+} from "../../profile/background/profile-record-focus";
 import {
   getReviewItemRecordCardId,
   getReviewItemScrollTargetId,
-} from "../profile/setup/profile-setup-review-scroll-targets";
-import { type ProfileSetupReviewItemDisplay } from "../profile/setup/profile-setup-screen-helpers";
+} from "../../profile/setup/profile-setup-review-scroll-targets";
+import { type ProfileSetupReviewItemDisplay } from "../../profile/setup/profile-setup-screen-helpers";
 
 export function useSetupReviewFocus(
   currentStep: ProfileSetupStep,

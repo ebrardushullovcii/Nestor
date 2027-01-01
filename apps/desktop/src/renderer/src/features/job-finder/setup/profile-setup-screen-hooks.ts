@@ -12,23 +12,23 @@ import {
   type ProfileEditorValues,
   type SearchPreferencesEditorValues,
 } from "../profile/editing/profile-editor";
-import { useSetupBackgroundNotice } from "./use-setup-background-notice";
-import { useSetupDraftEdits } from "./use-setup-draft-edits";
-import { useSetupFieldArrays } from "./use-setup-field-arrays";
+import { useSetupBackgroundNotice } from "./import-review/use-setup-background-notice";
+import { useSetupDraftEdits } from "./drafts/use-setup-draft-edits";
+import { useSetupFieldArrays } from "./drafts/use-setup-field-arrays";
 import {
   useSetupDraftReview,
   useSetupProfileDraft,
   useSetupPreferencesDraft,
-} from "./use-setup-drafts";
-import { useSetupSaveEcho } from "./use-setup-save-echo";
+} from "./drafts/use-setup-drafts";
+import { useSetupSaveEcho } from "./drafts/use-setup-save-echo";
 import {
   useSetupProfileSnapshot,
   useSyncSetupProfile,
-} from "./use-setup-profile-snapshot";
+} from "./drafts/use-setup-profile-snapshot";
 import {
   useSetupPreferencesSnapshot,
   useSyncSetupPreferences,
-} from "./use-setup-preferences-snapshot";
+} from "./drafts/use-setup-preferences-snapshot";
 
 export function useProfileSetupForms(input: {
   latestResumeImportReviewCandidates: readonly ResumeImportFieldCandidateSummary[];

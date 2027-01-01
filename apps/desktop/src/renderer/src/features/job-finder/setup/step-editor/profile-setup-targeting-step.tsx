@@ -1,4 +1,4 @@
-import { SetupSites } from "../job-sites/leads/setup-sites";
+import { SetupSites } from "../../job-sites/leads/setup-sites";
 import { useId } from "react";
 
 import type { UseFormReturn } from "react-hook-form";
@@ -15,11 +15,11 @@ import {
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "../profile/editing/profile-editor";
+} from "../../profile/editing/profile-editor";
 
-import { ProfilePayFields } from "../profile/preferences/profile-pay-fields";
+import { ProfilePayFields } from "../../profile/preferences/profile-pay-fields";
 
-import { WorkflowPresetPicker } from "../settings/workflow/workflow-preset-picker";
+import { WorkflowPresetPicker } from "../../settings/workflow/workflow-preset-picker";
 import { SetupAgentPermissions } from "./setup-agent-permissions";
 
 import { SETUP_BLOCK_CLASS } from "./setup-target-block";

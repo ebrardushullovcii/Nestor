@@ -1,28 +1,28 @@
-import { ProfileHoursField } from "../profile/preferences/profile-hours-field";
+import { ProfileHoursField } from "../../profile/preferences/profile-hours-field";
 
 import { workModeValues } from "@nestor/contracts";
 
 import type { UseFormReturn } from "react-hook-form";
 import { Controller } from "react-hook-form";
 
-import { CheckboxField } from "../shared/fields/checkbox-field";
+import { CheckboxField } from "../../shared/fields/checkbox-field";
 
 import {
   formatStatusLabel,
   joinListInput,
   parseListInput,
-} from "../shared/job-finder-utils";
+} from "../../shared/job-finder-utils";
 
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "../profile/editing/profile-editor";
+} from "../../profile/editing/profile-editor";
 
 import {
   parseProfileLocationDraft,
   ProfileListEditor,
-} from "../profile/background/profile-list-editor";
-import { PROFILE_WORK_CONSTRAINT_COPY } from "../profile/preferences/profile-work-constraints-copy";
+} from "../../profile/background/profile-list-editor";
+import { PROFILE_WORK_CONSTRAINT_COPY } from "../../profile/preferences/profile-work-constraints-copy";
 
 import { SetupBlockHeading } from "./setup-target-block";
 export function SetupSearchTargetFields(props: {

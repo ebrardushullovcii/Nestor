@@ -8,12 +8,12 @@ import {
   CardTitle,
 } from "@renderer/components/ui/card";
 
-import type { ProfileEditorValues } from "../profile/editing/profile-editor";
+import type { ProfileEditorValues } from "../../profile/editing/profile-editor";
 
 import {
   ProfileBasicsFields,
   ProfileMorePersonalDetailsSection,
-} from "../profile/basics/profile-basics-fields";
+} from "../../profile/basics/profile-basics-fields";
 
 export function ProfileSetupEssentialsStep(props: {
   profileForm: UseFormReturn<ProfileEditorValues>;

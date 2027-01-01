@@ -1,4 +1,4 @@
-import { fullCountryName } from "../profile/basics/country-name";
+import { fullCountryName } from "../../profile/basics/country-name";
 
 import { useId } from "react";
 import { cn } from "@renderer/lib/cn";
@@ -10,16 +10,16 @@ import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 
 import { FieldLabel } from "@renderer/components/ui/field";
 
-import { joinListInput, parseListInput } from "../shared/job-finder-utils";
-import type { BooleanSelectValue } from "../shared/job-finder-types";
-import type { ProfileEditorValues } from "../profile/editing/profile-editor";
-import { ProfileTextarea } from "../shared/fields/profile-form-primitives";
+import { joinListInput, parseListInput } from "../../shared/job-finder-utils";
+import type { BooleanSelectValue } from "../../shared/job-finder-types";
+import type { ProfileEditorValues } from "../../profile/editing/profile-editor";
+import { ProfileTextarea } from "../../shared/fields/profile-form-primitives";
 
-import { ProfileListEditor } from "../profile/background/profile-list-editor";
+import { ProfileListEditor } from "../../profile/background/profile-list-editor";
 import {
   PROFILE_WORK_CONSTRAINT_COPY,
   workAuthorizationInOwnWordsExample,
-} from "../profile/preferences/profile-work-constraints-copy";
+} from "../../profile/preferences/profile-work-constraints-copy";
 
 import { SETUP_BLOCK_CLASS } from "./setup-target-block";
 /** "United States, Germany" and "United States; Germany" are two countries. */

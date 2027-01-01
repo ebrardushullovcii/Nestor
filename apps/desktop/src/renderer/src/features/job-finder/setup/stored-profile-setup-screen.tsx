@@ -14,8 +14,8 @@ import { useStoredProfile } from "../profile/use-stored-profile";
 import { useStoredSettings } from "../shared/use-stored-settings";
 import { useProfileWorkflow } from "../profile/use-profile-workflow";
 
-import { useStoredSetupStep } from "./use-stored-setup-step";
-import { bindStoredSetupStepSave } from "./save-stored-setup-step";
+import { useStoredSetupStep } from "./drafts/use-stored-setup-step";
+import { bindStoredSetupStepSave } from "./drafts/save-stored-setup-step";
 import { GuidedSetupLoadError } from "./guided-setup-load-error";
 
 const IMPORT_GUARD =

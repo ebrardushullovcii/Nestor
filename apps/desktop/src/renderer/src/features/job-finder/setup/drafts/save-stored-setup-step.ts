@@ -1,4 +1,4 @@
-import type { ProfileSetupScreenProps } from "./profile-setup-props";
+import type { ProfileSetupScreenProps } from "../profile-setup-props";
 import type {
   CandidateProfile,
   JobSearchPreferences,
@@ -6,21 +6,21 @@ import type {
   ResumeApplicationMode,
 } from "@nestor/contracts";
 import type { useToast } from "@renderer/components/ui/toast";
-import { describeFailure } from "../shared/notices/describe-failure";
+import { describeFailure } from "../../shared/notices/describe-failure";
 
-import { requestFirstSearch } from "../shared/navigation/first-search";
+import { requestFirstSearch } from "../../shared/navigation/first-search";
 
-import { profileEdits } from "../profile/editing/profile-edits";
+import { profileEdits } from "../../profile/editing/profile-edits";
 import {
   hasProfileEdits,
   nextSetupState,
   setupStepDestination,
   type SetupStepOptions,
-} from "../profile/setup/guided-setup";
+} from "../../profile/setup/guided-setup";
 
-import type { useStoredProfile } from "../profile/use-stored-profile";
-import type { useStoredSettings } from "../shared/use-stored-settings";
-import type { useProfileWorkflow } from "../profile/use-profile-workflow";
+import type { useStoredProfile } from "../../profile/use-stored-profile";
+import type { useStoredSettings } from "../../shared/use-stored-settings";
+import type { useProfileWorkflow } from "../../profile/use-profile-workflow";
 
 import type { ProfileSetupState } from "@nestor/contracts";
 

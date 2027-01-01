@@ -8,16 +8,16 @@ import {
   CardTitle,
 } from "@renderer/components/ui/card";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
-import { JOB_FINDER_REVEAL_SCROLL_MARGIN_CLASSES } from "../profile/editing/job-finder-scroll-reveal";
-import type { ProfileEditorValues } from "../profile/editing/profile-editor";
-import type { ProfileBackgroundArrays } from "../profile/basics/profile-field-array-types";
+import { JOB_FINDER_REVEAL_SCROLL_MARGIN_CLASSES } from "../../profile/editing/job-finder-scroll-reveal";
+import type { ProfileEditorValues } from "../../profile/editing/profile-editor";
+import type { ProfileBackgroundArrays } from "../../profile/basics/profile-field-array-types";
 import {
   ProfileAutoGrowTextarea,
   ProfileInput,
-} from "../shared/fields/profile-form-primitives";
-import { ProfileOptionalSection } from "../profile/background/profile-optional-section";
+} from "../../shared/fields/profile-form-primitives";
+import { ProfileOptionalSection } from "../../profile/background/profile-optional-section";
 
-import { PreferredApplicationLinksField } from "../profile/preferences/preferred-application-links-field";
+import { PreferredApplicationLinksField } from "../../profile/preferences/preferred-application-links-field";
 import { SetupProofBank } from "./setup-proof-bank";
 
 const PROFILE_SETUP_REVEAL_SCROLL_MARGIN_CLASS_NAME = Object.values(

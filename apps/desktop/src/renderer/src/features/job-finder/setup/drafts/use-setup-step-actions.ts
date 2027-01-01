@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { type ResumeApplicationMode } from "@nestor/contracts";
 
-import { useProfileSetupForms } from "./profile-setup-screen-hooks";
-import { useProfileSetupScreenActions } from "./profile-setup-screen-actions";
-import { focusProfileSetupStepHeading } from "./profile-setup-step-focus";
+import { useProfileSetupForms } from "../profile-setup-screen-hooks";
+import { useProfileSetupScreenActions } from "../profile-setup-screen-actions";
+import { focusProfileSetupStepHeading } from "../step-editor/profile-setup-step-focus";
 
-import type { ProfileSetupScreenProps } from "./profile-setup-props";
+import type { ProfileSetupScreenProps } from "../profile-setup-props";
 export function useSetupStepActions(props: ProfileSetupScreenProps) {
   const defaultResumeApplicationMode: ResumeApplicationMode =
     "tailored_per_job";

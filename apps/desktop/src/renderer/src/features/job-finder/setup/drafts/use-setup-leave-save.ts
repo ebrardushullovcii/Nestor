@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { ProfileSetupStep } from "@nestor/contracts";
-import type { ProfileSetupScreenProps } from "./profile-setup-props";
-import type { useProfileSetupScreenActions } from "./profile-setup-screen-actions";
+import type { ProfileSetupScreenProps } from "../profile-setup-props";
+import type { useProfileSetupScreenActions } from "../profile-setup-screen-actions";
 
 export function useSetupLeaveSave({
   currentStep,

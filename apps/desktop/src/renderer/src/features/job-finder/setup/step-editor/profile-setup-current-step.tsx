@@ -1,8 +1,8 @@
 import { ProfileSetupStepEditor } from "./profile-setup-step-editor";
 
-import type { ProfileSetupScreenProps } from "./profile-setup-props";
-import type { useSetupStepActions } from "./use-setup-step-actions";
-import type { useSetupImportStatus } from "./use-setup-import-status";
+import type { ProfileSetupScreenProps } from "../profile-setup-props";
+import type { useSetupStepActions } from "../drafts/use-setup-step-actions";
+import type { useSetupImportStatus } from "../import-review/use-setup-import-status";
 
 export function ProfileSetupCurrentStep({
   props,

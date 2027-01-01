@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { buildProfileSetupPayload } from "./build-setup-profile-payload";
-import { useSetupReviewFocus } from "./use-setup-review-focus";
+import { buildProfileSetupPayload } from "./drafts/build-setup-profile-payload";
+import { useSetupReviewFocus } from "./import-review/use-setup-review-focus";
 import type {
   CandidateProfile,
   JobSearchPreferences,

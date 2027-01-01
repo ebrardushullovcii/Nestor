@@ -11,22 +11,22 @@ import type { UseFieldArrayReturn, UseFormReturn } from "react-hook-form";
 import {
   type ProfileEditorValues,
   type SearchPreferencesEditorValues,
-} from "../profile/editing/profile-editor";
+} from "../../profile/editing/profile-editor";
 import type {
   ProfileBackgroundArrays,
   ProfileFieldArrayKeyName,
-} from "../profile/basics/profile-field-array-types";
-import { ProfileBackgroundTab } from "../profile/background/profile-background-tab";
-import { ProfileExperienceTab } from "../profile/background/profile-experience-tab";
-import { getNextProfileSetupStep } from "../profile/setup/profile-setup-steps";
+} from "../../profile/basics/profile-field-array-types";
+import { ProfileBackgroundTab } from "../../profile/background/profile-background-tab";
+import { ProfileExperienceTab } from "../../profile/background/profile-experience-tab";
+import { getNextProfileSetupStep } from "../../profile/setup/profile-setup-steps";
 import { ProfileSetupEssentialsStep } from "./profile-setup-essentials-step";
-import { ProfileSetupImportStep } from "./profile-setup-import-step";
+import { ProfileSetupImportStep } from "../import-review/profile-setup-import-step";
 import { ProfileSetupTargetingStep } from "./profile-setup-targeting-step";
 import { ProfileSetupExtrasStep } from "./profile-setup-step-sections-extra";
 import {
   getReviewItemFormRecordId,
   type ProfileSetupReviewItemDisplay,
-} from "../profile/setup/profile-setup-screen-helpers";
+} from "../../profile/setup/profile-setup-screen-helpers";
 
 export function ProfileSetupStepEditor(props: {
   backgroundArrays: ProfileBackgroundArrays;

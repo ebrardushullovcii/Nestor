@@ -1,14 +1,14 @@
 import { canRetrySavedResumeImport } from "@nestor/contracts";
-import { getRunningResumeImportProgress } from "../profile/resume/profile-resume-panel-utils";
+import { getRunningResumeImportProgress } from "../../profile/resume/profile-resume-panel-utils";
 
 import { RESUME_IMPORT_INTERRUPTED_MESSAGE } from "@nestor/contracts";
 
 import { isInterruptedResumeImport } from "./profile-setup-import-notice";
 
 import { getUnreadImportSetupSteps } from "./profile-setup-import-sections";
-import { useAiAccountRefusals } from "../shared/notices/use-ai-account-needs";
+import { useAiAccountRefusals } from "../../shared/notices/use-ai-account-needs";
 
-import type { ProfileSetupScreenProps } from "./profile-setup-props";
+import type { ProfileSetupScreenProps } from "../profile-setup-props";
 export function useSetupImportStatus(
   props: Pick<
     ProfileSetupScreenProps,

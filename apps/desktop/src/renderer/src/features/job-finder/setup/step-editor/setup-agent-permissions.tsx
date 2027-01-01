@@ -4,12 +4,12 @@ import {
   browserAgentPermissionsOf,
   type BrowserAgentPermissions,
 } from "@nestor/contracts";
-import { useStoredSettings } from "../shared/use-stored-settings";
+import { useStoredSettings } from "../../shared/use-stored-settings";
 import {
   GoogleSignInBrowserAction,
   browserPermissionChoices,
-} from "../settings/ai/settings-ai-behavior-section";
-import { ToggleField } from "../shared/fields/toggle-field";
+} from "../../settings/ai/settings-ai-behavior-section";
+import { ToggleField } from "../../shared/fields/toggle-field";
 
 /**
  * What the agent may do on its own, shown once during setup. A new profile

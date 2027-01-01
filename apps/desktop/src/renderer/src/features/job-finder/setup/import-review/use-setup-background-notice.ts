@@ -2,7 +2,7 @@ import {
   backgroundConflictNoticeMessage,
   backgroundMergedNoticeMessage,
   resolvedBackgroundMergeNotice,
-} from "../profile/editing/use-profile-form-notices";
+} from "../../profile/editing/use-profile-form-notices";
 import { useCallback, useRef, useState } from "react";
 
 type ProfileEditorSurface = "profile" | "preferences";

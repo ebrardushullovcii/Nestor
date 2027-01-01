@@ -1,8 +1,8 @@
-import { summarizeSavedSetupReviewValue } from "../profile/setup/profile-setup-screen-helpers";
-import { ProfileSetupReviewQueueCard } from "../profile/setup/profile-setup-screen-sections";
+import { summarizeSavedSetupReviewValue } from "../../profile/setup/profile-setup-screen-helpers";
+import { ProfileSetupReviewQueueCard } from "../../profile/setup/profile-setup-screen-sections";
 
-import type { ProfileSetupScreenProps } from "./profile-setup-props";
-import type { useSetupStepActions } from "./use-setup-step-actions";
+import type { ProfileSetupScreenProps } from "../profile-setup-props";
+import type { useSetupStepActions } from "../drafts/use-setup-step-actions";
 import type { useSetupImportStatus } from "./use-setup-import-status";
 
 const unsavedSetupReviewActionsMessage =
