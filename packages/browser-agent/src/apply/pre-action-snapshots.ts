@@ -8,7 +8,7 @@ import {
   type EmployerAuxiliaryPrePressResult,
   type EmployerAuxiliarySendSnapshot,
 } from "./employer-auxiliary-send";
-import { questionPrompt } from "./policy-executor";
+import { questionPrompt } from "./question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,

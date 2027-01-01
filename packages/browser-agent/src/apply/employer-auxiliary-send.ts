@@ -9,7 +9,7 @@ import {
   promoteAuxiliaryAttachmentForEmployer,
   type AuxiliaryTabFormState,
 } from "./auxiliary-tab-handoff";
-import { questionPrompt } from "./policy-executor";
+import { questionPrompt } from "./question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,

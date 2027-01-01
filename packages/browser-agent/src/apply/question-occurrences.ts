@@ -2,7 +2,7 @@ import {
   cleanFormQuestionPrompt,
   normalizeFormQuestionPrompt,
 } from "@nestor/contracts";
-import { questionPrompt } from "./policy-executor";
+import { questionPrompt } from "./question-text";
 import type { ApplyFormObservation } from "./types";
 
 /** Keep the first occurrence across resumptions; later equal wording is ambiguous. */

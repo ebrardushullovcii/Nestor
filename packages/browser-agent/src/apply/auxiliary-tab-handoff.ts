@@ -15,7 +15,7 @@ import {
   sanitizeUploadPageUrl,
 } from "./auxiliary-tab-attachments";
 import { screenKey } from "./form-replay";
-import { questionPrompt } from "./policy-executor";
+import { questionPrompt } from "./question-text";
 import { questionLabel } from "./question-text";
 import {
   isApplicantAnswerControl,

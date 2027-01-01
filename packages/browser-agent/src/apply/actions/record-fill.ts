@@ -1,5 +1,5 @@
 import { controlValueFingerprint } from "../form-facts";
-import type { ApplyExecutionOutcome } from "../policy-executor";
+import type { ApplyExecutionOutcome } from "./execution";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { DeferredFillRecord } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";

@@ -4,9 +4,9 @@ import {
   type CoverLetterPreference,
 } from "@nestor/contracts";
 import { DOCUMENT_PROSE_GUIDANCE } from "@nestor/core";
-import { applicationFacts } from "./application-facts";
-import { normalizeSignal } from "./control-classification";
-import type { ApplyAnswerSources, ApplyFormControl } from "./types";
+import { applicationFacts } from "../application-facts";
+import { normalizeSignal } from "../control-classification";
+import type { ApplyAnswerSources, ApplyFormControl } from "../types";
 
 export const APPLICATION_DOCUMENT_GROUNDING =
   "Focus on verified experience in the applicant record that is relevant to the role. Write in a single, unified candidate voice where the attached resume IS the candidate's own background: never contrast 'my profile' with 'my attached CV' or 'my resume', never mention resume tailoring, drafting, tailoring modes, or skill extensions, and never narrate how skills or experience were adapted from one document to another. Never assert a categorical negative, such as never having worked with a technology or not speaking a language, unless the applicant record explicitly states it. Mention explicit saved constraints such as remote work or location only when directly asked or strictly relevant to the role.";

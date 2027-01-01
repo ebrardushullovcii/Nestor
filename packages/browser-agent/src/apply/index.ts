@@ -8,6 +8,7 @@ export {
   type FormReplayPreparedLiveness,
   type FormReplayPreparedSnapshot,
 } from "./form-replay";
+
 export { explicitApplicationCountry } from "./concrete-answer-claims";
 export {
   APPLY_TOOL_NAMES,
@@ -17,6 +18,7 @@ export {
   type ApplyToolName,
   type ApplyProposalParse,
 } from "./apply-tools";
+
 export {
   applyObservationView,
   applyStepShape,
@@ -26,11 +28,13 @@ export {
   createApplyUserPrompt,
   describeObservation,
 } from "./apply-prompts";
+
 export {
   inferActionKind,
   inferQuestionKind,
   isControlAnswered,
 } from "./control-classification";
+
 export {
   APPLICATION_DOCUMENT_GROUNDING,
   buildCoverLetterRequest,
@@ -39,32 +43,37 @@ export {
   isCoverLetterControl,
   requiredLetterFileType,
   type CoverLetterRequest,
-} from "./cover-letter";
+} from "./documents/cover-letter";
+
 export {
   buildApplyFormObservation,
   createApplyPageHands,
   readStepPosition,
 } from "./page-hands";
+
+export { buildPendingQuestion } from "./needs-you/pending-question";
 export {
-  buildPendingQuestion,
   createApplyGuardState,
-  executeApplyProposal,
-  questionPrompt,
   type ApplyGuardState,
   type ApplyExecutionOutcome,
   type ApplyExecutorDeps,
-} from "./policy-executor";
+} from "./actions/execution";
+
+export { executeApplyProposal } from "./actions/execute-proposal";
+export { questionPrompt } from "./question-text";
 export {
   fileUploadProblems,
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
   type FileUploadProblem,
 } from "./form-facts";
+
 export {
   completeTaskLocalSignIn,
   selectObservedSignInAction,
   type TaskLocalCredentialReference,
 } from "./task-local-credentials";
+
 export type {
   ApplyActionKind,
   ApplyAgentConfig,

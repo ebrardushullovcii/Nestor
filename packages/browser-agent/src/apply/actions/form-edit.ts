@@ -1,5 +1,5 @@
 import { isSameAuxiliaryApplicationRoute } from "../auxiliary-tab-attachments";
-import type { ApplyExecutionOutcome } from "../policy-executor";
+import type { ApplyExecutionOutcome } from "./execution";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,

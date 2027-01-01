@@ -1,9 +1,6 @@
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
-import { buildCoverLetterRequest } from "../cover-letter";
-import {
-  approvedApplicationLetter,
-  letterFormControl,
-} from "../policy-executor";
+import { buildCoverLetterRequest } from "../documents/cover-letter";
+import { letterFormControl } from "../documents/application-letter";
 import type { ApplyRun } from "../run/apply-run";
 import { note } from "../run/run-records";
 import {
@@ -111,7 +108,7 @@ export function createWriteDocumentTool(run: ApplyRun): AgentLoopTool {
             ? controls[0]
             : undefined;
       const approvedText = control
-        ? approvedApplicationLetter(run.config, control)
+        ? run.config.sources.approvedLetterText
         : undefined;
       const created = await run.config.letters.provide({
         purpose,

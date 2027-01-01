@@ -14,7 +14,7 @@ import {
 import { expect, test } from "vitest";
 import { reviewFieldKey } from "./form-replay";
 import { buildApplyFormObservation } from "./page-hands";
-import { questionPrompt } from "./policy-executor";
+import { questionPrompt } from "./question-text";
 import {
   buildCanonicalProfileIdentity,
   isApplicantIdentityFieldLabel,

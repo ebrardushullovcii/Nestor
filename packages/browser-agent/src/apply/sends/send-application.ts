@@ -4,7 +4,8 @@ import {
   describeBrowserError,
   type ApplicationAfterPressObservation,
 } from "@nestor/contracts";
-import { type ApplyExecutionOutcome, questionPrompt } from "../policy-executor";
+import { type ApplyExecutionOutcome } from "../actions/execution";
+import { questionPrompt } from "../question-text";
 import { isApplicantAnswerControl } from "../step-receipts";
 import type {
   ApplyFormControl,

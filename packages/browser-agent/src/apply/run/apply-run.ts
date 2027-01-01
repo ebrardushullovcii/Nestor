@@ -28,7 +28,7 @@ import type {
   PrimarySendSnapshot,
 } from "../pre-action-snapshots";
 import { createFieldWriteLedger } from "../field-write-changes";
-import { createApplyGuardState } from "../policy-executor";
+import { createApplyGuardState } from "../actions/execution";
 import { createQuestionOccurrences } from "../question-occurrences";
 import { createStepReceiptTracker } from "../step-receipts";
 import type {

@@ -7,7 +7,7 @@ import {
 import { buildAuxiliaryAttachmentReceiptMeta } from "../auxiliary-tab-attachments";
 import { supersedeAuxiliarySlotOnUpload } from "../auxiliary-tab-handoff";
 import { countPositiveNonEditableFileMentionsBySurface } from "../form-facts";
-import type { ApplyExecutionOutcome } from "../policy-executor";
+import type { ApplyExecutionOutcome } from "./execution";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";

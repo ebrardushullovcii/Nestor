@@ -1,6 +1,6 @@
 import { recordBucketFilledWrite } from "../auxiliary-tab-handoff";
 import { controlValueFingerprint } from "../form-facts";
-import { questionPrompt } from "../policy-executor";
+import { questionPrompt } from "../question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,

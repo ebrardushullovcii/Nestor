@@ -5,7 +5,7 @@ import {
 } from "@nestor/contracts";
 import type { AgentLoopTurnEvent } from "@nestor/agent-runtime";
 import { screenKey } from "../form-replay";
-import type { ApplyExecutionOutcome } from "../policy-executor";
+import type { ApplyExecutionOutcome } from "../actions/execution";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 
 const isFieldWrite = (proposal: ApplyProposal) =>

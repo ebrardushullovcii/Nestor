@@ -8,7 +8,7 @@ import { describeBrowserError } from "@nestor/contracts";
 import { captureOwnBrowserAuxiliaryHandoff } from "../auxiliary-tab-handoff";
 import type { EmployerAuxiliaryPrePressResult } from "../employer-auxiliary-send";
 import type { PrimaryOutOfBandPrePress } from "../pre-action-snapshots";
-import { executeApplyProposal } from "../policy-executor";
+import { executeApplyProposal } from "../actions/execute-proposal";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { isSafeReviewEntry } from "../form-state/review-answers";
@@ -227,23 +227,17 @@ export async function finishApplication(
       return { kind: "ok", status: "failed", content: error };
     }
   }
-  const outcome = await executeApplyProposal(
-    proposal,
-    before?.signature ?? "",
-    {
-      config:
-        proposalSignal === run.config.signal
-          ? run.config
-          : { ...run.config, signal: proposalSignal },
-      now: run.now,
-      guardState: run.guardState,
-      storeContextPart: (...args) => storeContextPart(run, ...args),
-      ...(before ? { seenObservation: before } : {}),
-      ...(toolContext?.onProgress
-        ? { onProgress: toolContext.onProgress }
-        : {}),
-    },
-  );
+  const outcome = await executeApplyProposal(proposal, {
+    config:
+      proposalSignal === run.config.signal
+        ? run.config
+        : { ...run.config, signal: proposalSignal },
+    now: run.now,
+    guardState: run.guardState,
+    storeContextPart: (...args) => storeContextPart(run, ...args),
+    ...(before ? { seenObservation: before } : {}),
+    ...(toolContext?.onProgress ? { onProgress: toolContext.onProgress } : {}),
+  });
   if (outcome.kind === "finished") {
     await readHandedOptions(run, outcome.forPerson);
     const result = finish(

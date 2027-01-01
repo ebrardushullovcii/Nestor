@@ -1,7 +1,8 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
 import type { AuxiliaryTabFormState } from "../auxiliary-tab-handoff";
 import { questionLabel } from "../question-text";
-import { type ApplyExecutionOutcome, questionPrompt } from "../policy-executor";
+import { type ApplyExecutionOutcome } from "../actions/execution";
+import { questionPrompt } from "../question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,

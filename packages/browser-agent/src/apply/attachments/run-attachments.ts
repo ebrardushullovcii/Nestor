@@ -7,7 +7,7 @@ import {
   scopeConflictsWithPress,
 } from "../post-verification-attachments";
 import { recordAuxiliaryPostSendAttachmentInvalidation } from "../auxiliary-tab-handoff";
-import { questionPrompt } from "../policy-executor";
+import { questionPrompt } from "../question-text";
 import type { ApplyFormObservation } from "../types";
 import type { UploadAttemptRecord } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
@@ -18,7 +18,7 @@ import {
   observedVerificationForm,
 } from "../sends/verification-form";
 import { serializeApplicationData } from "../application-facts";
-import { isCoverLetterControl } from "../cover-letter";
+import { isCoverLetterControl } from "../documents/cover-letter";
 import { headingSignatureOf } from "./tracked-attachment";
 import { seedPriorUploadReceipts } from "./prior-uploads";
 

@@ -2,7 +2,7 @@ import { onProposalStart, onProposalOutcome } from "../timing/apply-clock";
 import { randomUUID } from "node:crypto";
 import type { AgentLoopToolOutcome } from "@nestor/agent-runtime";
 import { applyStepShape } from "../apply-prompts";
-import { executeApplyProposal } from "../policy-executor";
+import { executeApplyProposal } from "./execute-proposal";
 import type { ApplyProposal } from "../types";
 import type {
   UploadAttemptRecord,
@@ -88,7 +88,7 @@ export async function runProposal(
   // per-request counters are kept in this one place.
   onProposalStart(run.timingRecord, proposal);
   run.pageObservationFresh = false;
-  const outcome = await executeApplyProposal(proposal, before.signature, {
+  const outcome = await executeApplyProposal(proposal, {
     config:
       proposalSignal === run.config.signal
         ? run.config

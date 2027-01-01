@@ -4,7 +4,8 @@ import type {
   ApplyPersonRequest,
 } from "@nestor/contracts";
 import { reviewFieldKey } from "../form-replay";
-import { buildPendingQuestion, questionPrompt } from "../policy-executor";
+import { buildPendingQuestion } from "./pending-question";
+import { questionPrompt } from "../question-text";
 import type { ApplyRun } from "../run/apply-run";
 import type { ApplyFormControl } from "../types";
 import {
