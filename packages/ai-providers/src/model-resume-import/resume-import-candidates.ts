@@ -83,66 +83,28 @@ export function normalizeTarget(
   };
 }
 
-/** Private model-wire form. The stored candidate schema stays unchanged. */
-function expandCompactCandidate(
-  value: unknown,
+/** The source text a model cites by block id, copied verbatim. */
+function citedBlockText(
+  sourceBlockIds: readonly string[],
   blocks: readonly { id: string; text: string }[],
-): unknown {
-  if (!Array.isArray(value)) return value;
-  if (value.length < 4 || value.length > 5) return undefined;
-  const [targetValue, canonical, rawIds, confidence, extra] =
-    value as unknown[];
-  const target = normalizeTarget(targetValue);
-  if (
-    !target ||
-    !Array.isArray(rawIds) ||
-    !rawIds.every(
-      (id): id is string => typeof id === "string" && id.length > 0,
-    ) ||
-    typeof confidence !== "number" ||
-    !Number.isFinite(confidence) ||
-    confidence < 0 ||
-    confidence > 1 ||
-    (extra !== undefined &&
-      (!extra || typeof extra !== "object" || Array.isArray(extra)))
-  )
-    return undefined;
-  const metadata = (extra ?? {}) as Record<string, unknown>;
-  const sourceBlockIds = [...new Set(rawIds)];
+): string | null {
   const byId = new Map(blocks.map((block) => [block.id, block.text]));
-  if (sourceBlockIds.some((id) => !byId.has(id))) return undefined;
-  const explicitQuote =
-    typeof metadata.evidenceText === "string" && metadata.evidenceText.trim()
-      ? metadata.evidenceText
-      : null;
-  if (!sourceBlockIds.length && !explicitQuote) return undefined;
-  const labelKey = target.key === "record" ? target.section : target.key;
-  const label = labelKey
+  const text = sourceBlockIds.flatMap((id) => byId.get(id) ?? []).join("\n");
+  return text || null;
+}
+
+function candidateLabel(target: ResumeImportFieldCandidateDraft["target"]) {
+  const words = (target.key === "record" ? target.section : target.key)
     .replace(/([a-z])([A-Z])/gu, "$1 $2")
     .replace(/_/gu, " ")
     .toLowerCase();
-  return {
-    ...metadata,
-    target,
-    value: canonical,
-    label:
-      typeof metadata.label === "string"
-        ? metadata.label
-        : label[0]!.toUpperCase() + label.slice(1),
-    confidence,
-    sourceBlockIds,
-    // Source text is bookkeeping: copy the model-cited blocks verbatim,
-    // without parsing their meaning or inventing any candidate value.
-    evidenceText:
-      explicitQuote ?? sourceBlockIds.map((id) => byId.get(id)!).join("\n"),
-  };
+  return words[0]!.toUpperCase() + words.slice(1);
 }
 
 export function normalizeCandidate(
-  raw: unknown,
+  value: unknown,
   blocks: readonly { id: string; text: string }[],
 ): ResumeImportFieldCandidateDraft | undefined {
-  const value = expandCompactCandidate(raw, blocks);
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
   }
@@ -160,7 +122,8 @@ export function normalizeCandidate(
       ? "Links to include in applications"
       : typeof record.label === "string" && record.label.trim()
         ? record.label.trim()
-        : `${target.section}.${target.key}${target.recordId ? `.${target.recordId}` : ""}`;
+        : candidateLabel(target);
+  const sourceBlockIds = [...new Set(toStringArray(record.sourceBlockIds))];
   const confidence = normalizeConfidence(record.confidence) ?? 0.5;
 
   return {
@@ -171,8 +134,10 @@ export function normalizeCandidate(
     valuePreview:
       typeof record.valuePreview === "string" ? record.valuePreview : null,
     evidenceText:
-      typeof record.evidenceText === "string" ? record.evidenceText : null,
-    sourceBlockIds: toStringArray(record.sourceBlockIds),
+      typeof record.evidenceText === "string" && record.evidenceText.trim()
+        ? record.evidenceText
+        : citedBlockText(sourceBlockIds, blocks),
+    sourceBlockIds,
     confidence,
     confidenceBreakdown: null,
     notes: toStringArray(record.notes),

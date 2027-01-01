@@ -392,7 +392,7 @@ async function loadWorkspaceModules() {
       "/packages/ai-providers/src/index.ts",
     );
     const aiTransport = await vite.ssrLoadModule(
-      "/packages/ai-providers/src/transport/model-payload-normalization.ts",
+      "/packages/ai-providers/src/transport/model-route-options.ts",
     );
     const browserAgent = await vite.ssrLoadModule(
       "/packages/browser-agent/src/index.ts",
@@ -422,11 +422,8 @@ async function loadWorkspaceModules() {
           aiProviders.createDeterministicJobFinderAiClient,
         createOpenAiCompatibleJobFinderAiClient:
           aiProviders.createOpenAiCompatibleJobFinderAiClient,
-        parseModelApiMode:
-          aiProviders.parseModelApiMode ?? aiTransport.parseModelApiMode,
-        parseModelReasoningEffort:
-          aiProviders.parseModelReasoningEffort ??
-          aiTransport.parseModelReasoningEffort,
+        parseModelApiMode: aiTransport.parseModelApiMode,
+        parseModelReasoningEffort: aiTransport.parseModelReasoningEffort,
         createApplyPageHands: browserAgent.createApplyPageHands,
         isControlAnswered: browserAgent.isControlAnswered,
         createBrowserAgentRuntime: browserRuntime.createBrowserAgentRuntime,
@@ -1470,6 +1467,9 @@ async function runScenario({
       resumeBytes,
       resumeMeta,
     );
+    // Only this setting makes a missing currency figure the person's to give.
+    if (scenarioId === "eur-only-missing-inr")
+      seed.settings.convertSalaryCurrency = false;
     await writeFile(storagePath, resumeBytes);
     mods.createProfileStore(jobs).replace(seed.profile);
 
@@ -1730,18 +1730,22 @@ async function runScenario({
       throw errors[0];
     }
 
-    // Inspect INR input directly on the still-open page for EUR-only isolation.
+    // Inspect the INR input while its page is open. Nestor closes the tab of an
+    // application that only waits for an answer, which can happen mid-read.
     let inrFieldState = null;
     if (scenarioId === "eur-only-missing-inr") {
       const openPage = context.pages().find((p) => p.url() === url);
-      if (openPage) {
-        inrFieldState = {
-          value: await openPage.locator("#annualINRLacs").inputValue(),
-          edited: await openPage
-            .locator("#annualINRLacs")
-            .getAttribute("data-edited"),
-        };
-      }
+      inrFieldState =
+        (await openPage
+          ?.locator("#annualINRLacs")
+          .evaluate((node) => ({
+            value: node.value,
+            edited: node.getAttribute("data-edited"),
+          }))
+          .catch((error) => {
+            if (openPage.isClosed()) return null;
+            throw error;
+          })) ?? null;
     }
 
     const auditPath = meta.auditPath ?? "/multi-ats/audit";
