@@ -1,6 +1,9 @@
 import { cn } from "@renderer/lib/cn";
-import { useContext, useEffect, useMemo, useRef } from "react";
-import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
+import { useContext, useEffect, useMemo, useRef, type RefObject } from "react";
+import {
+  KeptRouteVisibilityContext,
+  useEffectWhileKeptRouteShown,
+} from "../shared/layout/kept-route-visibility";
 import type { ListPaneProps } from "./list-pane-props";
 import { ListReadError } from "./status/list-read-error";
 import { ListModeContext } from "./rows/list-row-press";
@@ -9,7 +12,7 @@ import { isSelecting } from "./selection/list-selection";
 import { ListStatusBar, useListStatus } from "./status/list-status-bar";
 import { useDrawnRows } from "./rows/use-drawn-rows";
 import { useListAnchor } from "./windowing/use-list-anchor";
-import { useListPagination } from "./windowing/use-list-pagination";
+
 import { useListReveal } from "./windowing/use-list-reveal";
 import { useListBarFocus, useListRowFocus } from "./rows/use-list-row-focus";
 import { useListWindow } from "./windowing/use-list-window";
@@ -160,4 +163,23 @@ export function ListPane<Row extends { id: number }>(
       </section>
     </ListModeContext.Provider>
   );
+}
+
+function useListPagination<Row extends { id: number }>(
+  props: ListPaneProps<Row>,
+  sentinel: RefObject<HTMLDivElement | null>,
+) {
+  const { hasMore, onLoadMore } = props;
+  useEffectWhileKeptRouteShown(() => {
+    const node = sentinel.current;
+    if (!node || !hasMore) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) onLoadMore();
+      },
+      { rootMargin: "600px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore, onLoadMore, props.rows.length]);
 }

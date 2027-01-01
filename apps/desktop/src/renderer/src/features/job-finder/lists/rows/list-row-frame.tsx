@@ -15,7 +15,6 @@ import { ListRowCheck } from "./list-row-check";
 import type { ListRowState } from "./list-row-placement";
 import { listRowPlacement } from "./list-row-placement";
 import { useRowPress } from "./list-row-press";
-import { rowName } from "./row-name";
 
 /**
  * A row's left padding: 16px, and 44px in select mode so the tick box has
@@ -217,3 +216,33 @@ export const ListRowFrame = memo(function ListRowFrame(
     </li>
   );
 });
+
+/**
+ * A row's accessible name from its data, parts joined by ", ": "Senior
+ * Frontend Engineer, 92, Strong fit, Pine Ledger Co, Berlin, Remote, Strong
+ * React and TypeScript match, today". The meta's "·" separators become
+ * commas; nothing drawn (a cut place, a hidden age) changes it.
+ */
+function rowName(parts: {
+  title: string;
+  badge?: string | null | undefined;
+  meta?: string | null | undefined;
+  reason?: string | null | undefined;
+  status?: string | null | undefined;
+  trailing?: string | null | undefined;
+}): string {
+  return (
+    [
+      parts.title,
+      parts.badge,
+      ...(parts.meta ?? "").split(/\s*·\s*/u),
+      parts.reason,
+      parts.status,
+      parts.trailing,
+    ]
+      // A part's own closing full stop would read ".," before the next one.
+      .map((part) => part?.trim().replace(/\.+$/u, ""))
+      .filter(Boolean)
+      .join(", ")
+  );
+}
