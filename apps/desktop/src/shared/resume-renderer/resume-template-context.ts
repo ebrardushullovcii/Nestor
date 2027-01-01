@@ -4,6 +4,7 @@ import type { SectionCatalog } from "./resume-section-catalog";
 import { escapeHtml } from "./resume-markup";
 import { renderSection, renderInlineSection } from "./resume-sections";
 import {
+  type SkillGroup,
   renderSkillMatrixSection,
   renderSkillGroups,
 } from "./resume-skill-sections";
@@ -16,12 +17,6 @@ export interface TemplateLayout {
   headerMarkup: string;
   bodyContent: string;
 }
-
-export type SkillGroup = {
-  label?: string;
-  values: ReadonlyArray<{ id: string; text: string }>;
-  sectionId?: string | null;
-};
 
 export interface TemplateRenderContext {
   renderDocument: ResumeRenderDocument;

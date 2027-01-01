@@ -1,4 +1,4 @@
-import type { ResumeRenderHtmlOptions, RenderMode } from "./resume-markup";
+import type { RenderMode } from "./resume-markup";
 
 /** Clusters that close the opening band of a template with their own rule. */
 const ruledIntroClusters = [
@@ -70,7 +70,6 @@ const printEntryRule =
 export function renderResumePageStyles(
   fontFamily: string,
   mode: RenderMode,
-  catalogLayout: NonNullable<ResumeRenderHtmlOptions["catalogLayout"]>,
 ): string {
   return `
     @page {

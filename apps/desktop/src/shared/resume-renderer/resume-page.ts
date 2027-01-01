@@ -25,7 +25,7 @@ export function renderResumeTemplateHtml(
     mode,
   });
   const templateDefinition = getLocalResumeTemplateDefinition(input.templateId);
-  const sharedStyles = renderResumePageStyles(fontFamily, mode, catalogLayout);
+  const sharedStyles = renderResumePageStyles(fontFamily, mode);
 
   const articleMarkup = `<article class="${layout.pageClassName} ${layout.templateClassName}" data-ats-safe="true">
       ${layout.headerMarkup}

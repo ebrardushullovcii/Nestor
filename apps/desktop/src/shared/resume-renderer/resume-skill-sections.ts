@@ -10,7 +10,11 @@ import {
 import { renderStructuredSection } from "./resume-sections";
 
 import type { SectionCatalog } from "./resume-section-catalog";
-import type { SkillGroup } from "./resume-template-context";
+export type SkillGroup = {
+  label?: string;
+  values: ReadonlyArray<{ id: string; text: string }>;
+  sectionId?: string | null;
+};
 
 export function renderSkillMatrixSection(input: {
   title: string;
