@@ -50,12 +50,27 @@ export function syncFitContext(
         before?.scoring_fingerprint === legacy.scoringFingerprint,
     );
   const scorerChanged = !onlySavedAnswers && sameScoringInputs;
+  // The same facts under an older fingerprint format: the saved scores stand.
+  const sameFacts = legacyContexts.some(
+    (legacy) =>
+      before?.fingerprint === legacy.fingerprint &&
+      scoringFingerprint === legacy.scoringFingerprint,
+  );
   sql(`INSERT INTO fit_context(id,fingerprint,scoring_fingerprint) VALUES (1,?,?)
     ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint,
     scoring_fingerprint=excluded.scoring_fingerprint`).run(
     fingerprint,
     scoringFingerprint,
   );
+  if (before && sameFacts) {
+    sql(`UPDATE job_details
+      SET fit_json=json_set(fit_json, '$.contextFingerprint', ?)
+      WHERE json_extract(fit_json, '$.contextFingerprint')=?`).run(
+      fingerprint,
+      before.fingerprint,
+    );
+    return false;
+  }
   // Jobs past `found` (`shortlisted`, `resume`, `applied`) or holding an active/open
   // application stay locked against automatic re-scoring so mid-lifecycle scores
   // never drift.
