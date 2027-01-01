@@ -12,6 +12,7 @@ import {
   sameProofPoint,
   toCandidateListValues,
 } from "./resume-import-common";
+import { recordFieldText } from "../adjudication/resume-import-candidate-targets";
 import { hasExplicitUserDecision } from "./resume-import-concurrent-edits";
 import {
   isListTarget,
@@ -40,14 +41,6 @@ function settledOnPreviousImport(
     candidate.resolutionReason === "already_matches_workspace_value" ||
     candidate.resolutionReason === UNCHANGED_SOURCE_ALREADY_IMPORTED_REASON
   );
-}
-
-function recordFieldText(value: unknown, key: string): string {
-  if (!isObject(value)) {
-    return "";
-  }
-  const field = value[key];
-  return typeof field === "string" ? normalizeText(field) : "";
 }
 
 function recordStillSavedInProfile(

@@ -1,11 +1,5 @@
 import { normalizeText } from "../../shared/job-finder-text-and-ids";
 
-export function isObjectRecord(
-  value: unknown,
-): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 export function normalizeRecordText(value: unknown): string {
   return typeof value === "string" ? normalizeText(value) : "";
 }

@@ -105,10 +105,6 @@ export function withRuleReaderMarkers(
     : candidates;
 }
 
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function normalizeInlineText(value: unknown): string {
   return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
 }
@@ -121,7 +117,7 @@ export function promoteEducationScalarCandidates(
     (candidate) =>
       candidate.target.section === "education" &&
       candidate.target.key !== "record" &&
-      !isObjectRecord(candidate.value),
+      !isObject(candidate.value),
   );
 
   for (const candidate of candidates) {

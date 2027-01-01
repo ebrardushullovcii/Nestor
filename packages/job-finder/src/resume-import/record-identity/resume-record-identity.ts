@@ -1,3 +1,4 @@
+import { isObject } from "../field-evidence/resume-import-text-values";
 import { splitRoleTitleAndEmployer } from "./resume-role-title";
 
 import {
@@ -5,7 +6,6 @@ import {
   normalizeRecordEndDate,
 } from "./resume-record-dates";
 import {
-  isObjectRecord,
   normalizeRecordText,
   fieldsCompatible,
   fieldsMatch,
@@ -21,7 +21,7 @@ export function areEquivalentCertificationReadings(
   left: unknown,
   right: unknown,
 ): boolean {
-  if (!isObjectRecord(left) || !isObjectRecord(right)) return false;
+  if (!isObject(left) || !isObject(right)) return false;
   const name = (record: Record<string, unknown>) =>
     normalizeRecordText(
       typeof record.name === "string"
@@ -80,7 +80,7 @@ export function areEquivalentExperienceRecords(
   left: unknown,
   right: unknown,
 ): boolean {
-  if (!isObjectRecord(left) || !isObjectRecord(right)) {
+  if (!isObject(left) || !isObject(right)) {
     return false;
   }
 
@@ -157,7 +157,7 @@ export function areEquivalentExperienceRecords(
 }
 
 export function scoreExperienceRecordCompleteness(value: unknown): number {
-  if (!isObjectRecord(value)) {
+  if (!isObject(value)) {
     return 0;
   }
 

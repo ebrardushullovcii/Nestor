@@ -1,6 +1,6 @@
+import { isObject } from "./resume-import-text-values";
 import { normalizeRecordDate } from "../record-identity/resume-record-dates";
 import {
-  isObjectRecord,
   normalizeRecordText,
   fieldsMatch,
   fieldsCompatible,
@@ -12,7 +12,7 @@ export function areEquivalentEducationRecords(
   right: unknown,
   sharedSourceEntry = false,
 ): boolean {
-  if (!isObjectRecord(left) || !isObjectRecord(right)) {
+  if (!isObject(left) || !isObject(right)) {
     return false;
   }
 
@@ -101,7 +101,7 @@ export function areEquivalentEducationRecords(
 }
 
 export function scoreEducationRecordCompleteness(value: unknown): number {
-  if (!isObjectRecord(value)) {
+  if (!isObject(value)) {
     return 0;
   }
 
