@@ -1,19 +1,12 @@
 export {
-  requestMentionsAlias,
-  buildFieldPatchGroup,
   buildGenericExplicitFieldPatchGroupsFromDescriptors,
 } from "./profile-field-edits/profile-field-patch-groups";
 export {
-  type PatchApplyMode,
   type PatchOperationName,
-  type ReviewDomain,
   type FieldDescriptor,
 } from "./profile-field-edits/profile-field-values";
 
 export {
-  uniqueNonEmpty,
-  parseStringList,
-  requestLooksLikeClear,
   parseNullableText,
   parseRequiredText,
   parseNullableList,

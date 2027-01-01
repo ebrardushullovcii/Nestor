@@ -24,7 +24,7 @@ export function parseModelReasoningEffort(
  * Work that can select its own reasoning effort. An unnamed task uses the
  * client's agent effort.
  */
-export const modelReasoningTasks = [
+const modelReasoningTasks = [
   "resume_writer",
   "resume_import",
   "listing_read",
@@ -72,7 +72,7 @@ const DEEPSEEK_TASK_REASONING_EFFORT_DEFAULTS: Partial<
   listing_screen: "low",
 };
 
-export function isDeepSeekModel(model: string | undefined): boolean {
+function isDeepSeekModel(model: string | undefined): boolean {
   return (model ?? "").trim().toLowerCase().includes("deepseek");
 }
 

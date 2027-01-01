@@ -18,8 +18,6 @@ export {
 export {
   normalizeModelPayload,
   extractModelJsonFromPayload,
-  parseModelJsonResponse,
-  parseResponsePayload,
 } from "./transport/model-payload-normalization";
 
 export { buildModelRequestBody } from "./transport/model-request-body";
@@ -27,12 +25,8 @@ export { buildModelRequestBody } from "./transport/model-request-body";
 export {
   parseModelApiMode,
   parseModelReasoningEffort,
-  modelReasoningTasks,
   type ModelReasoningTask,
-  isDeepSeekModel,
   resolveTaskReasoningEffortsFromEnvironment,
   resolveModelContextWindowTokens,
   buildModelUrl,
-  buildChatCompletionsUrl,
-  buildAudioTranscriptionsUrl,
 } from "./transport/model-route-options";

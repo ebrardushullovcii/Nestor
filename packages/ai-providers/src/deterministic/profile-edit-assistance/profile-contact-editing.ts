@@ -106,7 +106,7 @@ export function looksLikeExplicitAnswer(request: string): boolean {
   );
 }
 
-export function sanitizeDerivedDetail(
+function sanitizeDerivedDetail(
   value: string | null | undefined,
 ): string | null {
   return trimNonEmptyString(value);

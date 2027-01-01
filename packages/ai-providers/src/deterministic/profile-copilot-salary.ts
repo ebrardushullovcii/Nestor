@@ -1,5 +1,4 @@
 export {
-  SALARY_PERIOD_AMBIGUITY_FLOOR,
   type SalaryCommand,
   detectSalaryInterval,
   detectSalaryCurrency,

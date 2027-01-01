@@ -8,7 +8,7 @@ import type {
   ModelUsagePayload,
 } from "../transport/model-protocol-payloads";
 
-export class ModelRefusalError extends Error {
+class ModelRefusalError extends Error {
   readonly category: string | null;
 
   constructor(category: string | null, explanation: string | null) {

@@ -2,7 +2,6 @@ export {
   JOB_FIT_JUDGING_BATCH_SIZE,
   buildFitVerdictContext,
   buildJobFitAssessmentPayload,
-  buildJobFitJudgingPayload,
   buildJobFitJudgingRequest,
 } from "./fit-assessment/fit-model-request";
 

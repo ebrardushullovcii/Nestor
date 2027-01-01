@@ -2,8 +2,6 @@ export {
   createUniqueId,
   normalizeFactText,
   getMatchingResolutionStatus,
-  describeContext,
-  buildReviewSummary,
   buildNoChangeReply,
   findPendingRelevantReviewItem,
   findPendingRelevantReviewItems,
@@ -17,17 +15,14 @@ export {
   inferIdentityUrlField,
   formatIdentityFieldLabel,
   looksLikeExplicitAnswer,
-  sanitizeDerivedDetail,
   deriveRequestedDetail,
 } from "./profile-edit-assistance/profile-contact-editing";
 
 export {
-  normalizeCompanyName,
   parseIsoLikeMonth,
   formatDurationMonths,
   buildDateRangeLabel,
   findMentionedExperience,
-  extractTrailingInteger,
   detectRequestedYearsExperience,
 } from "./profile-edit-assistance/profile-experience-editing";
 

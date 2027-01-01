@@ -15,7 +15,7 @@ import {
  * staging a misleading yearly value. Amounts at or above the floor are treated
  * as plausible annual figures when no period is stated.
  */
-export const SALARY_PERIOD_AMBIGUITY_FLOOR = 10_000;
+const SALARY_PERIOD_AMBIGUITY_FLOOR = 10_000;
 
 export type SalaryCommand =
   | { kind: "not_salary" }

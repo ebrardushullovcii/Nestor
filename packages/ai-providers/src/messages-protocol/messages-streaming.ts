@@ -59,7 +59,7 @@ function loadAnthropicSdk(): Promise<AnthropicSdkModule> {
 }
 
 /** The SDK takes the API root; the app's routes name `.../v1`. */
-export function messagesSdkBaseUrl(url: string): string {
+function messagesSdkBaseUrl(url: string): string {
   return url.replace(/\/v1\/messages\/?$/u, "").replace(/\/+$/u, "");
 }
 

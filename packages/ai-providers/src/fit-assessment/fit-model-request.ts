@@ -100,7 +100,7 @@ export function buildJobFitAssessmentPayload(
   };
 }
 
-export function buildJobFitJudgingPayload(
+function buildJobFitJudgingPayload(
   input: Omit<JudgeJobFitsInput, "signal"> & {
     postedWithin?: "week" | "month" | "any";
   },

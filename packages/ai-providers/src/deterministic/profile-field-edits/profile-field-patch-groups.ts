@@ -19,7 +19,7 @@ import {
 } from "./profile-command-spans";
 import { buildClausesFromSpans } from "./profile-command-clauses";
 
-export function requestMentionsAlias(
+function requestMentionsAlias(
   normalizedRequest: string,
   aliases: readonly string[],
 ): boolean {
@@ -41,7 +41,7 @@ function buildOperation(
   } as ProfileCopilotPatchGroup["operations"][number];
 }
 
-export function buildFieldPatchGroup<TValue>(
+function buildFieldPatchGroup<TValue>(
   input: ReviseCandidateProfileInput,
   descriptor: FieldDescriptor<TValue>,
   nextValue: TValue,

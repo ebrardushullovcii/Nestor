@@ -5,7 +5,7 @@ import {
 import type { ProfileCopilotPatchGroup } from "@nestor/contracts";
 import type { ReviseCandidateProfileInput } from "../../shared";
 
-export function uniqueNonEmpty(values: readonly string[]): string[] {
+function uniqueNonEmpty(values: readonly string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
 
@@ -24,7 +24,7 @@ export function uniqueNonEmpty(values: readonly string[]): string[] {
   return result;
 }
 
-export function parseStringList(detail: string): string[] {
+function parseStringList(detail: string): string[] {
   return uniqueNonEmpty(
     detail
       .replace(/\s+and\s+/gi, ",")
@@ -33,7 +33,7 @@ export function parseStringList(detail: string): string[] {
   );
 }
 
-export function requestLooksLikeClear(normalizedRequest: string): boolean {
+function requestLooksLikeClear(normalizedRequest: string): boolean {
   return /\b(clear|delete|remove|erase|reset|blank|empty)\b/.test(
     normalizedRequest,
   );

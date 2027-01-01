@@ -38,7 +38,7 @@ export function getMatchingResolutionStatus(
     : "edited";
 }
 
-export function describeContext(context: ProfileCopilotContext): string {
+function describeContext(context: ProfileCopilotContext): string {
   if (context.surface === "setup") {
     return `setup ${context.step.replaceAll("_", " ")}`;
   }
@@ -50,7 +50,7 @@ export function describeContext(context: ProfileCopilotContext): string {
   return "profile";
 }
 
-export function buildReviewSummary(
+function buildReviewSummary(
   input: ReviseCandidateProfileInput,
 ): string | null {
   const pending = input.relevantReviewItems.filter(

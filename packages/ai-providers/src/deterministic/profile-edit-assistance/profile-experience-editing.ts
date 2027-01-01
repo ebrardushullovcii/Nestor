@@ -6,7 +6,7 @@ import {
   looksLikeExplicitAnswer,
 } from "./profile-contact-editing";
 
-export function normalizeCompanyName(value: string | null | undefined): string {
+function normalizeCompanyName(value: string | null | undefined): string {
   return normalizeFactText(value).replace(/[^a-z0-9]/g, "");
 }
 
@@ -146,7 +146,7 @@ export function findMentionedExperience(input: ReviseCandidateProfileInput) {
   );
 }
 
-export function extractTrailingInteger(request: string): number | null {
+function extractTrailingInteger(request: string): number | null {
   const match = request.match(/(\d{1,2})(?:\+)?(?:[.!?])?\s*$/);
   const value = Number(match?.[1] ?? Number.NaN);
   return Number.isInteger(value) && value >= 0 ? value : null;
