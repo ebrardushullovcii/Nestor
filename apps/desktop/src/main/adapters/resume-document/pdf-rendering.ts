@@ -4,7 +4,7 @@ import { BrowserWindow } from "electron";
 
 export const DEFAULT_PDF_RENDER_CONCURRENCY = 2;
 
-export const MAX_PDF_RENDER_CONCURRENCY = 2;
+const MAX_PDF_RENDER_CONCURRENCY = 2;
 
 export function throwIfPreviewAborted(signal?: AbortSignal): void {
   if (!signal?.aborted) {

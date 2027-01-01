@@ -14,10 +14,10 @@ import {
   detectResumeDocumentFileKind,
   extractResumeDocument,
   getPdfPageCount,
-} from "../../adapters/resume-document";
-import { generateResumeVisionImages } from "../../adapters/resume-vision-images";
-import { startJobFinderRuntime } from "./runtime";
-import { getJobFinderDocumentsDirectory } from "./paths";
+} from "../../../adapters/resume-document";
+import { generateResumeVisionImages } from "../../../adapters/resume-vision-images";
+import { startJobFinderRuntime } from "../startup/runtime";
+import { getJobFinderDocumentsDirectory } from "../paths";
 import {
   isDesktopResumeImportActive,
   stopDesktopResumeImports,

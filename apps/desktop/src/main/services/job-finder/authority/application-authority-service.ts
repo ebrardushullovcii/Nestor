@@ -8,38 +8,38 @@ import {
 import { readSavedApplicationAnswers } from "@nestor/db/applications";
 import { readProfileWithRevision, type SendGuards } from "@nestor/db/job-store";
 import { applicationIdentity } from "@nestor/job-finder/application-identity";
-import { getJobStore } from "../job-store";
-import { getSendGuards } from "../send-guards";
-import { getApplicationStore } from "./application-store";
+import { getJobStore } from "../../job-store";
+import { getSendGuards } from "../../send-guards";
+import { getApplicationStore } from "../applications/application-store";
 
-import { getEmbeddedBrowser } from "../browser/embedded-browser";
+import { getEmbeddedBrowser } from "../../browser/embedded-browser";
 import {
   JobFinderApplicationAuthorityError,
   type JobFinderApplicationAuthorityService,
   type AuthorityRecords,
   type CreateJobFinderApplicationAuthorityServiceOptions,
-} from "./authority/authority-contract";
+} from "./authority-contract";
 import {
   buildAnswerSummary,
   summarizeApprovedSnapshot,
-} from "./authority/authority-answer-policy";
+} from "./authority-answer-policy";
 import {
   parseClockValue,
   create,
   update,
   replaceUsed,
   revoke,
-} from "./authority/authority-grants";
+} from "./authority-grants";
 import {
   getReadiness,
   approveCurrentAnswers,
   list,
   get,
-} from "./authority/authority-answers";
-import { resolveSubmissionOutcome } from "./authority/authority-submission-outcomes";
+} from "./authority-answers";
+import { resolveSubmissionOutcome } from "./authority-submission-outcomes";
 
 /** The records over the open job store. */
-export function readAuthorityRecords(
+function readAuthorityRecords(
   guards: SendGuards = getSendGuards(),
 ): AuthorityRecords {
   return {
@@ -257,8 +257,7 @@ export function getJobFinderApplicationAuthorityService(): JobFinderApplicationA
 }
 
 export {
-  JobFinderApplicationAuthorityError,
   type CreateJobFinderApplicationAuthorityServiceOptions,
   type JobFinderApplicationAuthorityErrorCode,
   type JobFinderApplicationAuthorityService,
-} from "./authority/authority-contract";
+} from "./authority-contract";

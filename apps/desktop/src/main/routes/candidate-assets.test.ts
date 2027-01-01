@@ -10,10 +10,10 @@ vi.mock("electron", () => ({
   shell: { openPath: vi.fn().mockResolvedValue("") },
 }));
 
-vi.mock("../services/job-finder/runtime", () => ({
+vi.mock("../services/job-finder/startup/runtime", () => ({
   startJobFinderRuntime: vi.fn(),
 }));
-vi.mock("../services/job-finder/candidate-asset-library-instance", () => ({
+vi.mock("../services/job-finder/documents/candidate-asset-library-instance", () => ({
   getCandidateAssetLibrary: vi.fn(),
 }));
 
@@ -23,9 +23,9 @@ import {
   CandidateAssetListResultSchema,
   createFreshStartCandidateProfile,
 } from "@nestor/contracts";
-import { CandidateAssetLibrary } from "../services/job-finder/candidate-asset-library";
-import { getCandidateAssetLibrary } from "../services/job-finder/candidate-asset-library-instance";
-import { startJobFinderRuntime } from "../services/job-finder/runtime";
+import { CandidateAssetLibrary } from "../services/job-finder/documents/candidate-asset-library";
+import { getCandidateAssetLibrary } from "../services/job-finder/documents/candidate-asset-library-instance";
+import { startJobFinderRuntime } from "../services/job-finder/startup/runtime";
 import { registerCandidateAssetRouteHandlers } from "./candidate-assets";
 
 type RouteHandler = (

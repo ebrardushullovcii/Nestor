@@ -107,7 +107,7 @@ export interface CreateJobFinderApplicationAuthorityServiceOptions {
 }
 
 export interface AuthorityServiceContext {
-  withMutationLock<T>(operation: () => Promise<T>): Promise<T>;
+  withMutationLock: <T>(operation: () => Promise<T>) => Promise<T>;
   resolveRepository: () => Promise<AuthorityRecords>;
   readSavedAnswers: () => readonly CandidateReusableAnswer[];
   deriveReadiness: (

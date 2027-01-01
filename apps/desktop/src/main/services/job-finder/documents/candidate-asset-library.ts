@@ -12,19 +12,19 @@ import type {
   CandidateAssetUpdateKindResult,
 } from "@nestor/contracts";
 
-import type { CandidateAssetLibraryState } from "./documents/candidate-asset-index";
+import type { CandidateAssetLibraryState } from "./candidate-asset-index";
 import {
   softDelete,
   restore,
   updateKind,
   enforceLifecycle,
-} from "./documents/candidate-asset-retention";
+} from "./candidate-asset-retention";
 import {
   list,
   resolveForApplication,
   writeViewingCopy,
   importFromSourcePath,
-} from "./documents/candidate-asset-access";
+} from "./candidate-asset-access";
 
 export class CandidateAssetLibrary {
   private readonly state: CandidateAssetLibraryState;
@@ -89,4 +89,4 @@ export class CandidateAssetLibrary {
 export {
   CandidateAssetLibraryError,
   describeAcceptedFileTypes,
-} from "./documents/candidate-asset-file-types";
+} from "./candidate-asset-file-types";

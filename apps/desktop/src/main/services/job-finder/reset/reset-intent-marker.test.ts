@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { root } = vi.hoisted(() => ({ root: { dir: "" } }));
 
-vi.mock("./paths", () => ({
+vi.mock("../paths", () => ({
   getJobFinderUserDataDirectory: () => root.dir,
   getJobFinderResetIntentFilePath: () =>
     path.join(root.dir, "job-finder-reset-intent.json"),

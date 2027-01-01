@@ -1,6 +1,6 @@
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { DesktopBrowserAttention, NeedsYouTask } from "@nestor/contracts";
-import type { EmbeddedBrowser } from "../browser/embedded-browser";
+import type { EmbeddedBrowser } from "../../browser/embedded-browser";
 
 type Source = NonNullable<NeedsYouTask["source"]>;
 type Check = "checking" | "sign_in" | "unconfirmed" | "stopped";

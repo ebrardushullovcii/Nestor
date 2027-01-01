@@ -20,7 +20,7 @@ import { shell } from "electron";
 import {
   getApplicationStore,
   getSourceHandoffs,
-} from "../services/job-finder/application-store";
+} from "../services/job-finder/applications/application-store";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
 import { getSearchService, runJobCommand } from "../services/job-commands";
 import { getJobStore } from "../services/job-store";
@@ -36,7 +36,7 @@ import {
 async function applicationService(explicitResume = false) {
   const [{ startJobFinderRuntime, noteExplicitUserStart }, { getApplicationService }] =
     await Promise.all([
-      import("../services/job-finder/runtime"),
+      import("../services/job-finder/startup/runtime"),
       import("../services/applications"),
     ]);
   if (explicitResume) noteExplicitUserStart();

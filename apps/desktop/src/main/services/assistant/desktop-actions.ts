@@ -7,18 +7,18 @@ import { getJobStore } from "../job-store";
 
 import { readActivityFeed } from "../../routes/activity";
 import { executeCandidateAssetAction } from "../../routes/candidate-assets";
-import { buildDiagnosticsFileExport } from "../job-finder/diagnostics-export";
+import { buildDiagnosticsFileExport } from "../job-finder/diagnostics/diagnostics-export";
 import { getJobFinderUserDataDirectory } from "../job-finder/paths";
 import { isDesktopTestApiEnabled } from "../job-finder/test-api";
 import { writeExportFile } from "./write-export-file";
 import {
   resetJobFinderBrowser,
   resetJobFinderWorkspace,
-} from "../job-finder/reset-workspace";
+} from "../job-finder/reset/reset-workspace";
 import { getRegisteredMainWindow } from "../../setup/finished-work-notifier-instance";
 import { applyMainWindowZoomCommand } from "../../setup/window-zoom";
 import { executeAuthorityAction } from "../../routes/job-finder-authority";
-import { getJobFinderStartupResetRecoveryFact } from "../job-finder/reset-workspace";
+import { getJobFinderStartupResetRecoveryFact } from "../job-finder/reset/reset-workspace";
 
 /** Desktop services behind registered actions. No arbitrary IPC or paths. */
 export async function executeDesktopJobFinderAction(

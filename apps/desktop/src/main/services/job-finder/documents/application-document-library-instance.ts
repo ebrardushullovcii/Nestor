@@ -1,6 +1,6 @@
 import { ApplicationDocumentLibrary } from "./application-document-library";
 import { getCandidateAssetLibrary } from "./candidate-asset-library-instance";
-import { getApplicationDocumentsDirectory } from "./paths";
+import { getApplicationDocumentsDirectory } from "../paths";
 
 let defaultLibrary: ApplicationDocumentLibrary | null = null;
 

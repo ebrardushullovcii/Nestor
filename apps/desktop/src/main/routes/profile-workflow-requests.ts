@@ -15,8 +15,8 @@ import {
   importResumeFromSourcePath,
   retryInterruptedResumeImport,
   type ImportedResume,
-} from "../services/job-finder/import-resume";
-import { getProfileService } from "../services/job-finder/runtime";
+} from "../services/job-finder/resume-import/import-resume";
+import { getProfileService } from "../services/job-finder/startup/runtime";
 import { notifyJobFinderChange } from "../services/job-finder/changes";
 
 /**

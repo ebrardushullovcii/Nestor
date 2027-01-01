@@ -4,7 +4,7 @@ import path from "node:path";
 
 import type { ResumeDraftProcessor } from "@nestor/contracts";
 import type { JobFinderDocumentManager } from "@nestor/job-finder";
-import { getApplicationDocumentLibrary } from "../services/job-finder/application-document-library-instance";
+import { getApplicationDocumentLibrary } from "../services/job-finder/documents/application-document-library-instance";
 
 import { createGeneratedResumeCleanup } from "./generated-resume-cleanup";
 import {

@@ -18,7 +18,7 @@ import {
   JOB_FINDER_RESET_TRASH_DIRECTORY_PREFIX,
   isRecord,
   parseResetIntentMarker,
-} from "../reset-intent-marker";
+} from "./reset-intent-marker";
 import {
   isNodeFileSystemNotFoundError,
   isNodeFileSystemNotDirectoryError,

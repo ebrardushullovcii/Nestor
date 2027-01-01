@@ -14,7 +14,7 @@ import {
   getJobCoverLetter,
   saveJobCoverLetter,
   draftJobCoverLetter,
-} from "./documents/cover-letter-revisions";
+} from "./cover-letter-revisions";
 import {
   edit,
   approve,
@@ -22,13 +22,13 @@ import {
   getApproved,
   recordExport,
   buildDefaultFileName,
-} from "./documents/document-approval";
-import { list, propose } from "./documents/document-proposals";
+} from "./document-approval";
+import { list, propose } from "./document-proposals";
 import type {
   ApplicationDocumentLibraryState,
   ApplicationDocumentGrounding,
   JobCoverLetterJob,
-} from "./documents/document-library-state";
+} from "./document-library-state";
 
 /**
  * A saved job as its letter is stored, with the same identity Apply and
@@ -174,4 +174,4 @@ export {
   JOB_COVER_LETTER_EDIT_KEPT,
   type ApplicationDocumentGrounding,
   type JobCoverLetterJob,
-} from "./documents/document-library-state";
+} from "./document-library-state";

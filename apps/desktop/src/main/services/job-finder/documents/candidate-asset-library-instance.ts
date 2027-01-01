@@ -1,5 +1,5 @@
 import { CandidateAssetLibrary } from "./candidate-asset-library";
-import { getCandidateAssetsDirectory } from "./paths";
+import { getCandidateAssetsDirectory } from "../paths";
 
 let defaultLibrary: CandidateAssetLibrary | null = null;
 

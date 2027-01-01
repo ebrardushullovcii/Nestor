@@ -116,7 +116,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
       "packages/job-finder/src/job-commands.ts",
       "packages/job-finder/src/applications/application-service.ts",
       "packages/job-finder/src/resumes/resume-service.ts",
-      "apps/desktop/src/main/services/job-finder/runtime.ts",
+      "apps/desktop/src/main/services/job-finder/startup/runtime.ts",
       "apps/desktop/src/main/services/browser/embedded-browser.ts",
       "apps/desktop/src/main/services/browser/companion/companion-relay.ts",
       "apps/desktop/src/main/services/assistant/assistant-service.ts",
@@ -151,11 +151,11 @@ describe("Job Finder main-process startup and first-navigation import boundaries
     );
 
     for (const forbidden of [
-      "apps/desktop/src/main/services/job-finder/runtime.ts",
-      "apps/desktop/src/main/services/job-finder/diagnostics-export.ts",
-      "apps/desktop/src/main/services/job-finder/reset-workspace.ts",
-      "apps/desktop/src/main/services/job-finder/import-resume.ts",
-      "apps/desktop/src/main/services/job-finder/resume-import-benchmark.ts",
+      "apps/desktop/src/main/services/job-finder/startup/runtime.ts",
+      "apps/desktop/src/main/services/job-finder/diagnostics/diagnostics-export.ts",
+      "apps/desktop/src/main/services/job-finder/reset/reset-workspace.ts",
+      "apps/desktop/src/main/services/job-finder/resume-import/import-resume.ts",
+      "apps/desktop/src/main/services/job-finder/resume-import/resume-import-benchmark.ts",
       "apps/desktop/src/main/services/assistant/assistant-service.ts",
       "apps/desktop/src/main/services/applications.ts",
       "apps/desktop/src/main/services/browser/embedded-browser.ts",
@@ -180,8 +180,8 @@ describe("Job Finder main-process startup and first-navigation import boundaries
     );
 
     for (const forbidden of [
-      "apps/desktop/src/main/services/job-finder/runtime.ts",
-      "apps/desktop/src/main/services/job-finder/import-resume.ts",
+      "apps/desktop/src/main/services/job-finder/startup/runtime.ts",
+      "apps/desktop/src/main/services/job-finder/resume-import/import-resume.ts",
       "apps/desktop/src/main/services/browser/embedded-browser.ts",
       "apps/desktop/src/main/services/assistant/app-commands.ts",
       "apps/desktop/src/main/services/assistant/assistant-browser-port.ts",
@@ -230,7 +230,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
     for (const file of [
       "index.ts",
       "setup/import-job-finder-services.ts",
-      "services/job-finder/runtime.ts",
+      "services/job-finder/startup/runtime.ts",
       "routes/browser.ts",
       "routes/resumes.ts",
       "routes/application-store.ts",
@@ -266,7 +266,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
 
   it("keeps runtime.ts free of the full @nestor/job-finder barrel, Anthropic client, MCP, JSZip, and PDF parser modules", () => {
     const graph = traceStaticGraph(
-      "apps/desktop/src/main/services/job-finder/runtime.ts",
+      "apps/desktop/src/main/services/job-finder/startup/runtime.ts",
     );
 
     for (const forbidden of [

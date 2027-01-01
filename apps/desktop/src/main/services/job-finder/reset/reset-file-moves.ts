@@ -12,7 +12,7 @@ import {
   listResetSourceRelativePaths,
   type JobFinderResetIntent,
   type JobFinderResetIntentEntry,
-} from "../reset-intent-marker";
+} from "./reset-intent-marker";
 
 interface ResetIntentRollbackResult {
   restoredAll: boolean;

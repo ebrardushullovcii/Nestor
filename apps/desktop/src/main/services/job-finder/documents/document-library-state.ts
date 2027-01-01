@@ -6,7 +6,7 @@ import type {
   CandidateProfile,
   SavedJob,
 } from "@nestor/contracts";
-import type { CandidateAssetLibrary } from "../candidate-asset-library";
+import type { CandidateAssetLibrary } from "./candidate-asset-library";
 export interface ApplicationDocumentIndex {
   version: 1;
   revisions: ApplicationDocumentRevision[];

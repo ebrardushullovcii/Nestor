@@ -6,7 +6,7 @@ import {
   createActivityControlStore,
   resetJobStore,
 } from "@nestor/db/job-store";
-import { getJobFinderResetIntentFilePath } from "./paths";
+import { getJobFinderResetIntentFilePath } from "../paths";
 import {
   MAX_RESET_INTENT_MARKER_BYTES,
   parseResetIntentMarker,
@@ -19,20 +19,20 @@ export {
   type JobFinderResetIntent,
   type JobFinderResetIntentEntry,
 } from "./reset-intent-marker";
-import { getEmbeddedBrowser } from "../browser/embedded-browser";
-import { discardJobSearch } from "../job-commands";
-import { getJobStore } from "../job-store";
+import { getEmbeddedBrowser } from "../../browser/embedded-browser";
+import { discardJobSearch } from "../../job-commands";
+import { getJobStore } from "../../job-store";
 import {
   isNodeFileSystemNotFoundError,
   moveResetIntentSourcesToTrash,
   removeResetIntentMarker,
   removeResetTrashDirectory,
   beginJobFinderWorkspaceResetFileMoves,
-} from "./reset/reset-file-moves";
+} from "./reset-file-moves";
 import {
   sweepStaleJobFinderResetArtifacts,
   quarantineInvalidResetIntentMarker,
-} from "./reset/reset-artifacts";
+} from "./reset-artifacts";
 
 export type JobFinderResetRecoveryOutcome =
   | { status: "idle" }
@@ -224,17 +224,17 @@ async function clearBrowserSession() {
  */
 async function resetAssistantStoreWithJobs(): Promise<void> {
   const { resetAssistantStore } =
-    await import("../assistant/assistant-service");
+    await import("../../assistant/assistant-service");
   await resetAssistantStore();
 }
 
 export async function resetJobFinderBrowser(): Promise<void> {
-  const { getProfileService } = await import("./runtime");
+  const { getProfileService } = await import("../startup/runtime");
   await (
     await getProfileService()
   ).setActivityControl({ paused: true, reason: "Browser reset" });
   const { shutdownAssistantHost } =
-    await import("../assistant/assistant-service");
+    await import("../../assistant/assistant-service");
   await shutdownAssistantHost();
   const browser = getEmbeddedBrowser();
   await browser.close("requested");
@@ -252,11 +252,11 @@ export async function resetJobFinderBrowser(): Promise<void> {
  */
 export async function resetJobFinderWorkspace(): Promise<void> {
   const { getProfileService, shutdownJobFinderRuntime, startJobFinderRuntime } =
-    await import("./runtime");
+    await import("../startup/runtime");
   // Stop all work before closing pages so late completions cannot
   // repopulate the store. A failed clear must never report success.
   const { shutdownAssistantHost } =
-    await import("../assistant/assistant-service");
+    await import("../../assistant/assistant-service");
   await shutdownAssistantHost();
   await discardJobSearch();
   await (
@@ -272,7 +272,7 @@ export async function resetJobFinderWorkspace(): Promise<void> {
   // A resume import still reading would otherwise write its file and text
   // back into the cleared store. Stop it, and the runtime's own imports and
   // site checks, and wait for all of them first.
-  const { stopDesktopResumeImports } = await import("./import-resume");
+  const { stopDesktopResumeImports } = await import("../resume-import/import-resume");
   await stopDesktopResumeImports();
   await shutdownJobFinderRuntime();
   const intent = await beginJobFinderWorkspaceResetFileMoves();
@@ -318,5 +318,5 @@ export function lowerPauseAfterReset(
   createActivityControlStore(getJobStore()).save(control);
 }
 
-export { beginJobFinderWorkspaceResetFileMoves, JobFinderResetFileMoveError } from "./reset/reset-file-moves";
-export { sweepStaleJobFinderResetArtifacts } from "./reset/reset-artifacts";
+export { beginJobFinderWorkspaceResetFileMoves, JobFinderResetFileMoveError } from "./reset-file-moves";
+export { sweepStaleJobFinderResetArtifacts } from "./reset-artifacts";

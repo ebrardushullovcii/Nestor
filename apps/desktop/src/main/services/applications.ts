@@ -8,12 +8,12 @@ import {
 
 import { getJobStore } from "./job-store";
 import type { EmbeddedBrowser } from "./browser/embedded-browser";
-import { createApplicationHandoffs } from "./job-finder/application-handoffs";
+import { createApplicationHandoffs } from "./job-finder/applications/application-handoffs";
 import { registerServiceStopper } from "./service-stoppers";
-import { getApplicationStore } from "./job-finder/application-store";
+import { getApplicationStore } from "./job-finder/applications/application-store";
 
 import { getSendGuards } from "./send-guards";
-import { getCandidateAssetLibrary } from "./job-finder/candidate-asset-library-instance";
+import { getCandidateAssetLibrary } from "./job-finder/documents/candidate-asset-library-instance";
 import { loadEmbeddedBrowser } from "./browser/load-embedded-browser";
 
 let service: ApplicationService | null = null;

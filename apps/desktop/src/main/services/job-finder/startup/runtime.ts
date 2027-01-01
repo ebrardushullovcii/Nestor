@@ -36,19 +36,19 @@ import type { createJobSearchRunner } from "./search-engine";
 
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 
-import { startResumeService, stopResumeService } from "../resumes";
+import { startResumeService, stopResumeService } from "../../resumes";
 import {
   startApplicationService,
   stopApplicationService,
-} from "../applications";
-import { startReplyCheckSchedule } from "../reply-check-schedule";
-import { startReplyCheckService, stopReplyCheckService } from "../replies";
-import { getEmbeddedBrowser } from "../browser/embedded-browser";
+} from "../../applications";
+import { startReplyCheckSchedule } from "../../reply-check-schedule";
+import { startReplyCheckService, stopReplyCheckService } from "../../replies";
+import { getEmbeddedBrowser } from "../../browser/embedded-browser";
 import {
   closeEmbeddedBrowserIfLoaded,
   loadEmbeddedBrowser,
-} from "../browser/load-embedded-browser";
-import { withCompanionBrowser } from "../browser/companion/dual-host-runtime";
+} from "../../browser/load-embedded-browser";
+import { withCompanionBrowser } from "../../browser/companion/dual-host-runtime";
 
 import {
   beginJobSearchShutdown,
@@ -56,44 +56,44 @@ import {
   rearmJobSearchForStartup,
   setJobSearchServiceFactory,
   suspendJobSearch,
-} from "../job-commands";
-import { rearmDailyRunForStartup, stopDailyRunScheduler } from "../daily-run";
-import { ensureSamePostingsMerged, getJobStore } from "../job-store";
-import { getSourceHandoffs } from "./application-store";
+} from "../../job-commands";
+import { rearmDailyRunForStartup, stopDailyRunScheduler } from "../../daily-run";
+import { ensureSamePostingsMerged, getJobStore } from "../../job-store";
+import { getSourceHandoffs } from "../applications/application-store";
 
-import { getSendGuards } from "../send-guards";
-import { createLocalJobFinderDocumentManager } from "../../adapters/job-finder-document-manager";
-import { createResumeDraftProcessor } from "../../adapters/resume-draft-processor";
-import { createPreparedApplicationFormStore } from "./prepared-application-forms";
+import { getSendGuards } from "../../send-guards";
+import { createLocalJobFinderDocumentManager } from "../../../adapters/job-finder-document-manager";
+import { createResumeDraftProcessor } from "../../../adapters/resume-draft-processor";
+import { createPreparedApplicationFormStore } from "../applications/prepared-application-forms";
 import {
   installDiscoveryFeedWorkers,
   shutdownDiscoveryFeedWorkers,
-} from "./discovery-cpu";
+} from "../discovery/discovery-cpu";
 import {
   ensureJobFinderUserDataDirectory,
   getJobFinderUserDataDirectory,
   getGeneratedResumeDocumentsDirectory,
-} from "./paths";
+} from "../paths";
 import {
   getResumePreviewTestMode,
   getTestReplyMailboxUrl,
   isBrowserAgentEnabled,
   isDesktopTestApiEnabled,
-} from "./test-api";
+} from "../test-api";
 import {
   getJobFinderStartupResetRecoveryFact,
   recoverPendingJobFinderWorkspaceReset,
-} from "./reset-workspace";
-import { getCandidateAssetLibrary } from "./candidate-asset-library-instance";
+} from "../reset/reset-workspace";
+import { getCandidateAssetLibrary } from "../documents/candidate-asset-library-instance";
 import { currentSpeedLimits } from "./speed-level";
 import {
   createDesktopJobFinderAiClient,
   createDesktopResumeVisionProvider,
-} from "./startup/runtime-providers";
-import { createDesktopBrowserRuntime } from "./startup/browser-runtime";
-import { DEFAULT_PDF_RENDER_CONCURRENCY } from "../../adapters/resume-document/pdf-rendering";
+} from "./runtime-providers";
+import { createDesktopBrowserRuntime } from "./browser-runtime";
+import { DEFAULT_PDF_RENDER_CONCURRENCY } from "../../../adapters/resume-document/pdf-rendering";
 
-export { createDesktopBrowserRuntime } from "./startup/browser-runtime";
+export { createDesktopBrowserRuntime } from "./browser-runtime";
 
 /**
  * Everything Job Finder runs on: the profile repository, AI, browser and

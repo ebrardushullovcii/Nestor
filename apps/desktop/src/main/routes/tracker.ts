@@ -76,7 +76,7 @@ export function registerTrackerRoutes(ipcMain: IpcMain): void {
       if (!fromMainFrame(event)) throw new Error("Not allowed.");
       const schema = key === "boardSchedule" ? BoardScheduleActionSchema : ReplyScheduleActionSchema;
       const choice = schema.optional().parse(payload);
-      const { startJobFinderRuntime } = await import("../services/job-finder/runtime");
+      const { startJobFinderRuntime } = await import("../services/job-finder/startup/runtime");
       const schedule = (await startJobFinderRuntime())[key];
       if (choice && "reviewedThrough" in choice) {
         // Changes stay listed with Undo; only the notice stops offering them.

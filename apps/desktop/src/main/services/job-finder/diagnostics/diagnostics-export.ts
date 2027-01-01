@@ -2,11 +2,11 @@ import { app } from "electron";
 import { loadOriginalResumeBytes } from "@nestor/job-finder/applications";
 import { createJobSitesStore, createResumeStore } from "@nestor/db/job-store";
 
-import { getEmbeddedBrowser } from "../browser/embedded-browser";
-import { getJobStore } from "../job-store";
-import { getApplicationStore } from "./application-store";
+import { getEmbeddedBrowser } from "../../browser/embedded-browser";
+import { getJobStore } from "../../job-store";
+import { getApplicationStore } from "../applications/application-store";
 import { buildJobFinderDiagnosticExport } from "./build-diagnostic-export";
-import { startJobFinderRuntime } from "./runtime";
+import { startJobFinderRuntime } from "../startup/runtime";
 
 /** The content is shared by the native Save dialog and the chat export. */
 export async function buildDiagnosticsFileExport() {

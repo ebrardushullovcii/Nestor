@@ -1,6 +1,6 @@
 import { openSync, readSync, closeSync, fstatSync } from "node:fs";
 import path from "node:path";
-import type { JobFinderStartupResetRecoveryFact } from "../../../shared/job-finder-startup-reset-recovery";
+import type { JobFinderStartupResetRecoveryFact } from "../../../../shared/job-finder-startup-reset-recovery";
 import {
   getApplicationDocumentsDirectory,
   getBrowserAgentProfileDirectory,
@@ -9,7 +9,7 @@ import {
   getJobFinderResetIntentFilePath,
   getJobFinderUserDataDirectory,
   resolveJobFinderWorkspaceRelativePath,
-} from "./paths";
+} from "../paths";
 
 // The reset marker and the startup fact about it, kept apart from the reset
 // itself so the job store can read them before the window opens.

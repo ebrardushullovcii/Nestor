@@ -123,10 +123,6 @@ export function logBundledSidecarAvailability() {
 export const sidecarAvailability = { logged: false };
 
 /** @internal — exported only for test reset */
-export function _resetSidecarAvailabilityLogged(): void {
-  sidecarAvailability.logged = false;
-}
-
 export function getBundledSidecarBinaryPath(): string | null {
   const override = process.env.NESTOR_RESUME_PARSER_SIDECAR_BINARY_PATH?.trim();
   const candidates = uniquePaths([

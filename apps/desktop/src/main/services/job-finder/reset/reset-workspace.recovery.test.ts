@@ -24,7 +24,7 @@ import {
   sweepStaleJobFinderResetArtifacts,
   type JobFinderResetRecoveryOutcome,
 } from "./reset-workspace";
-import { closeJobStore, getJobStore } from "../job-store";
+import { closeJobStore, getJobStore } from "../../job-store";
 
 const { crashToken } = vi.hoisted(() => ({
   crashToken: "crash-sim-0001",
@@ -41,7 +41,7 @@ vi.mock("electron", () => ({
 
 // The Assistant's own store is cleared with the jobs; its reset is not under
 // test here, and loading the assistant would only slow the first case.
-vi.mock("../assistant/assistant-service", () => ({
+vi.mock("../../assistant/assistant-service", () => ({
   resetAssistantStore: () => Promise.resolve(),
 }));
 vi.mock("node:crypto", async (importOriginal) => {

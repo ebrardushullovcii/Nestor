@@ -5,9 +5,9 @@ import {
 } from "@nestor/db/applications";
 import { BrowserWindow } from "electron";
 
-import { getJobStore } from "../job-store";
-import type { EmbeddedBrowser } from "../browser/embedded-browser";
-import { createSourceHandoffs } from "./source-handoffs";
+import { getJobStore } from "../../job-store";
+import type { EmbeddedBrowser } from "../../browser/embedded-browser";
+import { createSourceHandoffs } from "../discovery/source-handoffs";
 
 const stores = new WeakMap<ReturnType<typeof getJobStore>, ApplicationStore>();
 const sourceHandoffs = new WeakMap<

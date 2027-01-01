@@ -4,7 +4,7 @@ import {
   type ResolvedSpeedLimits,
 } from "@nestor/contracts";
 import { createPreferencesStore, type JobStore } from "@nestor/db/job-store";
-import { getJobStore } from "../job-store";
+import { getJobStore } from "../../job-store";
 
 interface CachedSpeedState {
   settings: ReturnType<typeof createPreferencesStore>;

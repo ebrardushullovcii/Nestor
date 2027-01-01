@@ -18,12 +18,12 @@ import {
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { getApplicationStore } from "../job-finder/application-store";
+import { getApplicationStore } from "../job-finder/applications/application-store";
 import {
   getLoadedEmbeddedBrowser,
   loadEmbeddedBrowser,
 } from "../browser/load-embedded-browser";
-import { isDesktopResumeImportActive } from "../job-finder/import-resume-state";
+import { isDesktopResumeImportActive } from "../job-finder/resume-import/import-resume-state";
 import { getJobFinderUserDataDirectory } from "../job-finder/paths";
 import { isDesktopTestApiEnabled } from "../job-finder/test-api";
 import { notifyJobFinderChange } from "../job-finder/changes";
@@ -203,7 +203,7 @@ export function createAssistantHostPorts(input: {
   browserHost: "embedded" | "external";
 }): AssistantHostPorts {
   const getLibrary = () =>
-    import("../job-finder/candidate-asset-library-instance").then((m) =>
+    import("../job-finder/documents/candidate-asset-library-instance").then((m) =>
       m.getCandidateAssetLibrary(),
     );
   const ports: AssistantHostPorts = {
@@ -229,7 +229,7 @@ export function createAssistantHostPorts(input: {
     resolveReadyJobs: (selection) =>
       Promise.resolve(getApplicationStore().selectedJobIds(selection)),
     async checkSource(targetId, options) {
-      const { getProfileService } = await import("../job-finder/runtime");
+      const { getProfileService } = await import("../job-finder/startup/runtime");
       const service = await getProfileService();
       await service.runSourceDebug(targetId, options?.signal, () =>
         notifyJobFinderChange(),
@@ -315,8 +315,8 @@ export function createAssistantHostPorts(input: {
       options?.signal?.throwIfAborted();
       const [{ getProfileService }, { importResumeFromSourcePath }, library] =
         await Promise.all([
-          import("../job-finder/runtime"),
-          import("../job-finder/import-resume"),
+          import("../job-finder/startup/runtime"),
+          import("../job-finder/resume-import/import-resume"),
           getLibrary(),
         ]);
       const service = await getProfileService();

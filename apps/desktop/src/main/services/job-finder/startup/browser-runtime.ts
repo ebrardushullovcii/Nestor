@@ -20,7 +20,7 @@ import {
   isDesktopTestApiEnabled,
   isEnabled,
 } from "../test-api";
-import { currentSpeedLimits } from "../speed-level";
+import { currentSpeedLimits } from "./speed-level";
 import { createDesktopJobFinderAiClient } from "./runtime-providers";
 
 let stopFollowingSpeed: (() => void) | null = null;

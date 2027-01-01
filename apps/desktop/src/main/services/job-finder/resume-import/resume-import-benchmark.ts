@@ -24,10 +24,10 @@ import {
   runResumeImportBenchmark,
 } from "@nestor/job-finder";
 
-import { extractResumeDocument } from "../../adapters/resume-document";
-import { detectResumeDocumentFileKind } from "../../adapters/resume-document/worker";
-import { generateResumeVisionImages } from "../../adapters/resume-vision-images";
-import { defaultBenchmarkCases } from "./resume-import/resume-import-benchmark-cases";
+import { extractResumeDocument } from "../../../adapters/resume-document";
+import { detectResumeDocumentFileKind } from "../../../adapters/resume-document/worker";
+import { generateResumeVisionImages } from "../../../adapters/resume-vision-images";
+import { defaultBenchmarkCases } from "./resume-import-benchmark-cases";
 
 function findRepoRoot(startDir: string): string | null {
   let currentDir = path.resolve(startDir);

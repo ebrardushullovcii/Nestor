@@ -7,7 +7,7 @@ import {
   ApplicationRecordSchema,
   type JobCoverLetter,
 } from "@nestor/contracts";
-import { createDocumentTestSeed } from "../../adapters/document-test-seed.test-support";
+import { createDocumentTestSeed } from "../../../adapters/document-test-seed.test-support";
 import { CandidateAssetLibrary } from "./candidate-asset-library";
 import {
   ApplicationDocumentLibrary,

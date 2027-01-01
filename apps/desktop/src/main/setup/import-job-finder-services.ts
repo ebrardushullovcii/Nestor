@@ -11,5 +11,5 @@ export async function importJobFinderServices() {
   await scheduler.yield();
   await import("@nestor/job-finder/profile-service");
   await scheduler.yield();
-  return import("../services/job-finder/runtime");
+  return import("../services/job-finder/startup/runtime");
 }

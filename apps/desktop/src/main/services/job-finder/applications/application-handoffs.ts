@@ -1,7 +1,7 @@
 import type { DesktopBrowserAttention } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { ApplicationServiceDeps } from "@nestor/job-finder/applications";
-import type { EmbeddedBrowser } from "../browser/embedded-browser";
+import type { EmbeddedBrowser } from "../../browser/embedded-browser";
 
 /** Show the step on the retained form. A lost form gets a separate tab for
  * this task, never another application's tab at the same address. */

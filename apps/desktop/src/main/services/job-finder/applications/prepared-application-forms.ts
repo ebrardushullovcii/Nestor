@@ -12,7 +12,7 @@ import {
   loadOriginalResumeBytes,
   loadApprovedJobResumeBytes,
 } from "@nestor/job-finder/applications";
-import type { CandidateAssetLibrary } from "./candidate-asset-library";
+import type { CandidateAssetLibrary } from "../documents/candidate-asset-library";
 
 /**
  * Filled forms Apply left for the person, kept in the job store so a page a

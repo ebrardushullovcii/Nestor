@@ -12,7 +12,7 @@
         "electron.vite.config.ts",
         "src/main/bootstrap.ts",
         "src/main/live-assistant/transcription/speech-worker.ts",
-        "src/main/services/job-finder/discovery-cpu-worker.ts",
+        "src/main/services/job-finder/discovery/discovery-cpu-worker.ts",
         "src/main/adapters/resume-computation-worker.ts",
         "src/preload/pin.ts",
         "src/preload/popup.ts",

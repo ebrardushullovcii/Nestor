@@ -228,7 +228,7 @@ const mainConfig = {
         ),
         "discovery-cpu-worker": path.resolve(
           currentDir,
-          "src/main/services/job-finder/discovery-cpu-worker.ts",
+          "src/main/services/job-finder/discovery/discovery-cpu-worker.ts",
         ),
         "resume-computation-worker": path.resolve(
           currentDir,

@@ -3,21 +3,21 @@ import type * as RuntimeModule from "./runtime";
 
 const calls: string[] = [];
 
-vi.mock("../daily-run", () => ({
+vi.mock("../../daily-run", () => ({
   rearmDailyRunForStartup: vi.fn(),
   stopDailyRunScheduler: vi.fn(() => {
     calls.push("stopDailyRunScheduler");
   }),
 }));
 
-vi.mock("../applications", () => ({
+vi.mock("../../applications", () => ({
   startApplicationService: vi.fn(),
   stopApplicationService: vi.fn(() => {
     calls.push("stopApplicationService");
   }),
 }));
 
-vi.mock("../job-commands", () => ({
+vi.mock("../../job-commands", () => ({
   beginJobSearchShutdown: vi.fn(() => {
     calls.push("beginJobSearchShutdown");
   }),
@@ -30,14 +30,14 @@ vi.mock("../job-commands", () => ({
   }),
 }));
 
-vi.mock("../resumes", () => ({
+vi.mock("../../resumes", () => ({
   startResumeService: vi.fn(),
   stopResumeService: vi.fn(() => {
     calls.push("stopResumeService");
   }),
 }));
 
-vi.mock("../browser/load-embedded-browser", () => ({
+vi.mock("../../browser/load-embedded-browser", () => ({
   closeEmbeddedBrowserIfLoaded: vi.fn(() => {
     calls.push("closeEmbeddedBrowserIfLoaded");
     return Promise.resolve();
