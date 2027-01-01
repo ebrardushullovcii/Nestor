@@ -1,10 +1,7 @@
 import type { ListingCard } from "@nestor/contracts";
-import { listingSignInRequired, readInventoryHtml } from "../listing-html";
-import { deduplicatePortalUrls } from "../listing-html-cards";
-import { blockedByCheck } from "../bot-check";
-import { collectPublicFeed, publicBoardFeedUrl } from "../public-board-feed";
-import { declaredFeedUrls } from "../declared-feed";
-import { postingUrlKey } from "../known-listings";
+import { blockedByCheck } from "../shared/bot-check";
+import { declaredFeedUrls } from "../feeds/declared-feed";
+import { postingUrlKey } from "../shared/known-postings";
 import type { SourceRead } from "./source-read";
 import {
   type StreamPage,
@@ -18,6 +15,11 @@ import {
 } from "./source-read";
 import { readUnlistedPage, readOwnFeed } from "./page-without-cards";
 import { acceptCards } from "./accept-cards";
+import { listingSignInRequired } from "../html/elements";
+import { readInventoryHtml } from "../html/read-inventory";
+import { deduplicatePortalUrls } from "../html/vacancy-links";
+import { publicBoardFeedUrl } from "../feeds/public-boards";
+import { collectPublicFeed } from "../feeds/collect-public-feed";
 
 /** A directory can be a public board with its own feed. Says whether it was. */
 async function readDirectoryFeed(

@@ -1,15 +1,15 @@
-import { professionEvidence } from "../listing-screening";
+import { professionEvidence } from "./listing-screening";
 import type {
   ListingCard,
   ListingSearchReader,
   RoleScreenGoals,
   SeenListingCard,
 } from "@nestor/contracts";
-import { fingerprint } from "../listing-html";
 import {
   type ListingEngineModel,
   canonicalizeStableValue,
 } from "../model/ask-model";
+import { fingerprint } from "../shared/job-identity";
 
 export function roleGoalsKey(goals: RoleScreenGoals): string {
   const normalized = (values: readonly string[]) =>

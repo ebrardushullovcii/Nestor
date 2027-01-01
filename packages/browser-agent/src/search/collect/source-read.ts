@@ -1,18 +1,17 @@
-import {
-  createPaginationWindowTracker,
-  type PaginationProgressFact,
-} from "../pagination-exhaustion";
+import { trackPages, type PageWindowInput } from "../paging/page-window";
+import type { createPaginationWindowTracker } from "../paging/page-tracker";
 import type {
   IndexPageLog,
   ListingCard,
   ListingSearchReader,
   SourceInventory,
 } from "@nestor/contracts";
-import type { readInventoryHtml } from "../listing-html";
-import { listsOnlyActiveOpeningsForUrl } from "../public-board-feed";
+import type { readInventoryHtml } from "../html/read-inventory";
+import { listsOnlyActiveOpeningsForUrl } from "../feeds/public-boards";
 
 /** What one source read is asked to do. */
-export interface CollectSourceInput extends ListingSearchReader {
+export interface CollectSourceInput
+  extends ListingSearchReader, PageWindowInput {
   source: { id: string; label: string; url: string };
   onPage?: (cards: ListingCard[]) => Promise<void> | void;
   navigateFallback?: (url?: string) => Promise<SourceInventory>;
@@ -28,31 +27,10 @@ export interface CollectSourceInput extends ListingSearchReader {
    * page is not read again; the pages it led to are read instead.
    */
   pageLog?: IndexPageLog;
-  /** Active postedWithin cutoff timestamp (ms since epoch), or null for any age. */
-  postedWithinCutoffMs?: number | null;
-  /** Number of days represented by postedWithinCutoffMs (7 or 30), for notes. */
-  postedWithinDays?: number | null;
-  /** Quick searches may stop chronological feeds after consecutive all-seen pages. */
-  depth?: "quick" | "thorough";
-  /** Already-saved listing URLs in the job store (for Quick already-seen exhaustion). */
-  knownUrls?: (
-    urls: readonly string[],
-  ) => readonly string[] | Promise<readonly string[]>;
-  /** Already-screened listing URLs for the current goals (for Quick already-seen exhaustion). */
-  seenUrls?: (
-    cards: readonly ListingCard[],
-  ) => readonly string[] | Promise<readonly string[]>;
   /** Model-led selection among multiple category directories on a hub page. */
   selectDirectories?: (
     directories: readonly { url: string; label: string }[],
   ) => Promise<readonly string[] | null>;
-  /** Model-led continuation checkpoint for undated paginated feeds (ADR 0079: no hardcoded cap). */
-  decideUndatedPagination?: (input: {
-    progress: PaginationProgressFact;
-    latestPageCards: readonly { title: string; location?: string }[];
-    currentUrl: string;
-    nextUrls: readonly string[];
-  }) => Promise<{ continue: boolean; reason: string } | null>;
 }
 
 export type StreamPage = { url: string; streamKey: string };
@@ -109,18 +87,10 @@ export function trackerFor(
 ) {
   let tracker = run.trackers.get(streamKey);
   if (!tracker) {
-    tracker = createPaginationWindowTracker({
-      ...(run.input.postedWithinCutoffMs !== undefined
-        ? { postedWithinCutoffMs: run.input.postedWithinCutoffMs }
-        : {}),
-      ...(run.input.postedWithinDays !== undefined
-        ? { postedWithinDays: run.input.postedWithinDays }
-        : {}),
-      ...(run.input.depth ? { depth: run.input.depth } : {}),
-      ...(run.sourceListsOnlyActiveOpenings || activeOpenings
-        ? { listsOnlyActiveOpenings: true }
-        : {}),
-    });
+    tracker = trackPages(
+      run.input,
+      run.sourceListsOnlyActiveOpenings || activeOpenings,
+    );
     run.trackers.set(streamKey, tracker);
   }
   return tracker;

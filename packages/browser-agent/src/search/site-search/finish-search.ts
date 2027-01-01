@@ -13,8 +13,8 @@ import {
 } from "@nestor/contracts";
 import type { ApplyFormObservation } from "../../apply/types";
 import type { AgentResult } from "../../types";
-import { sanitizeUrl } from "../job-identity";
-import { LISTING_INDEX_GUIDANCE } from "../job-search-prompts";
+import { sanitizeUrl } from "../shared/job-identity";
+import { LISTING_INDEX_GUIDANCE } from "./prompts";
 import type { SearchRun } from "./search-run";
 import { asStringList, savedCount } from "./run-records";
 import { deferredSchema } from "./extract-page-jobs";

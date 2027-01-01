@@ -11,7 +11,7 @@ import {
 import type { ApplyPageHands } from "../apply/types";
 import { withBrowserPermissions } from "../browser-permission-policy";
 import type { AgentResult } from "../types";
-import { readCachedSearchResult } from "./search-result-cache";
+import { readCachedSearchResult } from "./site-search/search-result-cache";
 import {
   type JobSearchAgentInput,
   type FirstListings,
@@ -30,7 +30,7 @@ import {
   closeSearch,
 } from "./site-search/conversation";
 
-export { summarizeObservedPageDates } from "./observed-posting-dates";
+export { summarizeObservedPageDates } from "./shared/observed-dates";
 
 export async function runJobSearchAgent(
   input: JobSearchAgentInput,

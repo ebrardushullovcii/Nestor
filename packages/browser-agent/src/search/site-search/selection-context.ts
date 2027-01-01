@@ -1,14 +1,14 @@
 import { toJobSearchGoals } from "@nestor/contracts";
 import { buildSharedEligibilityGuidance } from "../../shared-eligibility";
-import { buildRequestedListingSelectionContextObject } from "../requested-listing-verification";
+import { buildRequestedListingSelectionContextObject } from "./requested-listing-verification";
 import type { AgentConfig } from "../../types";
+import { SEARCH_ELIGIBILITY_GUIDANCE } from "./prompts";
 import {
   postingWindowInstruction,
   describeRemoteHandling,
-  SEARCH_ELIGIBILITY_GUIDANCE,
   wherePersonCanWork,
   searchSelectivity,
-} from "../job-search-prompts";
+} from "./prompt-parts";
 
 export const EXTRACTION_DYNAMIC_KEYS = new Set([
   "requestedListing",

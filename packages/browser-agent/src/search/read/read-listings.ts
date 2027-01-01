@@ -4,7 +4,7 @@ import type {
   ListingCard,
   ReadListingResult,
 } from "@nestor/contracts";
-import { getSourcePageChromeMap } from "../listing-page-chrome";
+import { getSourcePageChromeMap } from "./listing-page-chrome";
 import { mapConcurrent } from "../model/ask-model";
 import {
   type ReadListingsInput,

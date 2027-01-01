@@ -1,18 +1,17 @@
-import {
-  encodePageTextWithShared,
-  sharePageText,
-  splitLinksOnEveryPage,
-  uncoveredLines,
-  withoutRepeatedBlocks,
-} from "../prompt-material";
-import type { getSourcePageChromeMap } from "../listing-page-chrome";
+import { uncoveredLines, withoutRepeatedBlocks } from "../model/repeated-text";
+import type { getSourcePageChromeMap } from "./listing-page-chrome";
 import {
   establishSourcePageChrome,
   pageHasAllLinks,
   pageReadSourceKey,
-} from "../listing-page-chrome";
+} from "./listing-page-chrome";
 import { batches } from "../model/ask-model";
 import type { ReadListingsInput, Read } from "./listing-page";
+import {
+  encodePageTextWithShared,
+  sharePageText,
+  splitLinksOnEveryPage,
+} from "../model/shared-page-text";
 
 /** A read page with the repeated site parts worked out, ready for the model. */
 export type PreparedRead = {

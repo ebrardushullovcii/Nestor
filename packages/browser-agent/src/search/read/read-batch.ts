@@ -1,16 +1,16 @@
 import { z } from "zod";
 import type { FoundJob, ReadListingResult } from "@nestor/contracts";
+import { ask } from "../model/ask-model";
+import type { ReadListingsInput } from "./listing-page";
+import type { PreparedRead, SourceChromeMap } from "./source-chrome";
+import { fieldsSchema, toFoundJob } from "./found-job";
 import {
   encodePageTextWithShared,
   intersectSharedLinks,
   sharePageText,
   splitLinksOnEveryPage,
   splitLinksWithShared,
-} from "../prompt-material";
-import { ask } from "../model/ask-model";
-import type { ReadListingsInput } from "./listing-page";
-import type { PreparedRead, SourceChromeMap } from "./source-chrome";
-import { fieldsSchema, toFoundJob } from "./found-job";
+} from "../model/shared-page-text";
 
 /** The pages of one request, with what they share sent once at the front. */
 function pageReadInput(

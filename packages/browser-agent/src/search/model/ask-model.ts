@@ -11,7 +11,7 @@ import type {
   BrowserAgentReasoningTask,
   LLMClient,
 } from "../../agent/contracts";
-import { withWarmSearchCache } from "../warm-search-cache";
+import { withWarmSearchCache } from "./warm-search-cache";
 
 export interface ListingEngineModel {
   client: LLMClient;

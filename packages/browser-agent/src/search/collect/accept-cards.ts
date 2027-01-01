@@ -1,36 +1,12 @@
-import type { createPaginationWindowTracker } from "../pagination-exhaustion";
 import {
-  invokeUndatedPaginationCheck,
-  UNDATED_PAGINATION_CHECK_CADENCE,
-} from "../undated-pagination-decision";
+  alreadySeen,
+  undatedPagesStop,
+  type PageEvaluation,
+} from "../paging/page-window";
 import type { ListingCard } from "@nestor/contracts";
-import { postingUrlKey } from "../known-listings";
+import { postingUrlKey } from "../shared/known-postings";
 import type { IndexPage } from "./source-read";
-import {
-  type CollectSourceInput,
-  trackerFor,
-  leaveUnfinished,
-  closeIndexPage,
-} from "./source-read";
-
-/** Which of these a Quick search already has or has already judged. */
-async function lookupSeen(
-  input: CollectSourceInput,
-  pageCards: ListingCard[],
-): Promise<Set<string> | undefined> {
-  if (
-    input.depth !== "quick" ||
-    !(input.knownUrls || input.seenUrls) ||
-    !pageCards.length
-  )
-    return undefined;
-  const pageUrls = pageCards.map((card) => card.url);
-  const [known, seen] = await Promise.all([
-    input.knownUrls ? input.knownUrls(pageUrls) : [],
-    input.seenUrls ? input.seenUrls(pageCards) : [],
-  ]);
-  return new Set([...known, ...seen]);
-}
+import { trackerFor, leaveUnfinished, closeIndexPage } from "./source-read";
 
 /**
  * A single-response declared feed (JSON/RSS/Atom) can list only its
@@ -59,40 +35,22 @@ function feedCrossedDateWindow(
   return datedTail.length === 3 && datedTail.every((ms) => ms < cutoff);
 }
 
-type PageEvaluation = ReturnType<
-  ReturnType<typeof createPaginationWindowTracker>["evaluatePage"]
->;
-
-/** Asks the model whether to keep paging through cards without dates. Returns why it stops. */
+/** Why paging through cards without dates stops here, when the model says so. */
 async function undatedStopNote(
   index: IndexPage,
   pageCards: ListingCard[],
   evaluation: PageEvaluation,
 ): Promise<string | null> {
   const { run, page, parsed } = index;
-  const undatedPages = evaluation.progress.consecutiveUndatedPages;
-  if (
-    !evaluation.isUndatedPage ||
-    !parsed.next.length ||
-    !run.input.decideUndatedPagination ||
-    undatedPages < UNDATED_PAGINATION_CHECK_CADENCE ||
-    undatedPages % UNDATED_PAGINATION_CHECK_CADENCE !== 0
-  )
-    return null;
-  const decision = await invokeUndatedPaginationCheck(
-    run.input.decideUndatedPagination,
-    {
-      progress: evaluation.progress,
-      latestPageCards: pageCards.slice(0, 30).map((card) => ({
-        title: card.title,
-        ...(card.locationHint ? { location: card.locationHint } : {}),
-      })),
-      currentUrl: page.finalUrl,
-      nextUrls: parsed.next,
-    },
+  const stop = await undatedPagesStop(
+    run.input,
+    evaluation,
+    pageCards,
+    page.finalUrl,
+    parsed.next,
   );
-  return decision && !decision.continue
-    ? `Stopped undated pagination after ${evaluation.progress.undatedPagesEvaluated} undated pages (${evaluation.progress.undatedUniqueCards} undated cards scanned): ${decision.reason}`
+  return stop
+    ? `Stopped undated pagination after ${evaluation.progress.undatedPagesEvaluated} undated pages (${evaluation.progress.undatedUniqueCards} undated cards scanned): ${stop.reason}`
     : null;
 }
 
@@ -110,7 +68,7 @@ export async function acceptCards(
       index,
       `More listings at ${page.finalUrl} need browser interaction.`,
     );
-  const seen = await lookupSeen(input, pageCards);
+  const seen = await alreadySeen(input, pageCards);
   const evaluation = trackerFor(
     run,
     streamKey,

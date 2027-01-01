@@ -5,12 +5,11 @@ import {
   type CandidateReusableAnswer,
 } from "@nestor/contracts";
 import { candidateZoneOffsets } from "../shared-eligibility";
-
 import { currentCountryTimezone } from "./current-timezone";
 import { fieldNamesAnotherPerson, githubUsername } from "./github-username";
 import { requiresSavedNationalityAnswer } from "./person-nationality";
 import { phoneCallingCode, phoneLocalNumber } from "./phone-answer";
-import { workEligibilityForModel } from "../search/listing-fit-person";
+import { workEligibilityForModel } from "../search/shared/person-eligibility";
 import type {
   ApplyAnswer,
   ApplyAnswerSources,

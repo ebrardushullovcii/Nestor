@@ -1,7 +1,7 @@
 import {
   screeningInstructions,
   encodeScreeningEvidence,
-} from "../listing-screening";
+} from "./listing-screening";
 import { z } from "zod";
 import { mapConcurrent, batches, ask } from "../model/ask-model";
 import type { TitleScreen } from "./title-screen";

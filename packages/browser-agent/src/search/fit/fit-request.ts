@@ -9,18 +9,20 @@ import {
   type JobDetail,
   type SearchFitInput,
 } from "@nestor/contracts";
-import { fingerprint } from "../listing-html";
-import { atsProviderForUrl } from "../public-board-feed";
-import { candidateEligibility } from "../candidate-eligibility";
-import { buildListingFitPerson } from "../listing-fit-person";
-import type { fitSchema } from "../listing-fit-response";
-import { fitCountryCodes } from "../fit-country-codes";
-import { withoutRepeatedBlocks } from "../prompt-material";
-import { buildFitEligibilityInstructions } from "../fit-eligibility-instructions";
+import {
+  buildListingFitPerson,
+  candidateEligibility,
+} from "../shared/person-eligibility";
+import type { fitSchema } from "./fit-response";
+import { fitCountryCodes } from "./country-codes";
+import { withoutRepeatedBlocks } from "../model/repeated-text";
+import { buildFitEligibilityInstructions } from "./eligibility-instructions";
 import {
   type ListingEngineModel,
   canonicalizeStableValue,
 } from "../model/ask-model";
+import { atsProviderForUrl } from "../feeds/public-boards";
+import { fingerprint } from "../shared/job-identity";
 
 const FIT_WORK_ELIGIBILITY = buildFitEligibilityInstructions(
   JOB_FIT_BANDS.stretch,

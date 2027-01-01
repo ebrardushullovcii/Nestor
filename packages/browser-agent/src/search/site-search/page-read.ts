@@ -7,10 +7,9 @@ import {
 } from "@nestor/contracts";
 import type { AgentLoopToolContext } from "@nestor/agent-runtime";
 import type { ApplyFormObservation } from "../../apply/types";
-import { fingerprint } from "../listing-html";
-import type { emptyKnownViewCounts } from "../known-listings";
-import { withWarmSearchCache } from "../warm-search-cache";
-import { withoutRepeatedBlocks } from "../prompt-material";
+import type { emptyKnownViewCounts } from "../shared/known-postings";
+import { withWarmSearchCache } from "../model/warm-search-cache";
+import { withoutRepeatedBlocks } from "../model/repeated-text";
 import type { SearchRun } from "./search-run";
 import { type ExtractedJobs } from "./search-run";
 import { emit, checkpoint, describeSave } from "./run-records";
@@ -21,6 +20,7 @@ import {
   EXTRACTION_SITE_SCOPED_KEYS,
   canonicalizeSelectionValue,
 } from "./selection-context";
+import { fingerprint } from "../shared/job-identity";
 
 /**
  * The most postings one page read returns (the provider's own cap for a

@@ -1,7 +1,3 @@
-import {
-  candidateEligibility,
-  COUNTRY_SCOPE_GUIDANCE,
-} from "../search/candidate-eligibility";
 import { BrowserAgentPermissionsSchema } from "@nestor/contracts";
 import {
   buildSharedEligibilityGuidance,
@@ -62,6 +58,10 @@ import type {
   ApplyFormObservation,
   ApplyPlacement,
 } from "./types";
+import {
+  candidateEligibility,
+  COUNTRY_SCOPE_GUIDANCE,
+} from "../search/shared/person-eligibility";
 
 /**
  * The privacy and terms settings cover what this application needs; keeping

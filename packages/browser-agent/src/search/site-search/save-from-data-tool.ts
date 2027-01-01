@@ -1,5 +1,5 @@
 import type { AgentLoopTool } from "@nestor/agent-runtime";
-import { employerLocationQuoteProperty } from "../requested-listing-verification";
+import { employerLocationQuoteProperty } from "./requested-listing-verification";
 import type { SearchRun } from "./search-run";
 import { remainingWorkProperty, deferredWorkProperty } from "./finish-search";
 import {

@@ -4,15 +4,14 @@ import {
   type ListingSearchReader,
   type ReadListingResult,
 } from "@nestor/contracts";
-import { readCleanPageText, readListingHtml } from "../listing-html";
-import {
-  htmlToPlainText,
-  readListingPublication,
-} from "../listing-detail-extraction";
-import { blockedByCheck } from "../bot-check";
-import { readAtsListing } from "../ats-public-feed";
-import { uncoveredLines } from "../prompt-material";
+import { blockedByCheck } from "../shared/bot-check";
+import { uncoveredLines } from "../model/repeated-text";
 import type { ListingEngineModel } from "../model/ask-model";
+import { readCleanPageText } from "../html/clean-page-text";
+import { readListingHtml } from "../html/read-listing-html";
+import { htmlToPlainText } from "../html/html-to-text";
+import { readListingPublication } from "../html/listing-page-text";
+import { readAtsListing } from "../feeds/ats-posting";
 
 // A card can wait behind every other posting at its source. Carry the parsed
 // page facts into the streamed read without retaining every document's HTML

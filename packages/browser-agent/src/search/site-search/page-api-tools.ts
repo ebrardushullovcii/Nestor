@@ -1,10 +1,10 @@
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
 import type { APIRequestContext, APIResponse } from "playwright";
-import { describeSearchText } from "../search-observation";
-import { findPostingCollections, summarizeApiBody } from "../page-api-response";
+import { findPostingCollections, summarizeApiBody } from "./page-api-response";
 import type { SearchRun } from "./search-run";
 import { recordListingRead, storePageRead } from "./run-records";
 import { SEARCH_CONTEXT_PART_CHARS } from "./context-size";
+import { describeSearchText } from "./observation-view";
 
 const PAGE_API_RESPONSE_TIMEOUT_MS = 30_000;
 

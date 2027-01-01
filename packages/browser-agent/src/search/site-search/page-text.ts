@@ -11,9 +11,8 @@ import {
   mapWithLimit,
   maxPartTextCharsForContextWindow,
   pagePartsForReading,
-} from "../page-read-parts";
-import { fingerprint } from "../listing-html";
-import { withoutRepeatedBlocks } from "../prompt-material";
+} from "./page-read-parts";
+import { withoutRepeatedBlocks } from "../model/repeated-text";
 import type { SearchRun } from "./search-run";
 import { type ExtractedJobs, type PagePartRead } from "./search-run";
 import {
@@ -21,6 +20,7 @@ import {
   PART_MIN_SPLIT_CHARS,
   PAGE_READ_CONCURRENCY,
 } from "./page-read";
+import { fingerprint } from "../shared/job-identity";
 
 export const BLANK_PAGE_SETTLES = 4;
 

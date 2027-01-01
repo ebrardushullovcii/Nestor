@@ -8,13 +8,13 @@ import { isAllowedUrl } from "../../allowlist";
 import type { LLMClient } from "../../agent/contracts";
 import type { ApplyPageHands } from "../../apply/types";
 import type { AgentConfig, AgentResult } from "../../types";
-import { collectRenderedInventory } from "../rendered-inventory";
-import { listsOnlyActiveOpeningsForUrl } from "../public-board-feed";
-import { buildRoleScreenWorkPlaces } from "../listing-screening";
-import { decideUndatedPaginationContinuation } from "../undated-pagination-decision";
-import { MS_PER_DAY } from "../observed-posting-dates";
+import { collectRenderedInventory } from "./rendered-inventory";
+import { buildRoleScreenWorkPlaces } from "../screen/listing-screening";
+import { decideUndatedPaginationContinuation } from "../paging/undated-pages";
+import { MS_PER_DAY } from "../shared/observed-dates";
 import type { JobSearchAgentInput } from "./search-run";
 import { jobKey } from "./run-records";
+import { listsOnlyActiveOpeningsForUrl } from "../feeds/public-boards";
 
 export function configuredRecencyWindowDays(
   config: AgentConfig,

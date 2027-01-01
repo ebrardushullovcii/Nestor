@@ -2,11 +2,11 @@ import {
   applyExtractedSearchRejection,
   buildFallbackRejectedRequestedPosting,
   resolveExtractRejectionKey,
-} from "../requested-listing-verification";
-import { normalizeExtractedJobSourceId } from "../job-identity";
-import type { emptyKnownViewCounts } from "../known-listings";
-import { postingUrlKey } from "../known-listings";
-import { reconcileExtractedKnownPostings } from "../known-listing-coverage";
+} from "./requested-listing-verification";
+import { normalizeExtractedJobSourceId } from "../shared/job-identity";
+import type { emptyKnownViewCounts } from "../shared/known-postings";
+import { postingUrlKey } from "../shared/known-postings";
+import { reconcileExtractedKnownPostings } from "./known-listing-coverage";
 import type { ExtractedJobs } from "./search-run";
 import {
   jobKey,

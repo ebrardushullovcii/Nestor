@@ -1,19 +1,17 @@
 import type { ListingCard, ListingSearchReader } from "@nestor/contracts";
-import {
-  fingerprint,
-  listingSignInRequired,
-  readCleanPageText,
-  readInventoryHtml,
-  readListingHtml,
-} from "../listing-html";
-import { listingPageText } from "../listing-detail-extraction";
-import { blockedByCheck } from "../bot-check";
-import { readFailure } from "../ats-public-feed";
+import { blockedByCheck } from "../shared/bot-check";
 import {
   declaredFeedUrls,
   feedDescribesPage,
   readDeclaredFeed,
-} from "../declared-feed";
+} from "../feeds/declared-feed";
+import { listingSignInRequired } from "../html/elements";
+import { readCleanPageText } from "../html/clean-page-text";
+import { readListingHtml } from "../html/read-listing-html";
+import { readInventoryHtml } from "../html/read-inventory";
+import { listingPageText } from "../html/listing-page-text";
+import { readFailure } from "../feeds/feed-values";
+import { fingerprint } from "../shared/job-identity";
 
 /** How a board words an empty inventory, as a sentence or as a zero count. */
 const NO_OPENINGS_TEXT =

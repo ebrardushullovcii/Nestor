@@ -10,8 +10,8 @@ import {
   type AgentLoopTool,
 } from "@nestor/agent-runtime";
 import type { JobPosting } from "@nestor/contracts";
-import { readCachedSearchResult } from "../search-result-cache";
-import { createJobSearchPrompts } from "../job-search-prompts";
+import { readCachedSearchResult } from "./search-result-cache";
+import { createJobSearchPrompts } from "./prompts";
 import type { SearchRun } from "./search-run";
 import {
   savedCount,
@@ -29,7 +29,7 @@ import {
 } from "./context-size";
 import { indexFingerprint } from "./page-text";
 import { reportProgress } from "./search-tools";
-import { sanitizeUrl } from "../job-identity";
+import { sanitizeUrl } from "../shared/job-identity";
 import { buildResult } from "./finish-search";
 
 /** What the model reads before its first step. */

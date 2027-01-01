@@ -1,13 +1,13 @@
 import {
   directEmployerPostingFromCard,
   listingCardFacts,
-} from "../listing-card-facts";
+} from "../screen/listing-card-facts";
 import { z } from "zod";
-import { publicationDate } from "../posting-date";
 import type { FoundJob } from "@nestor/contracts";
-import { atsProviderForUrl } from "../public-board-feed";
-import { postingUrlKey } from "../known-listings";
+import { postingUrlKey } from "../shared/known-postings";
 import type { ReadListingsInput, Read } from "./listing-page";
+import { atsProviderForUrl } from "../feeds/public-boards";
+import { publicationDate } from "../shared/posting-dates";
 
 export const fieldsSchema = z.object({
   id: z.number().int().nonnegative(),

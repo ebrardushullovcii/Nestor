@@ -2,11 +2,11 @@ import { isModelOutputLimit, isModelInputLimit } from "@nestor/agent-runtime";
 import { candidateZoneOffsets } from "../../shared-eligibility";
 import { z } from "zod";
 import type { JobFitUpdate } from "@nestor/contracts";
-import { fitSchema, fitResponseSchema } from "../listing-fit-response";
+import { fitSchema, fitResponseSchema } from "./fit-response";
 import {
   shareDescriptionBlocks,
   shareDescriptionEndings,
-} from "../prompt-material";
+} from "../model/repeated-text";
 import { mapConcurrent, batches, ask } from "../model/ask-model";
 import {
   FIT_INSTRUCTION,

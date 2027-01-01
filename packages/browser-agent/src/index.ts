@@ -1,10 +1,11 @@
 export * from "./types";
-export { readSourcePageHtml } from "./search/listing-html";
+export { readSourcePageHtml } from "./search/html/read-source-page";
 export {
   buildRoleScreenWorkPlaces,
   professionInstructions,
-} from "./search/listing-screening";
-export { listingCardFacts } from "./search/listing-card-facts";
+} from "./search/screen/listing-screening";
+
+export { listingCardFacts } from "./search/screen/listing-card-facts";
 
 export { fitJobs } from "./search/fit/fit-jobs";
 export { listingFitPrefixFingerprint } from "./search/fit/fit-request";
@@ -22,35 +23,41 @@ export { type ListingEngineModel } from "./search/model/ask-model";
 
 export {
   createPaginationWindowTracker,
-  parseRelativePostingDate,
   type PaginationPageEvaluation,
   type PaginationProgressFact,
-} from "./search/pagination-exhaustion";
+} from "./search/paging/page-tracker";
+
+export { parseRelativePostingDate } from "./search/shared/posting-dates";
 
 export {
-  EMPLOYER_DESTINATION_HTML_TIMEOUT_MS,
-  hasStructuredAtsPostingAdapter,
-  isActiveOpeningsListingUrl,
-  listsOnlyActiveOpeningsForUrl,
-  probeEmployerDestinationHtml,
-  probeStructuredAtsPosting,
-  readStructuredAtsPosting,
   type EmployerDestinationHtmlPosting,
   type EmployerDestinationHtmlProbeResult,
   type StructuredAtsPostingProbeResult,
-  type StructuredAtsPostingUnavailableEvidence,
-  employerOpeningsFeed,
 } from "./search/public-board-feed";
+
+export { EMPLOYER_DESTINATION_HTML_TIMEOUT_MS } from "./search/feeds/employer-destination-html";
+export type { StructuredAtsPostingUnavailableEvidence } from "./search/feeds/feed-values";
+
+export { employerOpeningsFeed } from "./search/feeds/feed-cards";
+export {
+  probeEmployerDestinationHtml,
+  probeStructuredAtsPosting,
+  readStructuredAtsPosting,
+} from "./search/feeds/board-posting";
+
+export {
+  hasStructuredAtsPostingAdapter,
+  isActiveOpeningsListingUrl,
+  listsOnlyActiveOpeningsForUrl,
+} from "./search/feeds/public-boards";
 
 export {
   PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
   type StructuredAtsPosting,
-} from "./search/ats-public-feed";
+} from "./search/feeds/feed-values";
 
-export {
-  verifyStructuredAtsPosting,
-  type StructuredPostingVerificationInput,
-} from "./search/structured-posting-verification";
+export { verifyStructuredAtsPosting } from "./search/fit/verify-posting";
+export { type StructuredPostingVerificationInput } from "./search/fit/verify-posting-request";
 
 export {
   createAgentPaginationProgressTracker,
@@ -61,7 +68,7 @@ export {
   type UndatedPaginationDecisionInput,
   type UndatedPaginationPageSample,
   type UndatedPaginationScreeningYield,
-} from "./search/undated-pagination-decision";
+} from "./search/paging/undated-pages";
 
 // Re-export commonly used types
 export type {
@@ -118,13 +125,13 @@ export {
   type PageApiReadResult,
 } from "./search/site-search/search-run";
 
-export { BOT_CHECK_CHALLENGE_SELECTOR } from "./search/bot-check";
-export { createJobSearchPrompts } from "./search/job-search-prompts";
+export { BOT_CHECK_CHALLENGE_SELECTOR } from "./search/shared/bot-check";
+export { createJobSearchPrompts } from "./search/site-search/prompts";
 
 export {
   createSearchResultCache,
   readCachedSearchResult,
-} from "./search/search-result-cache";
+} from "./search/site-search/search-result-cache";
 
 export {
   withBrowserPermissions,
@@ -132,4 +139,4 @@ export {
   type BrowserPermissionPolicy,
 } from "./browser-permission-policy";
 
-export { buildListingFitPerson } from "./search/listing-fit-person";
+export { buildListingFitPerson } from "./search/shared/person-eligibility";

@@ -8,12 +8,12 @@ import {
   DeferredDiscoveryWorkSchema,
   EmployerPageLocationQuoteSchema,
 } from "@nestor/contracts";
-import { emptyKnownViewCounts, postingUrlKey } from "../known-listings";
+import { emptyKnownViewCounts, postingUrlKey } from "../shared/known-postings";
 import {
   buildKnownExtractionNotes,
   filterStructuredKnownItemsForExtraction,
-} from "../known-listing-coverage";
-import { summarizeObservedPageDates } from "../observed-posting-dates";
+} from "./known-listing-coverage";
+import { summarizeObservedPageDates } from "../shared/observed-dates";
 import type { SearchRun } from "./search-run";
 import {
   jobKey,

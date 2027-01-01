@@ -8,9 +8,9 @@ import {
   EmployerPageLocationQuoteSchema,
   type JobPosting,
 } from "@nestor/contracts";
-import { validateDataJobRejection } from "../requested-listing-verification";
-import { readJsonPointer } from "../page-api-response";
-import { summarizeObservedPageDates } from "../observed-posting-dates";
+import { validateDataJobRejection } from "./requested-listing-verification";
+import { readJsonPointer } from "./page-api-response";
+import { summarizeObservedPageDates } from "../shared/observed-dates";
 import type { SearchRun } from "./search-run";
 import {
   jobKey,

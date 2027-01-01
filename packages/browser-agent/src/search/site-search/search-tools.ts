@@ -1,12 +1,12 @@
 import { verificationIsPrivate } from "@nestor/core/run-trace";
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
-import { employerLocationQuoteProperty } from "../requested-listing-verification";
-import { createSearchCatalogTools } from "../job-search-catalog-tools";
+import { employerLocationQuoteProperty } from "./requested-listing-verification";
+import { createSearchCatalogTools } from "./catalog-tools";
 import {
   formatKnownStatusLabel,
   onlyNewJobs,
   postingUrlKey,
-} from "../known-listings";
+} from "../shared/known-postings";
 import type { SearchRun } from "./search-run";
 import {
   jobKey,

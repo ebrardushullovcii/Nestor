@@ -8,11 +8,11 @@ import {
   type JobPosting,
 } from "@nestor/contracts";
 import type { JobExtractor } from "../../agent/contracts";
-import { fingerprint } from "../listing-html";
-import { inspectBotCheckInterstitial } from "../bot-check";
-import { postingUrlKey } from "../known-listings";
+import { inspectBotCheckInterstitial } from "../shared/bot-check";
+import { postingUrlKey } from "../shared/known-postings";
 import type { SearchRun } from "./search-run";
 import { SEARCH_CONTEXT_PART_CHARS } from "./context-size";
+import { fingerprint } from "../shared/job-identity";
 
 // Runaway protection only: productive searches routinely need hundreds of turns.
 /** How long one search turn may wait for the model before it is asked again. */

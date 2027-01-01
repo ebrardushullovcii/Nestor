@@ -5,27 +5,25 @@ import type { Page } from "playwright";
 import type { JobExtractor, LLMClient } from "../../agent/contracts";
 import type { ApplyFormObservation, ApplyPageHands } from "../../apply/types";
 import { createPageTools } from "../../page-tools";
-import { requestedListingRejectionSchema } from "../requested-listing-verification";
-import { createSearchViewDescriber } from "../search-observation";
+import { requestedListingRejectionSchema } from "./requested-listing-verification";
 import type { AgentConfig, AgentProgress } from "../../types";
-import type { SearchResultCache } from "../search-result-cache";
-import { createAgentPaginationProgressTracker } from "../undated-pagination-decision";
-import {
-  preWriterConflictRule,
-  PRE_WRITER_AVAILABILITY,
-} from "../candidate-eligibility";
-import { fingerprint } from "../listing-html";
-import { createBotCheckTracker } from "../bot-check";
-import {
-  annotateKnownPostingsOnObservation,
-  type AnnotatedKnownView,
-} from "../known-listings";
+import type { SearchResultCache } from "./search-result-cache";
+import { createAgentPaginationProgressTracker } from "../paging/undated-pages";
+import { createBotCheckTracker } from "../shared/bot-check";
+import type { AnnotatedKnownView } from "../shared/known-postings";
 import { jobKey, storePageRead, withCheckProgress } from "./run-records";
 import {
   BLANK_PAGE_SETTLES,
   BLANK_PAGE_SETTLE_MS,
   isBlankPage,
 } from "./page-text";
+import { fingerprint } from "../shared/job-identity";
+import { annotateKnownPostingsOnObservation } from "../shared/known-on-page";
+import {
+  preWriterConflictRule,
+  PRE_WRITER_AVAILABILITY,
+} from "../shared/person-eligibility";
+import { createSearchViewDescriber } from "./observation-view";
 
 export interface PageApiReadResult {
   body: string;

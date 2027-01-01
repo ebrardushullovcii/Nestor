@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { withTraceScope } from "@nestor/core/run-trace";
 import type { ListingCard, ListingSearchReader } from "@nestor/contracts";
-import { readListingHtml } from "../listing-html";
-import { blockedByCheck } from "../bot-check";
+import { blockedByCheck } from "../shared/bot-check";
 import {
   screenedPage,
   type ScreenedCard,
@@ -12,6 +11,7 @@ import {
   publicationFor,
 } from "../read/listing-page";
 import type { TitleScreen } from "./title-screen";
+import { readListingHtml } from "../html/read-listing-html";
 
 /**
  * Read full duties for each card in a Stage-1 group that requested verdict 2.

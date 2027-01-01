@@ -1,15 +1,15 @@
 import { traceEvent, withTraceScope } from "@nestor/core/run-trace";
-import { UndatedPaginationCheckpointError } from "../undated-pagination-decision";
+import { UndatedPaginationCheckpointError } from "../paging/undated-pages";
 import {
   DiscoveryPageReadError,
   type SourceInventory,
 } from "@nestor/contracts";
-import { collectPublicFeed } from "../public-board-feed";
-import { readFailure } from "../ats-public-feed";
-import { postingUrlKey } from "../known-listings";
+import { postingUrlKey } from "../shared/known-postings";
 import { mapConcurrent } from "../model/ask-model";
 import { type CollectSourceInput, SourceRead, takeBatch } from "./source-read";
 import { readIndexPage } from "./read-index-page";
+import { readFailure } from "../feeds/feed-values";
+import { collectPublicFeed } from "../feeds/collect-public-feed";
 
 /** Goes on in the browser when the pages alone did not cover the source. */
 async function continueInBrowser(
