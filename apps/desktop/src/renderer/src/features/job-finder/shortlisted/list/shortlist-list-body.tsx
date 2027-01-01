@@ -1,5 +1,5 @@
 import type { NavigateFunction } from "react-router-dom";
-import { ShortlistApplyEmployerNotices } from "../apply/employer/shortlist-apply-employer-notices";
+
 import { ShortlistApplySkips } from "../apply/shortlist-apply-skips";
 import { ShortlistBatchActions } from "../apply/batch/shortlist-batch-actions";
 import { shortlistTabCounts } from "./shortlist-counts";
@@ -8,7 +8,7 @@ import { jobsText } from "../apply/batch/shortlist-jobs-text";
 import { ShortlistListEmpty } from "./shortlist-list-empty";
 import { ShortlistListSearch } from "./shortlist-list-search";
 import type { shortlistMaintenanceControls } from "../apply/shortlist-maintenance-controls";
-import { ShortlistPacingNotice } from "../apply/employer/shortlist-pacing-notice";
+
 import { ShortlistedJobList } from "./shortlisted-job-list";
 import type { shortlistApplySummary } from "../apply/shortlist-apply-summary";
 import type { shortlistMaintenanceActions } from "../apply/shortlist-maintenance-actions";
@@ -19,6 +19,9 @@ import type { useShortlistBlockerFocus } from "../apply/employer/use-shortlist-b
 import type { useShortlistJobActions } from "../job/use-shortlist-job-actions";
 import type { useShortlistKeys } from "../use-shortlist-keys";
 import type { ShortlistQueue } from "./use-shortlist-queue";
+import type { ApplyEmployerNeedsYouNotice } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
+import { plural } from "../../lists/index";
 
 interface ShortlistListBodyProps {
   queue: ShortlistQueue;
@@ -154,4 +157,77 @@ export function ShortlistListBody(props: ShortlistListBodyProps) {
       notice={renderShortlistListNotices(props) ?? undefined}
     />
   );
+}
+
+function ShortlistApplyEmployerNotices({
+  applyEmployerNotices,
+  navigate,
+  setApplyEmployerNotices,
+}: {
+  applyEmployerNotices: ApplyEmployerNeedsYouNotice[];
+  navigate: NavigateFunction;
+  setApplyEmployerNotices: (value: ApplyEmployerNeedsYouNotice[]) => void;
+}) {
+  return applyEmployerNotices.length > 0 ? (
+    <div
+      className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs leading-4 text-foreground-soft"
+      data-shortlisted-apply-employer-notices
+      role="status"
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+        <span>Queued other roles at employers with open Needs you items.</span>
+        {applyEmployerNotices.map((notice) => (
+          <button
+            key={notice.employerKey}
+            className="inline-flex min-h-6 max-w-full items-center py-0.5 text-left font-medium text-foreground underline decoration-current/50 underline-offset-2 hover:decoration-current"
+            onClick={() =>
+              void navigate(
+                `/job-finder/actions?employer=${encodeURIComponent(notice.company)}`,
+              )
+            }
+            type="button"
+          >
+            {`${notice.company} (${notice.openTaskCount} open)`}
+          </button>
+        ))}
+      </div>
+      <Button
+        onClick={() => setApplyEmployerNotices([])}
+        size="xs"
+        variant="ghost"
+      >
+        Dismiss
+      </Button>
+    </div>
+  ) : null;
+}
+
+function ShortlistPacingNotice({
+  overLimit,
+}: {
+  overLimit: { company: string; count: number; remaining: number }[];
+}) {
+  return overLimit.length > 0 ? (
+    <p
+      className="flex max-h-20 items-start gap-1.5 overflow-y-auto text-xs leading-4 text-foreground-soft"
+      role="status"
+    >
+      <span
+        aria-hidden="true"
+        className="inline-flex h-lh shrink-0 items-center"
+      >
+        <span className="size-1.5 rounded-full bg-(--warning-text)" />
+      </span>
+      <span className="min-w-0">
+        Weekly employer limits for this batch.{" "}
+        {overLimit
+          .map(
+            ({ company, count, remaining }) =>
+              `${company} has ${plural(remaining, "slot")} left for ${plural(count, "selected job")}`,
+          )
+          .join(". ")}
+        .
+      </span>
+    </p>
+  ) : null;
 }

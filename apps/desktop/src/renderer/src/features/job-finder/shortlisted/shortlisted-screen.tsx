@@ -1,6 +1,6 @@
-import type { Tab } from "./list/use-shortlist-tab";
+import type { Tab, useShortlistTab } from "./list/use-shortlist-tab";
 import type { ReactNode } from "react";
-import { useMemo } from "react";
+import { useMemo, useState, useRef } from "react";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { ListDetailLayout } from "../lists";
@@ -14,7 +14,7 @@ import { ShortlistListBody } from "./list/shortlist-list-body";
 import { shortlistMaintenanceControls } from "./apply/shortlist-maintenance-controls";
 import { shortlistMaintenanceActions } from "./apply/shortlist-maintenance-actions";
 import { ShortlistRecheckDialog } from "./apply/shortlist-recheck-dialog";
-import { useDisplayedShortlistRow } from "./job/use-displayed-shortlist-row";
+
 import { useShortlistActionStatus } from "./apply/use-shortlist-action-status";
 import { useShortlistBatch } from "./apply/batch/use-shortlist-batch";
 import { useShortlistBlockerEffects } from "./apply/employer/use-shortlist-blocker-effects";
@@ -25,8 +25,11 @@ import { useShortlistHeaderAction } from "./use-shortlist-header-action";
 import { useShortlistJobActions } from "./job/use-shortlist-job-actions";
 import { useShortlistKeys } from "./use-shortlist-keys";
 import { useShortlistQueue } from "./list/use-shortlist-queue";
-import { useShortlistResumeSelection } from "./apply/batch/use-shortlist-resume-selection";
+
 import { useShortlistRouteTargets } from "./use-shortlist-route-targets";
+import { usePrefetchResumes } from "./resume/loading/resume-view-cache";
+import { useResume } from "./resume/use-resume";
+import type { ShortlistedRow } from "@nestor/contracts";
 
 export function ShortlistedScreen() {
   const toast = useToast();
@@ -328,4 +331,49 @@ function useShortlistPresentation({
     },
     maintenanceControls,
   };
+}
+
+function useShortlistResumeSelection({
+  activeId,
+  list,
+}: {
+  activeId: number | null;
+  list: ReturnType<typeof useShortlistTab>["list"];
+}) {
+  const view = useResume(activeId);
+  usePrefetchResumes(list.rows, activeId, !list.loading);
+  const [displayedJobId, setDisplayedJobId] = useState<number | null>(null);
+  const visualActiveId =
+    activeId !== null &&
+    displayedJobId !== null &&
+    list.rows.some((row) => row.id === displayedJobId)
+      ? displayedJobId
+      : activeId;
+
+  return { view, displayedJobId, setDisplayedJobId, visualActiveId };
+}
+
+function useDisplayedShortlistRow({
+  list,
+  activeId,
+  view,
+}: {
+  list: ReturnType<typeof useShortlistTab>["list"];
+  activeId: number | null;
+  view: ReturnType<typeof useResume>;
+}) {
+  const activeRow = list.rows.find((row) => row.id === activeId);
+  const lastDisplayedRowRef = useRef<ShortlistedRow | undefined>(undefined);
+  // Keep ResumePane's row-derived notices (application failure, employer Needs you)
+  // matched to `view.job.id` across list reloads or filter switches so banners
+  // never flicker out for a frame and reflow CompactNoteStrip / the paper.
+  const displayedRow =
+    (view.job ? list.rows.find((row) => row.id === view.job!.id) : activeRow) ??
+    (view.job && lastDisplayedRowRef.current?.id === view.job.id
+      ? lastDisplayedRowRef.current
+      : undefined);
+  if (displayedRow) lastDisplayedRowRef.current = displayedRow;
+  // Explicit selections and exclusions only come from loaded rows.
+
+  return { activeRow, displayedRow };
 }

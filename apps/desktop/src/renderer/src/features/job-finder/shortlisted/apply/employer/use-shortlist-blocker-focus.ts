@@ -1,7 +1,3 @@
-import {
-  readDismissedBlockerKey,
-  writeDismissedBlockerKey,
-} from "./use-employer-blocker-notice";
 import { useCallback, useRef, useState } from "react";
 
 export function useShortlistBlockerFocus() {
@@ -26,4 +22,26 @@ export function useShortlistBlockerFocus() {
     showBlockersButtonRef,
     pendingBlockerFocusRef,
   };
+}
+
+const BLOCKER_DISMISSED_STORAGE_KEY = "nestor.shortlisted-blocker-dismissed-v1";
+
+function readDismissedBlockerKey(): string | null {
+  try {
+    return window.sessionStorage.getItem(BLOCKER_DISMISSED_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissedBlockerKey(key: string | null): void {
+  try {
+    if (key === null) {
+      window.sessionStorage.removeItem(BLOCKER_DISMISSED_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(BLOCKER_DISMISSED_STORAGE_KEY, key);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
 }

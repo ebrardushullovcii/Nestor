@@ -16,12 +16,14 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 import { PopoverButton } from "../../../shared/tools/popover-button";
 import { FilterOption } from "../../../lists/list-tools";
 import { cn } from "@renderer/lib/cn";
-import { ResumeHistoryTools } from "./resume-history-tools";
+
 import {
   LEVEL_CHOICE_HINT,
   LEVEL_LABEL,
   LEVELS,
 } from "../../../shared/resume/resume-format";
+import { Redo2, Undo2 } from "lucide-react";
+import { modShortcut } from "../../../lists/index";
 
 interface ResumeViewControlsProps {
   job: JobDetail;
@@ -319,5 +321,39 @@ function ResumeModeTabs({
         />
       ) : null}
     </div>
+  );
+}
+
+/** Undo and redo for the resume's text, in one place in every view of it. */
+function ResumeHistoryTools(props: {
+  busy: boolean;
+  undo: (() => void) | null | undefined;
+  redo: (() => void) | null | undefined;
+}) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <Button
+        aria-label="Undo resume edit"
+        disabled={props.busy || !props.undo}
+        onClick={props.undo ?? undefined}
+        size="icon-sm"
+        title={`Undo resume edit (${modShortcut("Z")})`}
+        type="button"
+        variant="ghost"
+      >
+        <Undo2 aria-hidden />
+      </Button>
+      <Button
+        aria-label="Redo resume edit"
+        disabled={props.busy || !props.redo}
+        onClick={props.redo ?? undefined}
+        size="icon-sm"
+        title={`Redo resume edit (${modShortcut("Shift + Z")})`}
+        type="button"
+        variant="ghost"
+      >
+        <Redo2 aria-hidden />
+      </Button>
+    </span>
   );
 }

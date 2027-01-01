@@ -1,5 +1,5 @@
 import { useResumeProposals } from "../review/use-resume-proposals";
-import { useDiffSkillRemoval } from "./use-diff-skill-removal";
+
 import { useResumeReviewEditing } from "../review/use-resume-review-editing";
 import { ResumeProseDiff } from "./resume-prose-diff";
 import { ResumeDiffHeading } from "./resume-diff-heading";
@@ -8,13 +8,15 @@ import { ResumeWriterRevision } from "../review/resume-writer-revision";
 import { ResumeSkillDiff } from "./resume-skill-diff";
 import { ResumeRewriteNote } from "../review/resume-rewrite-note";
 import type { ResumeDraft, ResumeLevel } from "@nestor/contracts";
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode, useState } from "react";
 
-import { SkillRemovalDialog } from "./resume-skill-removal";
+import { SkillRemovalDialog, findSkillMentions } from "./resume-skill-removal";
 import { cn } from "@renderer/lib/cn";
 
 import { computeResumeBaseDiff } from "./resume-diff";
 import { type ResumeBaseProfile } from "./resume-diff-types";
+import { isLanguageSkillsSection } from "../review/resume-review-fields";
+import { removeSkillFromDraft } from "./resume-diff-edits";
 
 interface ResumeDiffPanelProps {
   draft: ResumeDraft;
@@ -178,4 +180,48 @@ export function ResumeDiffPanel(props: ResumeDiffPanelProps) {
       />
     </aside>
   );
+}
+
+function useDiffSkillRemoval({
+  draft,
+  disabled,
+  onChange,
+}: {
+  draft: ResumeDraft;
+  disabled: boolean;
+  onChange: (draft: ResumeDraft) => void;
+}) {
+  const [removal, setRemoval] = useState<{
+    draft: ResumeDraft;
+    skill: string;
+    sectionId: string;
+    matches: ReturnType<typeof findSkillMentions>;
+  } | null>(null);
+  const removalProps = (skill: string) => {
+    const locked = draft.sections.some(
+      (section) =>
+        section.included &&
+        (section.kind === "skills" || section.kind === "keywords") &&
+        !isLanguageSkillsSection(section) &&
+        section.bullets.some(
+          (bullet) =>
+            bullet.included &&
+            (bullet.locked || section.locked) &&
+            bullet.text.trim().toLowerCase() === skill.trim().toLowerCase(),
+        ),
+    );
+    return {
+      disabled: disabled || locked,
+      title: locked
+        ? "Unlock this skill in Edit to remove it"
+        : "Remove skill and review mentions",
+    };
+  };
+  const removeSkill = (sectionId: string, skill: string) => {
+    const matches = findSkillMentions(draft, skill);
+    if (matches.length) setRemoval({ draft, skill, sectionId, matches });
+    else onChange(removeSkillFromDraft(draft, sectionId, skill));
+  };
+
+  return { removal, setRemoval, removalProps, removeSkill };
 }
