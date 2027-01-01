@@ -210,7 +210,7 @@ export async function continueApplicationPage(
   };
 }
 
-export async function findOlderApplicationPageAfterTransfer(state: {
+async function findOlderApplicationPageAfterTransfer(state: {
   sourceAttempt: number;
   browser: BrowserSessionRuntime;
   row: ApplicationRow;
@@ -234,7 +234,7 @@ export async function findOlderApplicationPageAfterTransfer(state: {
   return { remaining };
 }
 
-export async function findPriorApplicationPage(state: {
+async function findPriorApplicationPage(state: {
   browser: BrowserSessionRuntime;
   row: ApplicationRow;
   current: (row: ApplicationRow) => boolean;
