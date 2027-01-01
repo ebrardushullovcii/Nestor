@@ -15,7 +15,13 @@ import type { BrowserCdpBridge } from "../cdp-bridge/browser-cdp-bridge";
 import type { BrowserPasswords } from "../passwords/browser-passwords";
 import type { IdleAutomationTeardown } from "./automation/idle-automation-teardown";
 import type { BrowserCdpPage } from "../cdp-bridge/protocol";
-import type { ViewRect } from "./window/page-placement";
+
+export interface ViewRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface BrowserPage extends BrowserCdpPage {
   view: WebContentsView;

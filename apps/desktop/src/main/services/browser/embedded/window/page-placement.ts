@@ -2,8 +2,11 @@ import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 import { BaseWindow, screen, type WebContents } from "electron";
 import type { DesktopBrowserSnapshot } from "@nestor/contracts";
 
-import type { BrowserState } from "../embedded-browser-state";
-import { type BrowserPage } from "../embedded-browser-state";
+import type {
+  BrowserPage,
+  BrowserState,
+  ViewRect,
+} from "../embedded-browser-state";
 import {
   syncTabLifecycle,
   noteAutomationCommand,
@@ -350,13 +353,6 @@ async function snapshotIsPrivate(contents: WebContents) {
       )
     ).some(Boolean)
   );
-}
-
-export interface ViewRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 }
 
 /** Below this a page cannot lay out a form, so the size is not used. */
