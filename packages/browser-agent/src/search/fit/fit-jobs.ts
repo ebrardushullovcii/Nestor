@@ -1,5 +1,5 @@
 import { isModelOutputLimit, isModelInputLimit } from "@nestor/agent-runtime";
-import { candidateZoneOffsets } from "../../shared-eligibility";
+import { candidateZoneOffsets } from "@nestor/core";
 import { z } from "zod";
 import type { JobFitUpdate } from "@nestor/contracts";
 import { fitSchema, fitResponseSchema } from "./fit-response";

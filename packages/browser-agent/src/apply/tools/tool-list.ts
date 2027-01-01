@@ -1,5 +1,5 @@
-import { VISUAL_PAGE_TOOL_DEFINITIONS } from "../../visual-page-tools";
-import { KEYBOARD_TOOL_DEFINITIONS } from "../../keyboard-tools";
+import { VISUAL_PAGE_TOOL_DEFINITIONS } from "../../page-tools/visual-tools";
+import { KEYBOARD_TOOL_DEFINITIONS } from "../../page-tools/keyboard-tools";
 import { FINISH_TOOLS } from "./finish-tool";
 
 const GROUNDED_IN_PARAMETER = {

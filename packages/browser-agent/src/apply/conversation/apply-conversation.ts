@@ -1,7 +1,7 @@
 import type { AgentLoopTool } from "@nestor/agent-runtime";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import { accountDraftFacts } from "../../account-credential-tool";
-import { signInSessionFacts } from "../../tab-tools";
+import { accountDraftFacts } from "../../page-tools/saved-login-tools";
+import { signInSessionFacts } from "../../page-tools/tab-tools";
 import { createApplySharedGuidance } from "../prompts/apply-prompts";
 import type { ApplyRun } from "../run/apply-run";
 import type { ApplyPageHands } from "../types";

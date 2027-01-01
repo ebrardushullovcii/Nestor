@@ -1,6 +1,6 @@
 import type { AgentLoopMessage } from "@nestor/agent-runtime";
 import type { ApplyFormObservation } from "../../apply/types";
-import { createViewLedger } from "../../superseded-views";
+import { createViewLedger } from "../../page-tools/superseded-views";
 import type { AnnotatedKnownView } from "../shared/known-postings";
 import { searchObservationDelta } from "./observation-delta";
 import {

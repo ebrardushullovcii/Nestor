@@ -2,7 +2,7 @@ import { BrowserAgentPermissionsSchema } from "@nestor/contracts";
 import {
   buildSharedEligibilityGuidance,
   LANGUAGE_REQUIREMENT_RULE,
-} from "../../shared-eligibility";
+} from "@nestor/core";
 
 /**
  * Pay. The tax-basis and period rules are the person's; the currency rule

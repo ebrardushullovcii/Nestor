@@ -9,7 +9,7 @@ import {
   type LLMClient,
 } from "../agent/contracts";
 import type { ApplyPageHands } from "../apply/types";
-import { withBrowserPermissions } from "../browser-permission-policy";
+import { withBrowserPermissions } from "../agent/browser-permissions";
 import type { AgentResult } from "../types";
 import { readCachedSearchResult } from "./site-search/search-result-cache";
 import {

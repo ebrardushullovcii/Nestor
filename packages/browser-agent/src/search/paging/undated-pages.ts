@@ -5,7 +5,7 @@ import type {
   BrowserAgentReasoningTask,
   LLMClient,
 } from "../../agent/contracts";
-import { buildSharedEligibilityGuidance } from "../../shared-eligibility";
+import { buildSharedEligibilityGuidance } from "@nestor/core";
 import { postingUrlKey } from "../shared/known-postings";
 import type { PaginationProgressFact } from "./page-tracker";
 import { withWarmSearchCache } from "../model/warm-search-cache";

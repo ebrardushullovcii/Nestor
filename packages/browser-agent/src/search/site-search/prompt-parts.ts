@@ -1,4 +1,4 @@
-import { candidateZoneOffsets } from "../../shared-eligibility";
+import { candidateZoneOffsets } from "@nestor/core";
 import type { AgentConfig } from "../../types";
 import {
   workEligibilityForModel,

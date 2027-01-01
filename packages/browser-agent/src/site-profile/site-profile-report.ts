@@ -49,7 +49,9 @@ export function siteProfileReportTool(
   save?: (report: JobSiteProfileReport, uploadedDocumentId?: string) => boolean,
 ): AgentLoopTool {
   const name = save ? "record_site_profile" : "finish";
-  const applyArgs = finishArgs.omit({ personStep: true }).extend({ uploadedDocumentId: z.string().trim().min(1).optional() });
+  const applyArgs = finishArgs
+    .omit({ personStep: true })
+    .extend({ uploadedDocumentId: z.string().trim().min(1).optional() });
   return {
     definition: {
       type: "function",
@@ -69,24 +71,29 @@ export function siteProfileReportTool(
             },
             profile: { type: "string", enum: report.profile.options },
             resume: { type: "string", enum: report.resume.options },
-            ...(save ? {
-              uploadedDocumentId: {
-                ...nonBlank,
-                description: "When you uploaded a CV to this shared profile, give its exact upload documentId. Omit for an existing file.",
-              },
-            } : {
-              personStep: {
-                type: ["string", "null"],
-                minLength: 1,
-                pattern: "\\S",
-                description: "One short instruction for Needs you when only the person can supply a required fact or complete a step. Omit or use null for a review suggestion, optional detail, site problem or software failure. Never include secrets or private links.",
-              },
-            }),
+            ...(save
+              ? {
+                  uploadedDocumentId: {
+                    ...nonBlank,
+                    description:
+                      "When you uploaded a CV to this shared profile, give its exact upload documentId. Omit for an existing file.",
+                  },
+                }
+              : {
+                  personStep: {
+                    type: ["string", "null"],
+                    minLength: 1,
+                    pattern: "\\S",
+                    description:
+                      "One short instruction for Needs you when only the person can supply a required fact or complete a step. Omit or use null for a review suggestion, optional detail, site problem or software failure. Never include secrets or private links.",
+                  },
+                }),
             summary: nonBlank,
             updatedFields: {
               type: "array",
               items: nonBlank,
-              description: "Use the site's readable field labels, without internal data keys or field IDs.",
+              description:
+                "Use the site's readable field labels, without internal data keys or field IDs.",
             },
             remaining: {
               type: "array",
@@ -106,14 +113,20 @@ export function siteProfileReportTool(
       },
     },
     execute: async (raw) => {
-      const parsed = await (save ? applyArgs : finishArgs).safeParseAsync(parseToolArguments(raw));
+      const parsed = await (save ? applyArgs : finishArgs).safeParseAsync(
+        parseToolArguments(raw),
+      );
       if (!parsed.success)
         return {
           kind: "ok",
           status: "failed",
           content: name + " contract: " + parsed.error.message,
         };
-      const { uploadedDocumentId, ...result }: JobSiteProfileReport & { uploadedDocumentId?: string | undefined } = parsed.data;
+      const {
+        uploadedDocumentId,
+        ...result
+      }: JobSiteProfileReport & { uploadedDocumentId?: string | undefined } =
+        parsed.data;
       const summary = reportText(result.summary);
       const url = profilePath(
         result.profileUrl === "current_page"
@@ -122,19 +135,25 @@ export function siteProfileReportTool(
       );
       const profileUrl =
         url &&
-        Array.from(pages.visitedUrls()).some((seen) => profilePath(seen) === url)
+        Array.from(pages.visitedUrls()).some(
+          (seen) => profilePath(seen) === url,
+        )
           ? url
           : null;
       const data = {
         ...result,
-        ...(result.personStep ? { personStep: reportText(result.personStep) } : {}),
+        ...(result.personStep
+          ? { personStep: reportText(result.personStep) }
+          : {}),
         profileUrl,
         summary,
         updatedFields: result.updatedFields.map(reportText),
         remaining: result.remaining.map(reportText),
       };
       if (save) {
-        const saved = uploadedDocumentId ? save(data, uploadedDocumentId) : save(data);
+        const saved = uploadedDocumentId
+          ? save(data, uploadedDocumentId)
+          : save(data);
         return {
           kind: "ok",
           status: saved ? "done" : "failed",
@@ -150,7 +169,8 @@ export function siteProfileReportTool(
         finish: {
           reason: summary,
           stuck: false,
-          needsPerson: result.account === "sign_in_needed" || !!result.personStep,
+          needsPerson:
+            result.account === "sign_in_needed" || !!result.personStep,
           data,
         },
       };

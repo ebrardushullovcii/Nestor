@@ -1,5 +1,5 @@
 import { toJobSearchGoals } from "@nestor/contracts";
-import { buildSharedEligibilityGuidance } from "../../shared-eligibility";
+import { buildSharedEligibilityGuidance } from "@nestor/core";
 import { buildRequestedListingSelectionContextObject } from "./requested-listing-verification";
 import type { AgentConfig } from "../../types";
 import { SEARCH_ELIGIBILITY_GUIDANCE } from "./prompts";

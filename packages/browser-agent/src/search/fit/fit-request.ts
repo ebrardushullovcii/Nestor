@@ -1,4 +1,4 @@
-import { LANGUAGE_REQUIREMENT_RULE } from "../../shared-eligibility";
+import { LANGUAGE_REQUIREMENT_RULE } from "@nestor/core";
 import type { z } from "zod";
 import {
   FIT_SHORT_MAX,

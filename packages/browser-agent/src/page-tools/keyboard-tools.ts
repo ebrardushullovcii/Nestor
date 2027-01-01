@@ -7,13 +7,13 @@ import {
   rememberVerificationSecret,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { observedCommittedCallingCode } from "./apply/answers/phone-answer";
+import { observedCommittedCallingCode } from "../apply/answers/phone-answer";
 import {
   formatBoundedOptionList,
   type StoreContextPart,
-} from "./apply/page/picker-options";
-import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
-import { describeObservation } from "./apply/page/page-changes";
+} from "../apply/page/picker-options";
+import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
+import { describeObservation } from "../apply/page/page-changes";
 
 export const KEYBOARD_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
   {
@@ -263,3 +263,6 @@ export function createKeyboardTools(
     },
   }));
 }
+
+export const KEYBOARD_INSTRUCTIONS =
+  "Use type_keys to type text key by key into a field, and press_key for ArrowDown, Enter, Tab, Escape or other named keys. type_keys replaces any existing value by default (pass replace: false to append at the caret). For an autocomplete, read the returned suggestions and choose the person's value by clicking it or using ArrowDown and Enter. Probe fields only with the person's real values; never try an unrelated or invented value to test a field.";

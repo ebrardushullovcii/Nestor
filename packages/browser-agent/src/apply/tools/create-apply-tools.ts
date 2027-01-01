@@ -1,12 +1,12 @@
 import { answerSourceTool } from "./answer-source-tool";
-import { siteProfileReportTool } from "../../site-profile-report";
+import { siteProfileReportTool } from "../../site-profile/site-profile-report";
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
-import { createTabTools } from "../../tab-tools";
+import { createTabTools } from "../../page-tools/tab-tools";
 import {
   createAccountCredentialTools,
   createSavedLoginTools,
   createVaultPageReader,
-} from "../../account-credential-tool";
+} from "../../page-tools/saved-login-tools";
 import type { ApplyPageHands } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";

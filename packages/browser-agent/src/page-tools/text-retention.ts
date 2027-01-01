@@ -1,4 +1,8 @@
-import type { ApplyFormControl, ApplyFormObservation } from "./types";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+  ApplyPageHands,
+} from "../apply/types";
 
 export const TEXT_RETENTION_MS = 300;
 export const CLEARED_TEXT_ERROR =
@@ -32,4 +36,27 @@ export function textRetentionError(
   return value.trim().length > 0 && current.value.trim().length === 0
     ? CLEARED_TEXT_ERROR
     : null;
+}
+
+/** Type into a field, then read the page again to see that it kept the text. */
+export async function typeAndCheck(
+  hands: ApplyPageHands,
+  before: ApplyFormObservation,
+  observe: () => Promise<ApplyFormObservation>,
+  ref: string,
+  text: string,
+): Promise<{ ok: boolean; content: string }> {
+  const control = before.controls.find((entry) => entry.ref === ref);
+  const written = await hands.fillText(ref, text);
+  const refused = (error: string) => ({
+    ok: false,
+    content: `The field would not take that: ${error}`,
+  });
+  if (!written.ok) return refused(written.error);
+  await hands.wait(TEXT_RETENTION_MS);
+  const after = await observe();
+  const error = control
+    ? textRetentionError(before, after, control, text)
+    : "The field is no longer on this page.";
+  return error ? refused(error) : { ok: true, content: `Typed into ${ref}.` };
 }

@@ -5,21 +5,21 @@ import {
   type AgentLoopToolOutcome,
 } from "@nestor/agent-runtime";
 import { describeBrowserError } from "@nestor/contracts";
-import { createVisualPageTools } from "./visual-page-tools";
+import { createVisualPageTools } from "./visual-tools";
 import { createKeyboardTools } from "./keyboard-tools";
 import { createTabTools } from "./tab-tools";
 import {
   createAccountCredentialTools,
   createSavedLoginTools,
   createVaultPageReader,
-} from "./account-credential-tool";
+} from "./saved-login-tools";
 import {
   rememberVerificationSecret,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { TEXT_RETENTION_MS, textRetentionError } from "./apply/text-retention";
-import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
-import { describeObservation } from "./apply/page/page-changes";
+import { TEXT_RETENTION_MS, textRetentionError } from "./text-retention";
+import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
+import { describeObservation } from "../apply/page/page-changes";
 
 /**
  * The ordinary powers a person has in a browser, as tools.

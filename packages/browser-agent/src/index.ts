@@ -91,33 +91,39 @@ export * from "./apply";
 export {
   runSiteProfileAgent,
   type SiteProfileAgentInput,
-} from "./site-profile-agent";
+} from "./site-profile/site-profile-agent";
 
 export {
   runReplyCheckAgent,
   type ReplyCheckAgentInput,
-  type ReplyCheckMessageLookup,
-  type ReplyCheckTrackedApplication,
 } from "./replies/reply-check-agent";
 
 export {
+  type ReplyCheckMessageLookup,
+  type ReplyCheckTrackedApplication,
+} from "./replies/tracked-applications";
+
+export {
   runBoardCheckAgent,
+  type BoardCheckAgentInput,
+} from "./replies/board-check-agent";
+
+export {
   BoardCheckAgentResultSchema,
   boardCheckOutcomeValues,
   boardCheckStatusValues,
-  type BoardCheckAgentInput,
   type BoardCheckAgentResult,
   type BoardCheckFinding,
   type BoardCheckOutcome,
   type BoardCheckStatus,
-} from "./replies/board-check-agent";
+} from "./replies/finish-board-check";
 
 export { KNOWN_WEBMAIL, webmailUrlForEmail } from "./replies/webmail";
 export {
   createPageTools,
   type PageTools,
   type PageToolPolicy,
-} from "./page-tools";
+} from "./page-tools/page-tools";
 
 export { runJobSearchAgent } from "./search/job-search-agent";
 export {
@@ -137,6 +143,6 @@ export {
   withBrowserPermissions,
   browserStepReadyForAgent,
   type BrowserPermissionPolicy,
-} from "./browser-permission-policy";
+} from "./agent/browser-permissions";
 
 export { buildListingFitPerson } from "./search/shared/person-eligibility";

@@ -22,22 +22,22 @@ import {
   withVerificationPrivacy,
 } from "@nestor/core/run-trace";
 import { z } from "zod";
-import { accountDraftFacts } from "./account-credential-tool";
+import { accountDraftFacts } from "../page-tools/saved-login-tools";
 import {
   withConversationKey,
   withReasoningTask,
   type LLMClient,
-} from "./agent/contracts";
-import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
+} from "../agent/contracts";
+import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import {
   describeBrowserPermissions,
   withBrowserPermissions,
-} from "./browser-permission-policy";
-import { KEYBOARD_INSTRUCTIONS } from "./keyboard-instructions";
-import { createPageTools, type PageTools } from "./page-tools";
-import { signInSessionFacts } from "./tab-tools";
+} from "../agent/browser-permissions";
+import { createPageTools, type PageTools } from "../page-tools/page-tools";
+import { signInSessionFacts } from "../page-tools/tab-tools";
 import { reportText, siteProfileReportTool } from "./site-profile-report";
-import { describeObservation } from "./apply/page/page-changes";
+import { describeObservation } from "../apply/page/page-changes";
+import { KEYBOARD_INSTRUCTIONS } from "../page-tools/keyboard-tools";
 
 export interface SiteProfileAgentInput {
   hands: ApplyPageHands;

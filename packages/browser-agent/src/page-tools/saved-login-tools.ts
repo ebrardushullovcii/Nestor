@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
-import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
+import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 
 type RefreshPage = () => Promise<string>;
 

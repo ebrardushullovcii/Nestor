@@ -4,7 +4,7 @@ import type { JobPosting } from "@nestor/contracts";
 import type { Page } from "playwright";
 import type { JobExtractor, LLMClient } from "../../agent/contracts";
 import type { ApplyFormObservation, ApplyPageHands } from "../../apply/types";
-import { createPageTools } from "../../page-tools";
+import { createPageTools } from "../../page-tools/page-tools";
 import { requestedListingRejectionSchema } from "./requested-listing-verification";
 import type { AgentConfig, AgentProgress } from "../../types";
 import type { SearchResultCache } from "./search-result-cache";

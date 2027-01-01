@@ -2,7 +2,8 @@ import {
   BrowserAgentPermissionsSchema,
   type BrowserAgentPermissions,
 } from "@nestor/contracts";
-import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
+import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
+
 type GoogleIdentityContext = {
   intendedEmail: string | null;
   entry: "basic" | "unproven";

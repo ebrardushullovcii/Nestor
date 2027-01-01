@@ -16,7 +16,7 @@ import type {
 import {
   buildSharedEligibilityGuidance,
   candidateZoneOffsets,
-} from "../../shared-eligibility";
+} from "@nestor/core";
 import {
   workEligibilityForModel,
   candidateEligibility,

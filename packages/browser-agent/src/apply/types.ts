@@ -55,7 +55,7 @@ import type {
   StoredApplyPickerAttempt,
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-import type { BrowserPermissionPolicy } from "../browser-permission-policy";
+import type { BrowserPermissionPolicy } from "../agent/browser-permissions";
 import type { FormReplay } from "./form-state/form-replay";
 
 /**

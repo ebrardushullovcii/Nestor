@@ -9,7 +9,7 @@ import type {
 import {
   buildSharedEligibilityGuidance,
   candidateZoneOffsets,
-} from "../../shared-eligibility";
+} from "@nestor/core";
 import { workEligibilityForModel } from "../shared/person-eligibility";
 import { atsProviderForUrl } from "../feeds/public-boards";
 

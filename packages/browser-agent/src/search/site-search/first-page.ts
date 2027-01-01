@@ -4,7 +4,7 @@ import {
   SourceDebugPhaseEvidenceSchema,
   type JobPosting,
 } from "@nestor/contracts";
-import { isAllowedUrl } from "../../allowlist";
+import { isAllowedUrl } from "./allowed-url";
 import type { LLMClient } from "../../agent/contracts";
 import type { ApplyPageHands } from "../../apply/types";
 import type { AgentConfig, AgentResult } from "../../types";

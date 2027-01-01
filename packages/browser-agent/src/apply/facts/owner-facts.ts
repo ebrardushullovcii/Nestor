@@ -2,7 +2,7 @@ import {
   formatProofBankForModel,
   normalizeProofEntityName,
 } from "@nestor/contracts";
-import { candidateZoneOffsets } from "../../shared-eligibility";
+import { candidateZoneOffsets } from "@nestor/core";
 import { phoneCallingCode, phoneLocalNumber } from "../answers/phone-answer";
 import { workEligibilityForModel } from "../../search/shared/person-eligibility";
 import type { ApplyAnswerSources } from "../types";

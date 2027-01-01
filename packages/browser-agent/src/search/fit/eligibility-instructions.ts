@@ -1,7 +1,7 @@
 import {
   buildSharedEligibilityGuidance,
   SHARED_WORK_ELIGIBILITY_RULES,
-} from "../../shared-eligibility";
+} from "@nestor/core";
 import { COUNTRY_SCOPE_GUIDANCE } from "../shared/person-eligibility";
 
 export { buildSharedEligibilityGuidance, SHARED_WORK_ELIGIBILITY_RULES };

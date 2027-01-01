@@ -1,6 +1,5 @@
-import { describeBrowserPermissions } from "../../browser-permission-policy";
-import { KEYBOARD_INSTRUCTIONS } from "../../keyboard-instructions";
-import { buildSharedEligibilityGuidance } from "../../shared-eligibility";
+import { describeBrowserPermissions } from "../../agent/browser-permissions";
+import { buildSharedEligibilityGuidance } from "@nestor/core";
 import type { AgentConfig } from "../../types";
 import {
   COUNTRY_SCOPE_GUIDANCE,
@@ -15,6 +14,7 @@ import {
   collectionContext,
   postingWindowInstruction,
 } from "./prompt-parts";
+import { KEYBOARD_INSTRUCTIONS } from "../../page-tools/keyboard-tools";
 
 export const LISTING_INDEX_GUIDANCE =
   "If the requested vacancy is missing or expired and the site sends you to its main jobs index or search home, record the requested vacancy as unavailable and leave listingIndexUrl unset. The landing URL may include a query or fragment for the missing-posting notice. If the requested vacancy URL redirects to or serves a different vacancy (another employer or clearly different role), record the requested vacancy as unavailable/closed using only the card's own facts and never copy the unrelated vacancy's description, employer, or URL onto it. Use listingIndexUrl only for a distinct sub-index that the card actually represents, such as an employer's multi-role page or a category directory. Give its observed address and let inventory collection read its other vacancies.";

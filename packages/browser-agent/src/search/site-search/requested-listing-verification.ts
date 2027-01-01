@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ListingRejectionCategorySchema } from "@nestor/contracts";
-import { buildSharedEligibilityGuidance } from "../../shared-eligibility";
+import { buildSharedEligibilityGuidance } from "@nestor/core";
 import type { AgentConfig } from "../../types";
 import { LISTING_INDEX_GUIDANCE } from "./prompts";
 import { postingUrlKey } from "../shared/known-postings";

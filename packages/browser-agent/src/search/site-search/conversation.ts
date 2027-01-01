@@ -3,7 +3,7 @@ import {
   traceSafe,
   redactVerificationText,
 } from "@nestor/core/run-trace";
-import { mailboxAccountFacts } from "../../tab-tools";
+import { mailboxAccountFacts } from "../../page-tools/tab-tools";
 import {
   runAgentLoop,
   type AgentLoopMessage,

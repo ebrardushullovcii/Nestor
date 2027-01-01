@@ -6,8 +6,8 @@ import {
 } from "../attempts/note-stall-input";
 import { type AgentLoopTool } from "@nestor/agent-runtime";
 import { describeBrowserError } from "@nestor/contracts";
-import { createVisualPageTools } from "../../visual-page-tools";
-import { createKeyboardTools } from "../../keyboard-tools";
+import { createVisualPageTools } from "../../page-tools/visual-tools";
+import { createKeyboardTools } from "../../page-tools/keyboard-tools";
 import { getApplyToolDefinitions } from "./tool-list";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
