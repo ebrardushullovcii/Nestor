@@ -1,17 +1,17 @@
 import type { AssistantScreen } from "@nestor/contracts";
 import { z } from "zod";
-import type { AssistantToolDefinition, AssistantToolGroup } from "../tool-kit";
-import { assistantToolGroupValues, defineTool, json } from "../tool-kit";
+import type { AssistantToolDefinition, AssistantToolGroup } from "../turns/tool-kit";
+import { assistantToolGroupValues, defineTool, json } from "../turns/tool-kit";
 import { applicationTools } from "./application-tools";
-import { browserTools } from "./browser-tools";
+import { browserTools } from "./browser/browser-tools";
 import { jobsTools } from "./jobs-tools";
-import { fileTools, profileTools } from "./profile-tools";
-import { recommendJobSourcesTool } from "./recommend-job-sources";
+import { fileTools, profileTools } from "./profile/profile-tools";
+import { recommendJobSourcesTool } from "./job-sources/recommend-job-sources";
 import { registeredActionTools } from "./registered-action-tools";
-import { settingsTools } from "./settings-tools";
-import { workspaceTools } from "./workspace-tools";
+import { settingsTools } from "./workspace/settings-tools";
+import { workspaceTools } from "./workspace/workspace-tools";
 
-export { undoReceipt } from "./undo-profile-change";
+export { undoReceipt } from "./profile/undo-profile-change";
 
 /**
  * The tool catalog (plan §6). Every group is present in a fixed order so the

@@ -1,21 +1,21 @@
 import {
   type AssistantSessionHostOptions,
   SessionHostState,
-} from "./session-host-state";
-import { sessionBrowser } from "./session-browser";
-import { sessionToolOperations } from "./session-tool-operations";
-import { sessionConversations } from "./session-conversations";
-import { sessionMessages } from "./session-messages";
-import { sessionCancellation } from "./session-cancellation";
-import { sessionTurnContext } from "./session-turn-context";
-import { sessionTurn } from "./session-turn";
-import { sessionTurnEvents } from "./session-turn-events";
-import { sessionPersistence } from "./session-persistence";
-import { sessionRunWatches } from "./session-run-watches";
-import { sessionRunContinuation } from "./session-run-continuation";
-import { sessionChanges } from "./session-changes";
-import { sessionRecovery } from "./session-recovery";
-import { sessionResultSets } from "./session-result-sets";
+} from "./session-state/session-host-state";
+import { sessionBrowser } from "./session-state/session-browser";
+import { sessionToolOperations } from "./turns/session-tool-operations";
+import { sessionConversations } from "./session-state/session-conversations";
+import { sessionMessages } from "./session-state/session-messages";
+import { sessionCancellation } from "./session-state/session-cancellation";
+import { sessionTurnContext } from "./turns/session-turn-context";
+import { sessionTurn } from "./turns/session-turn";
+import { sessionTurnEvents } from "./turns/session-turn-events";
+import { sessionPersistence } from "./session-state/session-persistence";
+import { sessionRunWatches } from "./run-progress/session-run-watches";
+import { sessionRunContinuation } from "./run-progress/session-run-continuation";
+import { sessionChanges } from "./session-state/session-changes";
+import { sessionRecovery } from "./session-state/session-recovery";
+import { sessionResultSets } from "./session-state/session-result-sets";
 import {
   type AssistantNavigationAcknowledgment,
   type AssistantAnswerQuestionInput,
@@ -38,7 +38,7 @@ import {
 export type {
   AssistantModelHandle,
   AssistantModelResolution,
-} from "./session-host-state";
+} from "./session-state/session-host-state";
 
 /**
  * The assistant session host (ADR 0037).

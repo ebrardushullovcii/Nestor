@@ -5,8 +5,8 @@ import {
   type AssistantInstructionGrant,
 } from "@nestor/contracts";
 import { z } from "zod";
-import { checkGrantTargets, narrowGrant } from "../grants";
-import { AssistantToolError, defineTool, json } from "../tool-kit";
+import { checkGrantTargets, narrowGrant } from "../actions/grants";
+import { AssistantToolError, defineTool, json } from "../turns/tool-kit";
 import { plural } from "./format";
 const Id = NonEmptyStringSchema.max(200);
 

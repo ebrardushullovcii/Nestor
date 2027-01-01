@@ -4,58 +4,58 @@ export {
   type AssistantModelResolution,
 } from "./session-host";
 export type { AssistantBrowserLease, AssistantBrowserPort } from "./ports";
-export type { AssistantHostPorts } from "./tool-contracts";
+export type { AssistantHostPorts } from "./turns/tool-contracts";
 export type {
   AssistantReadCommand,
   AssistantReadInput,
   AssistantReadOutput,
   AssistantPersonalState,
   RunAssistantReadCommand,
-} from "./store-reads";
+} from "./session-state/store-reads";
 export {
   createAssistantModelHandle,
   createScriptedAssistantModelHandle,
-} from "./model-handle";
-export { createScriptedAssistantModel } from "./scripted-model";
-export { ACTION_INVENTORY } from "./action-inventory";
-export type { ActionInventoryEntry } from "./action-coverage";
+} from "./session-state/model-handle";
+export { createScriptedAssistantModel } from "./scripted-model/scripted-model";
+export { ACTION_INVENTORY } from "./actions/action-inventory";
+export type { ActionInventoryEntry } from "./actions/action-coverage";
 export {
   buildAssistantToolCatalog,
   listAllAssistantToolNames,
   type AssistantCatalogMode,
 } from "./tools";
-export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./grants";
+export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./actions/grants";
 export {
   JOB_FINDER_ACTIONS,
   executeJobFinderAction,
   type JobFinderActionId,
-} from "./action-registry";
+} from "./actions/action-registry";
 export { diffValues, undoChangeEntries } from "../shared/change-diff";
-export { assistantCommandTools } from "./command-tools";
+export { assistantCommandTools } from "./actions/command-tools";
 export {
   followApplications,
   followApplicationBatch,
   followResumePrepBatch,
   followResumeWrites,
   followStartedSearch,
-} from "./run-watch";
-export { trackerReadReceipts } from "./tracker-read-receipts";
-export { guardProfileCommand } from "./profile-command-guard";
-export { AssistantToolError } from "./tool-kit";
+} from "./run-progress/run-watch";
+export { trackerReadReceipts } from "./actions/tracker-read-receipts";
+export { guardProfileCommand } from "./actions/profile-command-guard";
+export { AssistantToolError } from "./turns/tool-kit";
 export {
   guardResumeEditor,
   resumeCommandReceipts,
   resumeExportResult,
   resumeReadResult,
   resumeResultData,
-} from "./resume-command-receipts";
-export type { AssistantToolDefinition, AssistantToolContext } from "./tool-kit";
+} from "./actions/resume-command-receipts";
+export type { AssistantToolDefinition, AssistantToolContext } from "./turns/tool-kit";
 
-export { needsYouCommandTools } from "./needs-you-commands";
-export type { RunNeedsYouCommand } from "./needs-you-command-runner";
+export { needsYouCommandTools } from "./actions/needs-you-commands";
+export type { RunNeedsYouCommand } from "./actions/needs-you-command-runner";
 
-export type { AssistantWorkspaceCommands } from "./workspace-commands";
-export { profilePatchReceipts } from "./profile-patch-receipts";
+export type { AssistantWorkspaceCommands } from "./actions/workspace-commands";
+export { profilePatchReceipts } from "./actions/profile-patch-receipts";
 export {
   probeJobSources,
   type ProbeJobSourcesInput,

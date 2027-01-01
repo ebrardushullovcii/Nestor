@@ -244,6 +244,17 @@ export const BROWSER_AGENT_AREAS = {
 
 /** Smaller folders within the package behind the screens. */
 export const JOB_FINDER_CORE_PARTS = {
+  assistant: [
+    "actions",
+    "run-progress",
+    "scripted-model",
+    "session-state",
+    "tools/browser",
+    "tools/job-sources",
+    "tools/profile",
+    "tools/workspace",
+    "turns",
+  ],
   applying: ["documents", "preparation", "review", "sending"],
   applications: [
     "page-handoffs",

@@ -1,5 +1,5 @@
 import { plainFieldName } from "./profile-field-labels";
-import type { AssistantPersonalState } from "./store-reads";
+import type { AssistantPersonalState } from "./session-state/store-reads";
 import { resolveProfileResumeLevel } from "../resumes/write-resume";
 import { describeProfileAssistantBehavior } from "@nestor/ai-providers";
 import type {
@@ -17,7 +17,7 @@ import {
   JobSelectionSchema,
   type JobSelection,
 } from "@nestor/contracts";
-import type { AssistantLiveWork, AssistantWorkState } from "./work-state";
+import type { AssistantLiveWork, AssistantWorkState } from "./run-progress/work-state";
 
 /**
  * The sidebar's model input (ADR 0037).

@@ -246,7 +246,7 @@
   "packages/job-finder/src/applications/application-service.ts": {"exports": ["PERSON_SEND_INSTRUCTION"]},
   "packages/job-finder/src/applications/preparation/facts-recheck.ts": {"types": ["FactsRecheckReview"]},
   "packages/job-finder/src/applying/documents/verified-upload-receipts.ts": {"exports": ["originOfUrl"]},
-  "packages/job-finder/src/assistant/action-inventory.ts": {"types": ["ActionCoverage", "ActionInventoryEntry"]},
+  "packages/job-finder/src/assistant/actions/action-inventory.ts": {"types": ["ActionCoverage", "ActionInventoryEntry"]},
   "packages/job-finder/src/shared/change-diff.ts": {"exports": ["deepEqual"], "types": ["ChangeEntry"]},
   "packages/job-finder/src/assistant/host-entry.ts": {"exports": ["checkGrantTargets", "narrowGrant"], "types": ["AssistantBrowserLease", "AssistantPersonalState", "AssistantWorkspaceCommands", "RunAssistantReadCommand"]},
   "packages/job-finder/src/assistant/index.ts": {"exports": ["JOB_FINDER_ACTIONS", "buildAssistantToolCatalog", "checkGrantTargets", "createScriptedAssistantModel", "diffValues", "executeJobFinderAction", "listAllAssistantToolNames", "narrowGrant", "undoChangeEntries"], "types": ["ActionInventoryEntry", "AssistantCatalogMode", "AssistantModelHandle", "AssistantPersonalState", "AssistantReadCommand", "AssistantReadInput", "AssistantReadOutput", "AssistantToolDefinition", "JobFinderActionId", "JobSourceProbeResult", "ProbeJobSourcesInput", "RunAssistantReadCommand"]},

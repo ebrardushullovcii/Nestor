@@ -16,7 +16,7 @@ import {
   AssistantToolError,
   type AssistantToolContext,
   type AssistantToolDefinition,
-} from "./tool-kit";
+} from "./turns/tool-kit";
 
 /** The longest delay a Node timer holds (about 24.8 days). */
 const MAX_TIMER_MS = 2_147_483_647;

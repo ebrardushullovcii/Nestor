@@ -4,18 +4,18 @@ export {
   type AssistantModelResolution,
 } from "./session-host";
 export type { AssistantBrowserLease, AssistantBrowserPort } from "./ports";
-export type { AssistantHostPorts } from "./tool-contracts";
+export type { AssistantHostPorts } from "./turns/tool-contracts";
 export type {
   AssistantPersonalState,
   AssistantReadCommand,
   AssistantReadInput,
   AssistantReadOutput,
   RunAssistantReadCommand,
-} from "./store-reads";
-export type { AssistantWorkspaceCommands } from "./workspace-commands";
+} from "./session-state/store-reads";
+export type { AssistantWorkspaceCommands } from "./actions/workspace-commands";
 export {
   createAssistantModelHandle,
   createScriptedAssistantModelHandle,
-} from "./model-handle";
-export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./grants";
+} from "./session-state/model-handle";
+export { decideUnderGrants, checkGrantTargets, narrowGrant } from "./actions/grants";
 export { savedResumeDigestMatches } from "../resumes/resume-file-integrity";
