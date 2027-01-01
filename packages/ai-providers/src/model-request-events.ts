@@ -1,8 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type {
-  ModelRequestEvent,
-  ModelRequestHttpError,
-} from "./model-request-transport";
+import type { ModelRequestEvent } from "./transport/model-request-options";
+import type { ModelRequestHttpError } from "./transport/model-request-errors";
 
 const events = new AsyncLocalStorage<{
   waiting: Set<object>;

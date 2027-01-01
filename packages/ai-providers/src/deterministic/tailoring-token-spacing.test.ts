@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeTechnologyTokenSpacing } from "./tailoring";
+import { normalizeTechnologyTokenSpacing } from "./resume-tailoring/resume-text-quality";
 
 /**
  * A keyword-matching ATS reads "ASP .NET Core" and "ASP.NET Core" as

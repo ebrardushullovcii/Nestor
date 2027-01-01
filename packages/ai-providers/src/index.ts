@@ -1,16 +1,29 @@
 export * from "./shared";
 export * from "./ai-provider-access-failure";
 export * from "./resume-import";
-export * from "./resume-vision";
-export * from "./browser-visual-analysis";
+export { OpenAiCompatibleResumeVisionProviderOptionsSchema, type OpenAiCompatibleResumeVisionProviderOptions, createOpenAiCompatibleResumeVisionProvider } from "./resume-image-import/resume-image-provider";
+export { createDeterministicResumeVisionProvider } from "./resume-image-import/resume-image-text-fallback";
+export { createResumeVisionProviderFromEnvironment, createDynamicResumeVisionProvider } from "./resume-image-import/resume-image-provider-routes";
+export { OpenAiCompatibleBrowserVisualProviderOptionsSchema, type OpenAiCompatibleBrowserVisualProviderOptions, createOpenAiCompatibleBrowserVisualAnalysisProvider, createBrowserVisualAnalysisProviderFromEnvironment } from "./browser-observations/browser-observation-provider";
+export { type BrowserVisualAnalysisProvider } from "./browser-observations/browser-observation-payload";
+export { createDeterministicBrowserVisualAnalysisProvider } from "./browser-observations/browser-observation-fallback";
 export * from "./live-assistant/index";
 export * from "./resume-import-helpers";
-export * from "./resume-generation-grounding";
-export * from "./deterministic/resume-parser";
+export { type ResumeGenerationInput, type ResumeGenerationEvidenceScope, type ResumeGenerationEvidenceItem, buildResumeGenerationEvidenceCatalog } from "./resume-grounding/resume-evidence-catalog";
+export { type ParsedEvidenceLinkedText, parseEvidenceLinkedText } from "./resume-grounding/resume-evidence-text";
+export { type CareerTimelineSkillSpan, type CareerTimelineRoleSpan, type CareerTimelineFacts, buildCareerTimelineFacts } from "./resume-grounding/career-timeline";
+export { type DraftTimelineSkillSpan, type DraftTimelineRoleSpan, type DraftTimelineFacts, buildDraftTimelineFacts } from "./resume-grounding/draft-timeline";
+export { buildGroundedResumeRewriteModelPayload, compactJobDescriptionForModel } from "./resume-grounding/resume-rewrite-payload";
+export { collectListingRequestedSkills, describeAggressiveResumeEditPolicy } from "./resume-grounding/listing-requested-skills";
+export { normalizeShoutedName } from "./deterministic/profile-import/resume-header-identity";
+export { buildDeterministicResumeProfileExtraction } from "./deterministic/profile-import/resume-profile-extraction";
 export * from "./deterministic";
 export * from "./openai-compatible";
-export * from "./agent-capabilities";
-export { completeTailoredResumeDraft } from "./openai-compatible-shared";
+export { findBulletsOnTwoCards, buildWriterProfileOutline, resumeLengthBudget } from "./assistant-tasks/resume-writer-outline";
+export { runResumeGenerationAgentTask } from "./assistant-tasks/resume-generation-task";
+export { runProfileCopilotAgentTask } from "./assistant-tasks/profile-copilot-task";
+export { runResumeEditAgentTask } from "./assistant-tasks/resume-edit-task";
+export { completeTailoredResumeDraft } from "./resume-response/resume-draft-completion";
 export {
   buildFitVerdictContext,
   JOB_FIT_JUDGING_BATCH_SIZE,
@@ -52,13 +65,9 @@ export {
   type ModelUsageContext,
   type ModelUsageSink,
 } from "./model-usage-scope";
-export {
-  buildEnvForResolvedAiRoute,
-  createDynamicStageRoutedJobFinderAiClient,
-  testAiProviderConnection,
-  type ResolvedAiRouteConfig,
-  type StageRoutedClientResolution,
-} from "./stage-routed-client";
+export { buildEnvForResolvedAiRoute, type ResolvedAiRouteConfig, type StageRoutedClientResolution } from "./route-env";
+export { createDynamicStageRoutedJobFinderAiClient } from "./provider-routing/stage-client-routing";
+export { testAiProviderConnection } from "./provider-routing/provider-connection-test";
 export { modelConversationKeys } from "./model-request-identity";
 export {
   withModelProviderProgress,

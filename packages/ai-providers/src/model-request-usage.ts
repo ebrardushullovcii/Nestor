@@ -1,11 +1,9 @@
 import type { ModelRequestUsage } from "@nestor/contracts";
 import { randomUUID } from "node:crypto";
-import type {
-  ModelApiMode,
-  ModelUsagePayload,
-} from "./openai-compatible-transport";
+import type { ModelApiMode } from "./openai-compatible-transport";
 import { normalizeModelUsage } from "./model-token-usage";
 import { scopedModelRequestPurpose } from "./model-usage-scope";
+import type { ModelUsagePayload } from "./transport/model-protocol-payloads";
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);

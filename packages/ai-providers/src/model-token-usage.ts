@@ -1,5 +1,6 @@
 import type { ModelTokenUsage } from "@nestor/contracts";
-import type { ModelUsagePayload } from "./openai-compatible-transport";
+
+import type { ModelUsagePayload } from "./transport/model-protocol-payloads";
 
 /** Cached input is a subset of input tokens, never subtracted from the cost target. */
 export function normalizeModelUsage(usage: ModelUsagePayload): ModelTokenUsage {
