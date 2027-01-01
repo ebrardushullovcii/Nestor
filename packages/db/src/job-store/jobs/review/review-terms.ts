@@ -1,6 +1,4 @@
-function asciiLower(text: string): string {
-  return text.replace(/[A-Z]+/g, (part) => part.toLowerCase());
-}
+import { asciiLower } from "../list/job-text-query";
 
 export function parseTerms(text: string): {
   terms: string[];

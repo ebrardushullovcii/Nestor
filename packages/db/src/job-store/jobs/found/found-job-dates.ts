@@ -4,6 +4,7 @@ import {
   extractSourcePostingDatesFromJob,
   mergeSourcePostingDates,
   selectAuthoritativePostedAtMs,
+  toValidMs,
 } from "../../postings/source-posting-dates";
 import { normalizeUrl } from "../../postings/urls";
 import { isEmployerOrAtsListingUrl } from "../../postings/apply-targets";
@@ -12,12 +13,6 @@ import type { SavedListingRecord } from "./own-listing-fields";
 export const REPOST_MIN_ADVANCE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const REPOST_MAX_FUTURE_SKEW_MS = 24 * 60 * 60 * 1000;
-
-function toMs(iso: string | null): number {
-  if (!iso) return 0;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? ms : 0;
-}
 
 export function mergeListingDates(input: {
   existingFacts: Record<string, unknown>;
@@ -135,7 +130,7 @@ export function readIncomingDates(job: FoundJob, now: number) {
     : [];
   const postedAt = initialSourceDates.length
     ? selectAuthoritativePostedAtMs(initialSourceDates)
-    : toMs(job.postedAt);
+    : toValidMs(job.postedAt);
 
   return { incomingSourceDates, initialSourceDates, postedAt };
 }

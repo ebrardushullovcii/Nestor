@@ -6,7 +6,7 @@ const SOURCE_KIND_PRIORITY: Record<SourcePostingDate["sourceKind"], number> = {
   board: 1,
 };
 
-function toValidMs(iso: string | null | undefined): number {
+export function toValidMs(iso: string | null | undefined): number {
   if (!iso) return 0;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : 0;

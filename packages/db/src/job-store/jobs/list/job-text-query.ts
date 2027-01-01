@@ -16,7 +16,7 @@ export const LITERAL_JOB_TEXT_CLAUSE = `NOT EXISTS (
   )
 )`;
 
-function asciiLower(text: string): string {
+export function asciiLower(text: string): string {
   return text.replace(/[A-Z]+/g, (part) => part.toLowerCase());
 }
 
