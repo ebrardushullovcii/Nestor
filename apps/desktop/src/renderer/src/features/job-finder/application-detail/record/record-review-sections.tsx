@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { Paperclip } from "lucide-react";
 import { formatWhen } from "../timeline/tracker-format";
 import type { describeRecord } from "./record-description";
-import { AttachmentEvidence } from "./resume-attachment-evidence";
+import { AttachmentEvidence } from "../documents/resume-attachment-evidence";
 
 export function eligibilityChoiceNote(
   decision: ApplicationDetails["eligibilityChoice"],

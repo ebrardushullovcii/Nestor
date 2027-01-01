@@ -47,4 +47,4 @@ export function SentReview(props: {
   );
 }
 
-export { buildCoverLetterPdfBytes } from "./cover-letter-pdf";
+export { buildCoverLetterPdfBytes } from "../documents/cover-letter-pdf";

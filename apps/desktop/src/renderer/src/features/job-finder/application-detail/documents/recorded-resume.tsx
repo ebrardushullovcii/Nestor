@@ -10,7 +10,7 @@ import {
   isSharedProfileResume,
   AttachmentNote,
 } from "./resume-attachment-evidence";
-import { Subheading } from "./record-heading";
+import { Subheading } from "../record/record-heading";
 import { ArchivedPdfPreview } from "./lazy-archived-pdf-preview";
 import type { RecordedResumeProps } from "./recorded-resume-props";
 import { PreparedResumeFile } from "./prepared-resume-file";

@@ -1,4 +1,4 @@
-import { SHOW_FILE_LABEL } from "../../application-detail/record/prepared-resume-file";
+import { SHOW_FILE_LABEL } from "../../application-detail/documents/prepared-resume-file";
 import type {
   ApplicationDetails,
   ApplicationReviewAnswer,

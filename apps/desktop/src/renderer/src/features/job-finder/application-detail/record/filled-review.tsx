@@ -11,9 +11,9 @@ import { plural } from "../../lists";
 import type { describeRecord } from "./record-description";
 import { SendHistory } from "./send-history";
 import { PostSendPageEvidence } from "./post-send-page-evidence";
-import { ResumeFile } from "./recorded-resume";
-import { AttachmentNote } from "./resume-attachment-evidence";
-import { CoverLetter } from "./recorded-cover-letter";
+import { ResumeFile } from "../documents/recorded-resume";
+import { AttachmentNote } from "../documents/resume-attachment-evidence";
+import { CoverLetter } from "../documents/recorded-cover-letter";
 import { RecordedAnswers, AnswerRow } from "./recorded-answers";
 
 import type { ReviewSections } from "./record-review-sections";

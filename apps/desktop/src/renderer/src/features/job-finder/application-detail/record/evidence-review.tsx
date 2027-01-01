@@ -14,17 +14,17 @@ import { StatusBadge } from "../../shared/notices/status-badge";
 import { LEVEL_LABEL } from "../../shared/resume/resume-format";
 import { receiptBasis } from "./receipt-basis";
 import { formatWhen } from "../timeline/tracker-format";
-import { isSharedProfileResume } from "./resume-attachment-evidence";
+import { isSharedProfileResume } from "../documents/resume-attachment-evidence";
 import { describeRecord, pageHost } from "./record-description";
-import { ResumeFile } from "./recorded-resume";
+import { ResumeFile } from "../documents/recorded-resume";
 
 import { SendReceipt, originalSentAtForReceipt } from "./send-receipt";
 
 import { PostSendPageEvidence } from "./post-send-page-evidence";
 import { RecordedAnswers } from "./recorded-answers";
-import { CoverLetter } from "./recorded-cover-letter";
+import { CoverLetter } from "../documents/recorded-cover-letter";
 
-import { ArchivedPdfPreview } from "./lazy-archived-pdf-preview";
+import { ArchivedPdfPreview } from "../documents/lazy-archived-pdf-preview";
 
 /**
  * What Apply put on the form, and its receipt once sent. Read-only: it shows

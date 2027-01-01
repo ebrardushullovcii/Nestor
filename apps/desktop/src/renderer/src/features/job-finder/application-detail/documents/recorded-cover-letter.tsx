@@ -15,7 +15,7 @@ import {
   buildCoverLetterPdfBytes,
   coverLetterPdfFileName,
 } from "./cover-letter-pdf";
-import { Subheading } from "./record-heading";
+import { Subheading } from "../record/record-heading";
 import type { RecordedCoverLetterProps } from "./recorded-cover-letter-props";
 import { CoverLetterEditor, LetterText } from "./cover-letter-editor";
 
