@@ -1,4 +1,4 @@
-import { BOT_CHECK_CHALLENGE_SELECTOR } from "./discovery/browser-agent";
+import { BOT_CHECK_CHALLENGE_SELECTOR } from "./browser-agent";
 import type { BrowserSessionRuntime } from "../shared/runtime-types";
 import type { BrowserAgentRuntimeOptions } from "./runtime-options";
 import { createRuntimeState } from "./playwright-runtime-state";

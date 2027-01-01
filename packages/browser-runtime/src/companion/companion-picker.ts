@@ -4,10 +4,9 @@ import type {
   ApplyWriteResult,
 } from "@nestor/contracts";
 import type { CompanionTab } from "./companion-tab";
-import { pickerSource } from "./picker/page-picker";
+import { pickerSource, type picker } from "./picker/page-picker";
 import { type Attempt, select } from "./picker/select-option";
 import { verify } from "./picker/verify-choice";
-import { prepareSearch, enterSearch } from "./picker/search-list";
 
 export async function choosePickerOption(
   tab: CompanionTab,
@@ -100,4 +99,49 @@ export async function choosePickerOption(
     error: "The picker did not confirm the selected value.",
     ...(controlState ? { controlState } : {}),
   };
+}
+
+function prepareSearch(el: HTMLElement, read: typeof picker) {
+  const { search } = read(el);
+  if (!search) return false;
+  search.focus();
+  if (!search.matches(":focus")) return false;
+  if (
+    search instanceof HTMLInputElement ||
+    search instanceof HTMLTextAreaElement
+  )
+    search.select();
+  else {
+    const range = document.createRange();
+    range.selectNodeContents(search);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  return true;
+}
+
+function enterSearch(el: HTMLElement, read: typeof picker) {
+  const { search, nodes, datalist } = read(el);
+  if (
+    !search?.matches(":focus") ||
+    datalist ||
+    nodes.length ||
+    search.getAttribute("aria-activedescendant")
+  )
+    return;
+  // Deliver the widget's search key without Chromium implicitly submitting
+  // the surrounding application form when the list is still empty.
+  for (const type of ["keydown", "keyup"])
+    search.dispatchEvent(
+      new KeyboardEvent(type, {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      }),
+    );
 }

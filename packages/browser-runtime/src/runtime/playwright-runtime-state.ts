@@ -8,7 +8,7 @@ import {
   type PreparedFormAttachment,
   type BrowserSessionState,
 } from "@nestor/contracts";
-import { createSearchResultCache } from "./discovery/browser-agent";
+import { createSearchResultCache } from "./browser-agent";
 import type { PreparedFormSnapshot } from "../prepared-form/prepared-form-recovery";
 import {
   applicationPreparationConcurrency,

@@ -19,9 +19,9 @@ import {
   hasBoundControlRefs,
 } from "../../page/page-control-refs";
 import { withAttachmentUploadOutcomes } from "../../attachments/attachment-upload-ledger";
-import { readChildFramePageMessages } from "../../page/child-frame-messages";
+
 import { CLOSED_SHADOW_SELECTOR } from "./selectors";
-import { mutationCounter } from "./mutation-count";
+
 import { readFileFieldLabels } from "./file-field-labels";
 import { readRawApplyPageOnce } from "./read-main-page";
 import { includeChildFrameContent } from "./read-frames";
@@ -143,4 +143,48 @@ export async function readRawApplyPage(page: Page): Promise<RawApplyPage> {
   setVerificationTracePage(page, visibleCodeInput);
   setVerificationPagePrivate(visibleCodeInput);
   return { ...snapshot, controls };
+}
+
+const mutationCounts = new WeakMap<Page, { count: number }>();
+
+function mutationCounter(page: Page): { count: number } {
+  let counter = mutationCounts.get(page);
+  if (!counter) {
+    counter = { count: 0 };
+    mutationCounts.set(page, counter);
+    const current = counter;
+    page.on("request", (request) => {
+      if (!["GET", "HEAD", "OPTIONS"].includes(request.method()))
+        current.count += 1;
+    });
+  }
+  return counter;
+}
+
+async function readChildFramePageMessages(
+  page: Page,
+  mainMessages: readonly RawApplyPageMessage[],
+): Promise<RawApplyPageMessage[]> {
+  const childFrames = page
+    .frames()
+    .filter((frame) => frame !== page.mainFrame());
+  if (childFrames.length === 0) {
+    return mainMessages.length > 1
+      ? [...mainMessages].sort((a, b) => a.at - b.at)
+      : [...mainMessages];
+  }
+  const childLists = await Promise.all(
+    childFrames.map((frame) =>
+      frame
+        .evaluate(
+          () =>
+            ((window as unknown as Record<string, unknown>)[
+              "__nestorPageMessages"
+            ] ?? []) as RawApplyPageMessage[],
+        )
+        .catch(() => [] as RawApplyPageMessage[]),
+    ),
+  );
+  const combined = [...mainMessages, ...childLists.flat()];
+  return combined.length > 1 ? combined.sort((a, b) => a.at - b.at) : combined;
 }

@@ -1957,13 +1957,13 @@ async function loadWorkspaceModules() {
       "/packages/browser-runtime/src/apply-page-mechanics.ts",
     );
     const readPage = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/page-mechanics/read-page.ts",
+      "/packages/browser-runtime/src/page-mechanics/observation/read-page.ts",
     );
     const documentSnapshot = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/page-mechanics/collect-document-snapshot.ts",
+      "/packages/browser-runtime/src/page-mechanics/observation/collect-document-snapshot.ts",
     );
     const pageSelectors = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/page-mechanics/selectors.ts",
+      "/packages/browser-runtime/src/page-mechanics/observation/selectors.ts",
     );
     const customCombobox = await vite.ssrLoadModule(
       "/packages/browser-runtime/src/controls/custom-combobox-state.ts",

@@ -2,10 +2,7 @@ import { getPrepareOnlyRequestPermit } from "../../prepare-only/playwright-appli
 import type { Page, Request as PageRequest, Response } from "playwright";
 import { hasUnboundedOrNoBody } from "../../page/network-response-shape";
 import { inspectMutationResponse } from "../mutation-response";
-import {
-  recordPrimaryConsumedReceipt,
-  getPrimaryConsumedReceipts,
-} from "./primary-receipts";
+
 import type { ObservedMutationResponse } from "../mutation-response-body";
 
 const requestTokens = new WeakMap<Response, string>();
@@ -253,5 +250,47 @@ export async function inspectPageMutationResponse(
       request: () => response.request(),
     },
     permit ? { permit } : undefined,
+  );
+}
+
+interface PrimaryConsumedReceipt {
+  id: string;
+  method: string;
+  url: string;
+  status: number;
+  text: string;
+  resolvedAt: number;
+}
+
+const primaryConsumedReceipts = new WeakMap<Page, PrimaryConsumedReceipt[]>();
+
+const MAX_PRIMARY_RECEIPTS_PER_PAGE = 64;
+
+function recordPrimaryConsumedReceipt(
+  page: Page,
+  receipt: PrimaryConsumedReceipt,
+): void {
+  let list = primaryConsumedReceipts.get(page);
+  if (!list) {
+    list = [];
+    primaryConsumedReceipts.set(page, list);
+  }
+  list.push(receipt);
+  if (list.length > MAX_PRIMARY_RECEIPTS_PER_PAGE) {
+    list.splice(0, list.length - MAX_PRIMARY_RECEIPTS_PER_PAGE);
+  }
+}
+
+function getPrimaryConsumedReceipts(
+  page: Page,
+  method: string,
+  url: string,
+): PrimaryConsumedReceipt[] {
+  const list = primaryConsumedReceipts.get(page);
+  if (!list?.length) return [];
+  const cutoff = Date.now() - 15_000;
+  return list.filter(
+    (item) =>
+      item.method === method && item.url === url && item.resolvedAt >= cutoff,
   );
 }

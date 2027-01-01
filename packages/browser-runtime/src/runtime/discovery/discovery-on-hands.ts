@@ -7,7 +7,7 @@ import {
   createApplyPageHands,
   runJobSearchAgent,
   type PageApiReadResult,
-} from "./browser-agent";
+} from "../browser-agent";
 import type { AgentDiscoveryOptions } from "../../shared/runtime-types";
 import type { JobPageExtractor } from "../runtime-options";
 import {

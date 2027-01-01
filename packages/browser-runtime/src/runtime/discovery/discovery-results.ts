@@ -6,7 +6,7 @@ import {
   type JobSource,
 } from "@nestor/contracts";
 import { getAiProviderAccessFailure } from "@nestor/ai-providers";
-import type { AgentConfig, AgentResult } from "./browser-agent";
+import type { AgentConfig, AgentResult } from "../browser-agent";
 import type { AgentDiscoveryOptions } from "../../shared/runtime-types";
 
 import { buildQuerySummary, formatDiscoveryWarning } from "./discovery-text";

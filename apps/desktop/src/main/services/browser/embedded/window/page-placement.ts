@@ -1,18 +1,20 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
-import { BaseWindow, screen } from "electron";
+import { BaseWindow, screen, type WebContents } from "electron";
 import type { DesktopBrowserSnapshot } from "@nestor/contracts";
 import {
   isUsableViewRect,
   resolvePanelPageBounds,
   type ViewRect,
 } from "./embedded-browser-layout";
-import { snapshotIsPrivate } from "./browser-snapshot-privacy";
+
 import type { BrowserState } from "../embedded-browser-state";
 import { type BrowserPage } from "../embedded-browser-state";
 import {
   syncTabLifecycle,
   noteAutomationCommand,
 } from "../tab-management/tab-sleep";
+import { readVisibleVerificationInputs } from "@nestor/browser-runtime/apply-page";
+import { isVerificationCodeControl } from "@nestor/contracts";
 
 /**
  * Automation pages must not pull the app to the front. On macOS almost
@@ -334,4 +336,23 @@ export function focusApp(state: BrowserState): void {
     )
   )
     state.window.webContents.focus();
+}
+
+const READ_VERIFICATION_INPUTS = `(${readVisibleVerificationInputs.toString()})()`;
+
+async function snapshotIsPrivate(contents: WebContents) {
+  return (
+    isVerificationMailboxUrl(contents.getURL()) ||
+    (
+      await Promise.all(
+        contents.mainFrame.framesInSubtree.map(async (frame) => {
+          if (isVerificationMailboxUrl(frame.url)) return true;
+          const inputs = (await frame.executeJavaScript(
+            READ_VERIFICATION_INPUTS,
+          )) as ReturnType<typeof readVisibleVerificationInputs>;
+          return inputs.some(isVerificationCodeControl);
+        }),
+      )
+    ).some(Boolean)
+  );
 }

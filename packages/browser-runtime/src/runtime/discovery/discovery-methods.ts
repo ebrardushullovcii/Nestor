@@ -12,7 +12,7 @@ import {
   readCachedSearchResult,
   runJobSearchAgent,
   type AgentResult,
-} from "./browser-agent";
+} from "../browser-agent";
 import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,

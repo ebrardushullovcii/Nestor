@@ -4,6 +4,7 @@ import {
   describeBrowserError,
   SubmissionFinalControlIdentitySchema,
   SubmissionObservationIdentitySchema,
+  type SubmissionFinalControlIdentity,
 } from "@nestor/contracts";
 import type { Page } from "playwright";
 import { watchPagePress } from "../requests/page-press-facts";
@@ -20,6 +21,10 @@ import type {
   ApplicationFormObservation,
   ApplicationFinalActionResult,
   ExecuteExactlyOneFinalActionInput,
+  ApplicationSafePageUrl,
+  ApplicationFinalControl,
+  ApplicationFinalActionBlockReason,
+  ApplicationExternalActionFacts,
 } from "../shared/submission-types";
 import { readSafePageUrl } from "./submission-hands/observation";
 import {
@@ -33,11 +38,7 @@ import {
   APPLICATION_FINAL_CONTROL_SELECTOR,
   observeApplicationForm,
 } from "./submission-hands/read-form";
-import {
-  emptyFacts,
-  sameControlIdentity,
-  blockedResult,
-} from "./submission-hands/final-action-results";
+
 import { pageTraceIsPrivate } from "../page/page-trace/trace-privacy";
 import { activeTaskPage, rememberTaskSendPage } from "../task-tabs/task-pages";
 import { createPlaywrightApplyPageMechanics } from "../apply-page/create-apply-page";
@@ -215,4 +216,41 @@ export async function executeExactlyOneFinalAction(
       ...(siteMessage ? { siteMessage } : {}),
     };
   });
+}
+
+function emptyFacts(
+  page: ApplicationSafePageUrl,
+): ApplicationExternalActionFacts {
+  return {
+    actionAttempted: false,
+    actionIssued: false,
+    actionCompleted: false,
+    pageBefore: page,
+    pageAfter: page,
+    urlChanged: false,
+    requestsObservedDuringAction: 0,
+    requestsAfterClick: [],
+  };
+}
+
+function sameControlIdentity(
+  left: SubmissionFinalControlIdentity,
+  right: SubmissionFinalControlIdentity,
+): boolean {
+  return left.ref === right.ref && left.signature === right.signature;
+}
+
+function blockedResult(input: {
+  reason: ApplicationFinalActionBlockReason;
+  observation: ApplicationFormObservation | null;
+  control?: ApplicationFinalControl | null;
+  facts: ApplicationExternalActionFacts;
+}): ApplicationFinalActionResult {
+  return {
+    outcome: "not_submitted",
+    reason: input.reason,
+    observation: input.observation,
+    control: input.control ?? null,
+    facts: input.facts,
+  };
 }

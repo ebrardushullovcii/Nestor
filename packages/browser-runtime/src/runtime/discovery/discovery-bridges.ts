@@ -1,6 +1,6 @@
 import type { ApplyRawPageHands } from "@nestor/contracts";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
-import type { AgentExtractorPageType, LLMClient } from "./browser-agent";
+import type { AgentExtractorPageType, LLMClient } from "../browser-agent";
 import type { BrowserPageHost } from "../../shared/runtime-types";
 
 import type {

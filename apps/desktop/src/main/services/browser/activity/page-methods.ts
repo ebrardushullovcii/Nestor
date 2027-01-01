@@ -2,7 +2,6 @@ import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationPageState, JobSource } from "@nestor/contracts";
 import type { ActivityState } from "./activity-state";
 import { syncNativePreparedForm } from "./prepared-form-sync";
-import { showBoundPage } from "./show-bound-page";
 
 /** The page of one application, and who works in it. */
 export function createPageMethods(
@@ -360,4 +359,13 @@ export function createOptionalPageMethods(
         } satisfies Partial<BrowserSessionRuntime>)
       : {}),
   };
+}
+
+function showBoundPage(activity: ActivityState, key: string): boolean {
+  const tabs = activity.browser.getApplicationTabIds(key);
+  // A live sign-in popup belongs to the same binding. A detached
+  // Playwright page must not cause Open to release the whole draft.
+  return tabs.length > 1
+    ? activity.browser.focusRetainedApplicationPage(key)
+    : tabs.length === 1 && activity.browser.showTab(tabs[0]!);
 }

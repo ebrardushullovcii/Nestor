@@ -23,7 +23,6 @@
   "apps/desktop/src/main/services/browser/companion/companion-extension-sync.ts": {"types": ["SyncStableExtensionResult"]},
   "apps/desktop/src/main/services/browser/companion/companion-profiles.ts": {"types": ["LaunchBrowserProfileOptions"]},
   "apps/desktop/src/main/services/browser/companion/companion-server.ts": {"exports": ["host"]},
-  "apps/desktop/src/main/services/browser/embedded/window/embedded-browser-focus-policy.ts": {"types": ["EmbeddedBrowserFocusAction", "EmbeddedBrowserFocusOperation"]},
   "apps/desktop/src/main/services/browser/embedded/automation/idle-automation-teardown.ts": {"types": ["IdleAutomationTeardownOptions"]},
   "apps/desktop/src/main/services/browser/embedded/site-icon-cache.ts": {"types": ["SiteIconFetch"]},
   "apps/desktop/src/main/services/browser/embedded/application-forms/waiting-form-memory.ts": {"types": ["WaitingFormReclaimEligibility"]},
