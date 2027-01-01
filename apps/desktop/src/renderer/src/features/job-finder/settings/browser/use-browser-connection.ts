@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import {
+  type CompanionLaunchProfileInput,
+  type CompanionLaunchResult,
   type CompanionStatus,
   type ExternalBrowserMode,
   type ExternalBrowserPreferencePatch,
@@ -9,6 +11,7 @@ import {
 import { type Feedback } from "./settings-external-browser-parts";
 
 import type { BrowserCompanionBridge } from "@nestor/contracts";
+import { pasteAddress } from "@renderer/lib/paste-address";
 
 export type SaveBrowserPreference = (
   patch: ExternalBrowserPreferencePatch,
@@ -100,7 +103,7 @@ export function useBrowserConnection(
 
   const launch = async (
     key: string,
-    action: () => Promise<{ launched: boolean }>,
+    action: () => Promise<CompanionLaunchResult>,
     opened: string,
     fail: string,
   ) => {
@@ -108,10 +111,25 @@ export function useBrowserConnection(
     if (result)
       setFeedback(
         result.launched
-          ? { tone: "positive", text: opened }
+          ? {
+              tone: "positive",
+              text: result.copiedAddress
+                ? pasteAddress(result.copiedAddress)
+                : opened,
+            }
           : { tone: "danger", text: fail },
       );
   };
+  const openExtensionsPage = (
+    key: string,
+    browser: Pick<CompanionLaunchProfileInput, "browserId" | "profileKey">,
+  ) =>
+    launch(
+      key,
+      () => companion!.launchProfile({ ...browser, openExtensionsPage: true }),
+      "Opened your browser's extensions page.",
+      "Couldn't open your browser. Open it yourself and go to its extensions page.",
+    );
 
   return {
     companion,
@@ -124,6 +142,7 @@ export function useBrowserConnection(
     setBusy,
     run,
     launch,
+    openExtensionsPage,
   };
 }
 export type BrowserConnection = ReturnType<typeof useBrowserConnection>;

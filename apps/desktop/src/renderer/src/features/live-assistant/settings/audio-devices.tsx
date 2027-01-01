@@ -153,7 +153,7 @@ export function CallApplications({ capture, save }: Props) {
         hint={
           tab
             ? "Requires the Nestor extension in Chrome or Edge."
-            : applicationHint(!!missing)
+            : applicationHint(!!missing, !selected)
         }
         options={[{ value: defaultDevice, label: "All apps" }, ...options]}
         value={selected?.id ?? defaultDevice}
@@ -217,8 +217,9 @@ function AudioSuggestions({
     </>
   );
 }
-function applicationHint(missing: boolean) {
+function applicationHint(missing: boolean, all: boolean) {
   if (missing) return "Open the saved app, then reopen this menu.";
+  if (all) return "Choose one app to leave out other sounds.";
   return desktopPlatform() === "win32"
     ? "Includes the selected app and its child processes, including browser tabs."
     : "An app includes all its windows and tabs.";

@@ -208,6 +208,8 @@ export type CompanionTestConnectionResult = z.infer<
 export const CompanionLaunchResultSchema = z.object({
   launched: z.boolean(),
   detail: z.string(),
+  /** An address only the person can open there; it is on the clipboard. */
+  copiedAddress: z.string().optional(),
 });
 export type CompanionLaunchResult = z.infer<typeof CompanionLaunchResultSchema>;
 

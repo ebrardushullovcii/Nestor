@@ -51,7 +51,7 @@ function BrowserConnectionControls({
   profiles,
   pairingActions,
 }: BrowserConnectionProps) {
-  const { companion, launch, busy } = connection;
+  const { companion, launch, openExtensionsPage, busy } = connection;
   const { pinned, paired, pinnedOnline, pairing, selectedProfile } = profiles;
   const { copied, startPairing, cancelPairing, copyCode } = pairingActions;
   const status = describeConnection(connection, profiles);
@@ -102,17 +102,10 @@ function BrowserConnectionControls({
           onCancel={() => void cancelPairing()}
           onCopy={() => void copyCode(pairing.code)}
           onOpenExtensions={() =>
-            void launch(
-              "launch-extensions",
-              () =>
-                companion.launchProfile({
-                  profileKey:
-                    pairing.targetProfileKey ?? selectedProfile?.key ?? null,
-                  openExtensionsPage: true,
-                }),
-              "Opened your browser's extensions page.",
-              "Couldn't open your browser. Open it yourself and go to its extensions page.",
-            )
+            void openExtensionsPage("launch-extensions", {
+              profileKey:
+                pairing.targetProfileKey ?? selectedProfile?.key ?? null,
+            })
           }
           onRevealFolder={() =>
             void launch(
@@ -156,7 +149,7 @@ function ConnectedBrowserList({
   profiles,
   pairedActions,
 }: BrowserConnectionProps) {
-  const { companion, launch, busy } = connection;
+  const { companion, launch, openExtensionsPage, busy } = connection;
   const { paired, pinned, pinnedOnline, pin } = profiles;
   const { copiedExtensionsUrl, copyExtensionsUrl, testBrowser, unpair, tests } =
     pairedActions;
@@ -185,16 +178,9 @@ function ConnectedBrowserList({
           menuContainer={menuContainer}
           onCopyExtensionsUrl={() => void copyExtensionsUrl()}
           onOpenExtensions={() =>
-            void launch(
-              `launch-extensions:${browser.id}`,
-              () =>
-                companion.launchProfile({
-                  browserId: browser.id,
-                  openExtensionsPage: true,
-                }),
-              "Opened your browser's extensions page.",
-              "Couldn't open your browser. Open it yourself and go to its extensions page.",
-            )
+            void openExtensionsPage(`launch-extensions:${browser.id}`, {
+              browserId: browser.id,
+            })
           }
           onPin={() => void pin(browser)}
           onRevealFolder={() =>

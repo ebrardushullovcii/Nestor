@@ -298,7 +298,6 @@ export async function detectBrowserProfiles(
 }
 
 export interface LaunchBrowserProfileOptions {
-  openExtensionsPage?: boolean | undefined;
   background?: boolean | undefined;
   platform?: NodeJS.Platform | undefined;
 }
@@ -318,10 +317,6 @@ export async function launchBrowserProfile(
   };
   if (!executable) return failed;
   const args = ["--profile-directory=" + profile.profileDirectory];
-  if (options.openExtensionsPage)
-    args.push(
-      profile.family === "edge" ? "edge://extensions/" : "chrome://extensions/",
-    );
   const platform = options.platform ?? process.platform;
   const appBundle =
     platform === "darwin" && options.background

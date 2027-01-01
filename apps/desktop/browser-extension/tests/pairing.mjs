@@ -40,16 +40,30 @@ function nestor(name) {
         savePreference: (next) => {
           preference = next;
         },
+        // A browser that is not connected yet is only opened.
+        profiles: async () => [
+          {
+            profile: { key: "first-setup", family: "chrome" },
+            executable: "chrome",
+          },
+        ],
+        launchProfile: async () => ({ launched: true, detail: "" }),
+        copyText: async (text) => {
+          copied.push(text);
+        },
       }).start();
       return relay.status().relayPort;
     },
     close: () => relay?.close(),
     pair: async () => (await relay.startPairing()).pairing.code,
+    openExtensions: (browser) =>
+      relay.launchProfile({ ...browser, openExtensionsPage: true }),
     remove: () => relay.unpairBrowser(relay.status().pairedBrowsers[0].id),
     online: () => relay.status().pairedBrowsers.some((b) => b.connected),
     name,
   };
 }
+const copied = [];
 async function waitFor(check, what, ms) {
   const start = Date.now();
   while (Date.now() - start < ms) {
@@ -123,6 +137,19 @@ try {
   await enter(await a.pair());
   await connects(a, "first pairing");
   const [first] = await stored();
+
+  const opened = await a.openExtensions({ browserId: first });
+  assert.deepEqual([opened.launched, opened.copiedAddress], [true, undefined]);
+  await waitFor(
+    () =>
+      context.pages().some((p) => p.url().startsWith("chrome://extensions")),
+    "The extension did not open the extensions page",
+    5000,
+  );
+  assert.deepEqual(copied, []);
+  const setup = await a.openExtensions({ profileKey: "first-setup" });
+  assert.equal(setup.copiedAddress, "chrome://extensions");
+  assert.deepEqual(copied, ["chrome://extensions"]);
 
   await a.close();
   assert.equal(await b.open(), port, "The stranger is not on the same port");

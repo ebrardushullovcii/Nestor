@@ -7,6 +7,7 @@ import type {
   ExternalBrowserFamily,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
+import { pasteAddress } from "@renderer/lib/paste-address";
 import { afterFirstScreen } from "../shared/layout/after-first-screen";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 
@@ -61,6 +62,7 @@ export function CompanionUpdateBanner() {
   const [dismissed, setDismissed] = useState(readDismissed);
   const [opening, setOpening] = useState(false);
   const [openFailed, setOpenFailed] = useState(false);
+  const [copiedAddress, setCopiedAddress] = useState<string>();
 
   useEffect(() => {
     const bridge = companionBridge();
@@ -129,6 +131,7 @@ export function CompanionUpdateBanner() {
         openExtensionsPage: true,
       });
       if (!result.launched) setOpenFailed(true);
+      setCopiedAddress(result.copiedAddress);
     } catch {
       setOpenFailed(true);
     } finally {
@@ -157,6 +160,10 @@ export function CompanionUpdateBanner() {
             <p className="text-xs text-foreground-soft">
               Couldn’t open {browserLabel}. Open its extensions page yourself
               and click Reload on Nestor Companion.
+            </p>
+          ) : copiedAddress ? (
+            <p className="text-xs text-foreground-soft">
+              {pasteAddress(copiedAddress)}
             </p>
           ) : null}
         </div>
