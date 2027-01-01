@@ -8,7 +8,7 @@
 - `packages/core`: small shared helpers and result types
 - `packages/db`: persistence and repository boundaries
 - `packages/browser-runtime`: browser lifecycle and generic automation primitives
-- `packages/browser-agent`: browser workflow policy, prompts, tool use, structured outputs
+- `packages/browser-agent`: browser workflow policy, prompts, tool use, structured outputs. `page/` describes what a page looks like to the model, `agent/` holds the shared model contracts and `page-tools/` the ordinary browsing tools; `site-profile/`, `search/`, `apply/` and `replies/` are the jobs built on them and import only downwards. `scripts/job-finder-areas.mjs` lists who may use whom; `pnpm job-finder:check` enforces it
 - `packages/job-finder`: the work behind Job Finder's screens, one folder per job: `job-search`, `job-sites` and `matching` find and judge jobs; `resume-import`, `profile` and `resumes` hold the person and their resumes; `applying`, `applications` and `replies` send and follow up; `daily-run` schedules; `assistant` works with all of them; `shared` is what every folder may use
 - `packages/job-list-policy`: shared listing identity, activity and ordering rules; no repository or workflow orchestration
 - `packages/live-assistant`: live call sessions, transcription queue, streamed answers, hotkey plan, review
