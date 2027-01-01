@@ -6,11 +6,13 @@ export {
 export {
   createJobFinderApplicationAuthorityService,
   getJobFinderApplicationAuthorityService,
+} from "./application-authority-service";
+export {
   JobFinderApplicationAuthorityError,
   type CreateJobFinderApplicationAuthorityServiceOptions,
   type JobFinderApplicationAuthorityErrorCode,
   type JobFinderApplicationAuthorityService,
-} from "./application-authority-service";
+} from "./authority/authority-contract";
 export {
   getProfileService,
   startJobFinderRuntime,
