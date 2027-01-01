@@ -6,30 +6,30 @@ export {
 export {
   createJobFinderApplicationAuthorityService,
   getJobFinderApplicationAuthorityService,
+} from "./authority/application-authority-service";
+export {
   JobFinderApplicationAuthorityError,
   type CreateJobFinderApplicationAuthorityServiceOptions,
   type JobFinderApplicationAuthorityErrorCode,
   type JobFinderApplicationAuthorityService,
-} from "./application-authority-service";
+} from "./authority/authority-contract";
 export {
   getProfileService,
   startJobFinderRuntime,
   beginJobFinderShutdown,
   setJobFinderRuntimeTestEnv,
   shutdownJobFinderRuntime,
-} from "./runtime";
+} from "./startup/runtime";
 export {
   importResumeFromSourcePath,
   retryInterruptedResumeImport,
-} from "./import-resume";
-export {
-  runDesktopResumeImportBenchmark,
-  defaultBenchmarkCases,
-} from "./resume-import-benchmark";
+} from "./resume-import/import-resume";
+export { runDesktopResumeImportBenchmark } from "./resume-import/resume-import-benchmark";
+export { defaultBenchmarkCases } from "./resume-import/resume-import-benchmark-cases";
 export {
   resetJobFinderWorkspace,
   getJobFinderStartupResetRecoveryFact,
-} from "./reset-workspace";
+} from "./reset/reset-workspace";
 export {
   getDesktopTestDelayMs,
   getResumePreviewTestMode,

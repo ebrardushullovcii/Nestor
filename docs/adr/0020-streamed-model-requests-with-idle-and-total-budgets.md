@@ -32,7 +32,7 @@ the gateway after a 20-second gap without a completion event.
 ## Decision
 
 - All model requests go through `performModelRequest` in
-  `packages/ai-providers/src/model-request-transport.ts`.
+  `packages/ai-providers/src/transport/model-request-transport.ts`.
 - Requests stream by default. The Responses API is asked for reasoning
   summaries; the text is discarded and only serves as a liveness signal.
 - An idle clock (default 180s without model progress) presumes the connection

@@ -11,7 +11,7 @@ import { resolveDesktopUserDataDirectory } from "../setup/user-data-directory";
 import {
   readPendingResetIntentSync,
   recordStartupResetRecoveryFact,
-} from "./job-finder/reset-intent-marker";
+} from "./job-finder/reset/reset-intent-marker";
 import { attachAiUsageSink, detachAiUsageSink } from "./ai-usage-sink";
 
 let store: JobStore | null = null;

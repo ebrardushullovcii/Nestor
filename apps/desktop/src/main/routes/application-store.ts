@@ -43,14 +43,14 @@ import {
 } from "./application-letter-edit";
 import { shell, type IpcMain } from "electron";
 
-import { getApplicationStore } from "../services/job-finder/application-store";
+import { getApplicationStore } from "../services/job-finder/applications/application-store";
 import { getJobStore } from "../services/job-store";
 import { getSendGuards } from "../services/send-guards";
 import { isDesktopTestApiEnabled } from "../services/job-finder/test-api";
 
 const loadApplicationService = () =>
   import("../services/applications").then((m) => m.getApplicationService());
-const loadJobFinderRuntime = () => import("../services/job-finder/runtime");
+const loadJobFinderRuntime = () => import("../services/job-finder/startup/runtime");
 
 /** Adds the letter the next fill or send will use, read the way that run reads it. */
 async function withLetterEdit(
@@ -59,7 +59,7 @@ async function withLetterEdit(
 ): Promise<ApplicationDetails> {
   try {
     const { getApplicationDocumentLibrary } = await import(
-      "../services/job-finder/application-document-library-instance"
+      "../services/job-finder/documents/application-document-library-instance"
     );
     const approved =
       await getApplicationDocumentLibrary().getLatestApprovedCoverLetter(
@@ -297,7 +297,7 @@ export async function executeApplicationStoreCommand(
       // closed if any sibling write fails or is skipped.
       if (receipt?.outcome === "outcome_uncertain") {
         const { getJobFinderApplicationAuthorityService } =
-          await import("../services/job-finder/application-authority-service");
+          await import("../services/job-finder/authority/application-authority-service");
         const nonWaitingSiblings = effectiveBefore.unsettledNonWaiting.filter(
           (entry) => entry.id !== receipt.id,
         );

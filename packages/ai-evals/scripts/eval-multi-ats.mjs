@@ -392,7 +392,7 @@ async function loadWorkspaceModules() {
       "/packages/ai-providers/src/index.ts",
     );
     const aiTransport = await vite.ssrLoadModule(
-      "/packages/ai-providers/src/openai-compatible-transport.ts",
+      "/packages/ai-providers/src/transport/model-payload-normalization.ts",
     );
     const browserAgent = await vite.ssrLoadModule(
       "/packages/browser-agent/src/index.ts",

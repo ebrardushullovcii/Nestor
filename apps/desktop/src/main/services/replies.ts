@@ -77,7 +77,7 @@ export async function checkApplicationReplies(
   options?: CheckRepliesOptions,
 ): Promise<CheckRepliesResult> {
   if (!service) {
-    const { startJobFinderRuntime } = await import("./job-finder/runtime");
+    const { startJobFinderRuntime } = await import("./job-finder/startup/runtime");
     const runtime = await startJobFinderRuntime();
     return runtime.replyChecks.checkReplies(options);
   }

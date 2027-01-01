@@ -1,4 +1,4 @@
-import { getApplicationStore } from "./job-finder/application-store";
+import { getApplicationStore } from "./job-finder/applications/application-store";
 import { readApplicationRecord } from "./application-record";
 
 /** The record of the most recent application sent for a job, or null. */

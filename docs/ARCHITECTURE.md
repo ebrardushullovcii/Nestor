@@ -171,7 +171,7 @@ prompt, `parallelToolCalls: true`, and one `fill_fields` batch per visible step.
 
 Task effort defaults depend on the route's model
 (`resolveTaskReasoningEffortsFromEnvironment` in
-`packages/ai-providers/src/openai-compatible-transport.ts`). An explicit
+`packages/ai-providers/src/transport/model-payload-normalization.ts`). An explicit
 `NESTOR_AI_*_REASONING_EFFORT` variable or a Settings > AI stage override always
 wins.
 
@@ -211,14 +211,14 @@ resumes (including German), sidebar Assistant, and 3-turn Live Assistant:
   apply-email formatting, worse `close` top-10 search ranking (`6/8` on `max`),
   and date/action hallucinations.
 - **Keep `max_output_tokens` at OpenCode's published `270_000` ceiling**
-  (`packages/ai-providers/src/model-output-limit.ts`). Muse Ember 1.1 has a
+  (`packages/ai-providers/src/transport/model-output-limit.ts`). Muse Ember 1.1 has a
   `1,048,576` input context window and a rare (~0.4% of calls) stochastic output
   degeneration loop that hits `max_output_tokens` after <500 reasoning tokens
   while normal form turns use ~600–2,100 output tokens; raising the output cap
   extends a runaway loop rather than unblocking legitimate work.
 - **Streams that send reasoning summaries reconnect after 90s without model
   progress.** `REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS`
-  (`packages/ai-providers/src/model-request-transport.ts`) applies to every
+  (`packages/ai-providers/src/transport/model-request-transport.ts`) applies to every
   streamed request with `reasoningSummary` (fit, resume, Apply, assistant,
   search). SSE heartbeats keep the socket clock alive but do not count as
   progress, so a stalled stream reconnects at about 90s instead of sitting

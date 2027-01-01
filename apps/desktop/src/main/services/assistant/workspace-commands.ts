@@ -5,7 +5,7 @@ export function createAssistantWorkspaceCommands(): AssistantWorkspaceCommands {
     name: K,
   ): AssistantWorkspaceCommands[K] =>
     ((...args: unknown[]) =>
-      import("../job-finder/runtime").then(async ({ getProfileService }) => {
+      import("../job-finder/startup/runtime").then(async ({ getProfileService }) => {
         const service = await getProfileService();
         return Reflect.apply(service[name], service, args) as unknown;
       })) as AssistantWorkspaceCommands[K];

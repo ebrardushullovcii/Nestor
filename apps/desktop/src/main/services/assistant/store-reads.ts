@@ -23,7 +23,7 @@ import { runApplicationCommand } from "../application-commands";
 import { runNeedsYouCommand } from "../../routes/needs-you";
 import { runTrackerCommand } from "../../routes/tracker";
 import { readPersonalWorkspaceState } from "@nestor/db";
-import { isDesktopResumeImportActive } from "../job-finder/import-resume-state";
+import { isDesktopResumeImportActive } from "../job-finder/resume-import/import-resume-state";
 
 const catalog = {
   ...JOB_COMMANDS,
@@ -53,7 +53,7 @@ export async function runAssistantReadCommand<K extends AssistantReadCommand>(
 export const readAssistantPersonalState: AssistantHostPorts["readPersonalState"] =
   async () => {
     // Setup brought up to date first, as the Profile route reads it.
-    const { getProfileService } = await import("../job-finder/runtime");
+    const { getProfileService } = await import("../job-finder/startup/runtime");
     await (await getProfileService()).refreshProfileSetup();
     const personal = readPersonalWorkspaceState(getJobStore());
     const [{ listLocalResumeTemplates }, sites] = await Promise.all([
@@ -70,7 +70,7 @@ export const readAssistantPersonalState: AssistantHostPorts["readPersonalState"]
       resumeImportActive:
         isDesktopResumeImportActive() ||
         (
-          await (await import("../job-finder/runtime")).getProfileService()
+          await (await import("../job-finder/startup/runtime")).getProfileService()
         ).isResumeImportActive(),
       generatedAt: new Date().toISOString(),
     };

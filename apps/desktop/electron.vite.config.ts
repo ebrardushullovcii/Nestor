@@ -87,11 +87,11 @@ const workspaceAliases = {
   ),
   "@nestor/ai-providers/access-state": path.resolve(
     currentDir,
-    "../../packages/ai-providers/src/ai-provider-access-state.ts",
+    "../../packages/ai-providers/src/provider-routing/ai-provider-access-state.ts",
   ),
   "@nestor/ai-providers/assistant-model-route": path.resolve(
     currentDir,
-    "../../packages/ai-providers/src/assistant-model-route.ts",
+    "../../packages/ai-providers/src/provider-routing/assistant-model-route.ts",
   ),
   "@nestor/ai-providers/local-cli": path.resolve(
     currentDir,
@@ -99,15 +99,15 @@ const workspaceAliases = {
   ),
   "@nestor/ai-providers/model-catalog": path.resolve(
     currentDir,
-    "../../packages/ai-providers/src/model-catalog-entry.ts",
+    "../../packages/ai-providers/src/model-catalog/model-catalog-entry.ts",
   ),
   "@nestor/ai-providers/model-usage-scope": path.resolve(
     currentDir,
-    "../../packages/ai-providers/src/model-usage-scope.ts",
+    "../../packages/ai-providers/src/model-requests/model-usage-scope.ts",
   ),
   "@nestor/ai-providers/route-env": path.resolve(
     currentDir,
-    "../../packages/ai-providers/src/route-env.ts",
+    "../../packages/ai-providers/src/provider-routing/route-env.ts",
   ),
   "@nestor/ai-providers": aiProvidersPath,
   "@nestor/browser-agent/listing-detail-extraction": path.resolve(
@@ -228,7 +228,7 @@ const mainConfig = {
         ),
         "discovery-cpu-worker": path.resolve(
           currentDir,
-          "src/main/services/job-finder/discovery-cpu-worker.ts",
+          "src/main/services/job-finder/discovery/discovery-cpu-worker.ts",
         ),
         "resume-computation-worker": path.resolve(
           currentDir,

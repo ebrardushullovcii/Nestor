@@ -30,11 +30,11 @@ const loadAssistantHost = () =>
     m.getAssistantHost(),
   );
 const loadCandidateAssetLibrary = () =>
-  import("../services/job-finder/candidate-asset-library-instance").then((m) =>
+  import("../services/job-finder/documents/candidate-asset-library-instance").then((m) =>
     m.getCandidateAssetLibrary(),
   );
 const noteExplicitAssistantStart = () =>
-  import("../services/job-finder/runtime").then((m) =>
+  import("../services/job-finder/startup/runtime").then((m) =>
     m.noteExplicitUserStart(),
   );
 

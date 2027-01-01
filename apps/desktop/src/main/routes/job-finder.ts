@@ -13,7 +13,7 @@ import {
   WriteClipboardTextResultSchema,
 } from "@nestor/contracts";
 
-import { getJobFinderStartupResetRecoveryFact } from "../services/job-finder/reset-intent-marker";
+import { getJobFinderStartupResetRecoveryFact } from "../services/job-finder/reset/reset-intent-marker";
 import {
   isDesktopTestApiEnabled,
   parseResumeImportPathPayload,
@@ -52,7 +52,7 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
       };
 
       const { runDesktopResumeImportBenchmark } = await import(
-        "../services/job-finder/resume-import-benchmark"
+        "../services/job-finder/resume-import/resume-import-benchmark"
       );
       const report = await runDesktopResumeImportBenchmark(options);
       return ResumeImportBenchmarkReportSchema.parse(report);
@@ -64,7 +64,7 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
     async () => {
       requireTestApi();
       const { defaultBenchmarkCases } = await import(
-        "../services/job-finder/resume-import-benchmark"
+        "../services/job-finder/resume-import/resume-import-benchmark"
       );
       return ResumeImportBenchmarkCaseSchema.array().parse(
         defaultBenchmarkCases,
@@ -78,7 +78,7 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
       requireTestApi();
       const { sourcePath, useVision } = parseResumeImportPathPayload(payload);
       const { importResumeFromSourcePath } = await import(
-        "../services/job-finder/import-resume"
+        "../services/job-finder/resume-import/import-resume"
       );
       return importResumeFromSourcePath(
         sourcePath,
@@ -89,7 +89,7 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
 
   ipcMain.handle("job-finder:export-diagnostics", async (event) => {
     const { buildDiagnosticsFileExport } = await import(
-      "../services/job-finder/diagnostics-export"
+      "../services/job-finder/diagnostics/diagnostics-export"
     );
     const diagnostic = await buildDiagnosticsFileExport();
     if (isDesktopTestApiEnabled()) {
@@ -151,7 +151,7 @@ export function registerJobFinderRouteHandlers(ipcMain: IpcMain) {
 
   ipcMain.handle("job-finder:reset-workspace", async () => {
     const { resetJobFinderWorkspace } = await import(
-      "../services/job-finder/reset-workspace"
+      "../services/job-finder/reset/reset-workspace"
     );
     return resetJobFinderWorkspace();
   });

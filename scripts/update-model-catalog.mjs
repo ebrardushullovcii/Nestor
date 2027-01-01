@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import {
   MODELS_DEV_URL,
   readModelsDev,
-} from "../packages/ai-providers/src/model-catalog.ts";
+} from "../packages/ai-providers/src/model-catalog/model-catalog.ts";
 
 const source = process.argv[2];
 const raw = source
@@ -13,7 +13,7 @@ const raw = source
   : await (await fetch(MODELS_DEV_URL)).json();
 const catalog = readModelsDev(raw, new Date().toISOString());
 const target = new URL(
-  "../packages/ai-providers/src/model-catalog-snapshot.json",
+  "../packages/ai-providers/src/model-catalog/model-catalog-snapshot.json",
   import.meta.url,
 );
 writeFileSync(target, `${JSON.stringify(catalog)}\n`);

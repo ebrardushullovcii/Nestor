@@ -21,8 +21,8 @@ import {
   type AssistantToolContext,
 } from "@nestor/job-finder";
 import { runApplicationCommand } from "../application-commands";
-import { getApplicationStore } from "../job-finder/application-store";
-import { startJobFinderRuntime } from "../job-finder/runtime";
+import { getApplicationStore } from "../job-finder/applications/application-store";
+import { startJobFinderRuntime } from "../job-finder/startup/runtime";
 
 /** The most jobs one run watch can name (AssistantRunRef.jobIds). */
 const WATCH_JOB_LIMIT = 2000;

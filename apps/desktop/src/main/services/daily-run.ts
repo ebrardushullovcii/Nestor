@@ -19,8 +19,8 @@ import {
   refreshDailyFits,
   runJobCommand,
 } from "./job-commands";
-import { getApplicationStore } from "./job-finder/application-store";
-import type * as JobFinderRuntime from "./job-finder/runtime";
+import { getApplicationStore } from "./job-finder/applications/application-store";
+import type * as JobFinderRuntime from "./job-finder/startup/runtime";
 import { getJobStore } from "./job-store";
 import { registerServiceStopper } from "./service-stoppers";
 
@@ -32,7 +32,7 @@ const stateListeners = new Set<(state: DailyRunState) => void>();
 
 function loadJobFinderRuntimeModule(): Promise<typeof JobFinderRuntime> {
   if (!runtimeModulePromise) {
-    const pending = import("./job-finder/runtime");
+    const pending = import("./job-finder/startup/runtime");
     runtimeModulePromise = pending;
     void pending.catch(() => {
       if (runtimeModulePromise === pending) runtimeModulePromise = null;

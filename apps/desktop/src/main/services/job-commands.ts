@@ -208,7 +208,7 @@ export async function getSearchService(): Promise<JobSearchService> {
   if (!createSearchService) {
     // The search runs on Job Finder's browser and AI; starting its runtime
     // registers how to build it.
-    const { startJobFinderRuntime } = await import("./job-finder/runtime");
+    const { startJobFinderRuntime } = await import("./job-finder/startup/runtime");
     await startJobFinderRuntime();
   }
   if (closing) throw new Error("Job search is shutting down.");
@@ -292,7 +292,7 @@ async function getJobCommandRunner(): Promise<RunJobCommand> {
         search: getSearchService,
         siteProfiles: async () => {
           const { startJobFinderRuntime } =
-            await import("./job-finder/runtime");
+            await import("./job-finder/startup/runtime");
           return (await startJobFinderRuntime()).siteProfiles;
         },
         currentSearch: () => searchService,
@@ -366,7 +366,7 @@ export async function runJobCommand<K extends JobCommandName>(
     JOB_COMMANDS.move_jobs.input.parse(input).to === "shortlisted"
   ) {
     // The resume writer starts with the runtime.
-    const { startJobFinderRuntime } = await import("./job-finder/runtime");
+    const { startJobFinderRuntime } = await import("./job-finder/startup/runtime");
     await startJobFinderRuntime();
   }
   // Stop in the first seconds also calls off the scoring that startup planned.

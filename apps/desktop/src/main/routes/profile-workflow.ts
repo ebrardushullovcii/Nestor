@@ -21,7 +21,7 @@ import { getJobStore } from "../services/job-store";
 
 // Profile work loads on first use, not with main.
 const requests = () => import("./profile-workflow-requests");
-const runtime = () => import("../services/job-finder/runtime");
+const runtime = () => import("../services/job-finder/startup/runtime");
 
 async function readState(): Promise<ProfileWorkflowState> {
   const [
@@ -30,7 +30,7 @@ async function readState(): Promise<ProfileWorkflowState> {
     { getProfileService },
   ] = await Promise.all([
     import("@nestor/db"),
-    import("../services/job-finder/import-resume-state"),
+    import("../services/job-finder/resume-import/import-resume-state"),
     runtime(),
   ]);
   // Brings setup up to date first: review items the import left, and an
