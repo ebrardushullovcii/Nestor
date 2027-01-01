@@ -22,10 +22,8 @@ export {
   importResumeFromSourcePath,
   retryInterruptedResumeImport,
 } from "./import-resume";
-export {
-  runDesktopResumeImportBenchmark,
-  defaultBenchmarkCases,
-} from "./resume-import-benchmark";
+export { runDesktopResumeImportBenchmark } from "./resume-import-benchmark";
+export { defaultBenchmarkCases } from "./resume-import/resume-import-benchmark-cases";
 export {
   resetJobFinderWorkspace,
   getJobFinderStartupResetRecoveryFact,
