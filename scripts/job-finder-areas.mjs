@@ -35,6 +35,7 @@ export const JOB_FINDER_AREAS = {
  * the rest in these smaller folders, by what the person is doing.
  */
 export const JOB_FINDER_AREA_PARTS = {
+  "home": ["queue","progress"],
   "browser": ["account","controls"],
   "applications": ["board","list"],
   "setup": ["import-review","step-editor","drafts"],

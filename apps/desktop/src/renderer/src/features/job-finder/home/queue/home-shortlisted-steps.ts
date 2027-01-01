@@ -2,8 +2,8 @@ import {
   type HomeSummary,
   type ResumePostingExclusionKind,
 } from "@nestor/contracts";
-import { plural } from "../lists";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { plural } from "../../lists";
+import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
 import { shortlistedViewHref } from "./home-destinations";
 import type { NextStep } from "./home-next-step";
 

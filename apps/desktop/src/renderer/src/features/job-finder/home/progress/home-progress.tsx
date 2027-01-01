@@ -6,7 +6,7 @@ import { ChevronDown } from "lucide-react";
 import { useId, useState } from "react";
 
 import { ActivityChart } from "./home-charts";
-import { PANEL, PANEL_SUBTITLE, PANEL_TITLE } from "./home-panel";
+import { PANEL, PANEL_SUBTITLE, PANEL_TITLE } from "../home-panel";
 import { formatHomePercent } from "./home-percent";
 import { StandingBar } from "./home-standing-chart";
 

@@ -10,11 +10,11 @@ import {
   describeDueDateOnly,
   describeDueTime,
   isDuePassed,
-} from "../application-detail/timeline/tracker-format";
-import { plural } from "../lists";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
-import { PANEL, PANEL_SUBTITLE, PANEL_TITLE } from "./home-panel";
-import { WarningDot } from "./home-warning-dot";
+} from "../../application-detail/timeline/tracker-format";
+import { plural } from "../../lists";
+import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
+import { PANEL, PANEL_SUBTITLE, PANEL_TITLE } from "../home-panel";
+import { WarningDot } from "../home-warning-dot";
 
 export function UpcomingHeader({ interviews = 0 }: { interviews?: number }) {
   return (

@@ -21,7 +21,7 @@ import { useHomeSummary } from "./use-home-summary";
 import { HomeDashboard } from "./home-dashboard";
 import { FirstRunHome } from "./home-first-run";
 import { HomeHeader } from "./home-header";
-import { nextSteps } from "./home-next-steps";
+import { nextSteps } from "./queue/home-next-steps";
 import { PANEL } from "./home-panel";
 import { HomeSkeleton } from "./home-skeleton";
 

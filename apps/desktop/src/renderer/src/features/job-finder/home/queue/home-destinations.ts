@@ -2,7 +2,7 @@ import {
   type AssistantTrackerView,
   type ShortlistStatus,
 } from "@nestor/contracts";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
 
 export const NEEDS_YOU_PATH = "/job-finder/actions";
 

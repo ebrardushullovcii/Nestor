@@ -1,10 +1,10 @@
 import type { HomeSummary } from "@nestor/contracts";
 
-import { HomeDashboardQueue } from "./home-dashboard-queue";
-import type { NextStep } from "./home-next-step";
-import { HomeProgress } from "./home-progress";
-import { HomeUpcomingPanel } from "./home-upcoming";
-import { RecentUpdates } from "./recent-updates";
+import { HomeDashboardQueue } from "./queue/home-dashboard-queue";
+import type { NextStep } from "./queue/home-next-step";
+import { HomeProgress } from "./progress/home-progress";
+import { HomeUpcomingPanel } from "./queue/home-upcoming";
+import { RecentUpdates } from "./progress/recent-updates";
 
 /** What to do next beside what is coming up, then how the search is going. */
 export function HomeDashboard(props: {

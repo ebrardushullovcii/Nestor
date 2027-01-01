@@ -2,12 +2,12 @@ import type { HomeSummary } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { cn } from "@renderer/lib/cn";
-import { plural } from "../lists";
+import { plural } from "../../lists";
 
 import type { NextStep } from "./home-next-step";
-import { PANEL, PANEL_SUBTITLE, PANEL_TITLE } from "./home-panel";
+import { PANEL, PANEL_SUBTITLE, PANEL_TITLE } from "../home-panel";
 import { HomeStepIcon } from "./home-step-icon";
-import { WarningDot } from "./home-warning-dot";
+import { WarningDot } from "../home-warning-dot";
 
 /** The order the steps are worth doing in; the rest keep their own order. */
 const STEP_ORDER = [

@@ -1,5 +1,5 @@
 import { applyWorkCounts, type HomeSummary } from "@nestor/contracts";
-import { plural } from "../lists";
+import { plural } from "../../lists";
 
 /**
  * What Apply is doing right now, by real state: "Apply is working on 1

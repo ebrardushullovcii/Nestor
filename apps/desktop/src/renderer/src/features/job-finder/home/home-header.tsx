@@ -6,7 +6,7 @@ import type { useReplyCheck } from "../replies/use-reply-check";
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { PageHeader } from "../shared/layout/page-header";
 
-import { describeApply } from "./home-apply-status";
+import { describeApply } from "./progress/home-apply-status";
 
 export function HomeHeader({
   setupDone,
