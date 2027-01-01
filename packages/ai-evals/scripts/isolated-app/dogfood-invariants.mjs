@@ -6645,14 +6645,15 @@ async function dragCardToEmptyStage(page, { isSyntheticSeed }) {
   const target = "offer";
   const card = await page.evaluate(async () => {
     const list = (input) => window.nestor.tracker.run("list_applications", input);
-    const { rows } = await list({
-      statuses: ["applied", "replied", "interview"],
-      limit: 50,
-    });
-    // The board's own search decides: this role alone answers to its title.
-    for (const { id, title, status } of rows) {
-      const found = await list({ text: title, limit: 2 });
-      if (found.rows.length === 1 && found.rows[0].id === id) return { id, title, status };
+    // Late stages first: their columns are beside the empty stages, so card
+    // and target are on screen together as they are for a person.
+    for (const stage of ["interview", "assessment", "replied", "applied"]) {
+      const { rows } = await list({ statuses: [stage], limit: 50 });
+      // The board's own search decides: this role alone answers to its title.
+      for (const { id, title, status } of rows) {
+        const found = await list({ text: title, limit: 2 });
+        if (found.rows.length === 1 && found.rows[0].id === id) return { id, title, status };
+      }
     }
     return null;
   });
@@ -6693,6 +6694,8 @@ async function dragCardToEmptyStage(page, { isSyntheticSeed }) {
   try {
     await cardOnBoard.waitFor({ state: "visible", timeout: 10_000 });
     await folded.waitFor({ state: "visible", timeout: 10_000 });
+    // Scrolling between press and drop would leave the card behind.
+    await folded.scrollIntoViewIfNeeded();
     const startedAt = Date.now();
     await cardOnBoard.dragTo(folded, { timeout: 10_000 });
     await page
@@ -24232,7 +24235,7 @@ export async function collectPdfEvidenceBundle({
 }
 
 /**
- * Has the app's own AI write one shortlisted job's resume again and approves
+ * Shortlists one found job, has the app's own AI write its resume and approves
  * it, which saves its PDF: what the audit below reads. Only for made-up data;
  * a copy of a real profile is audited on what its own run wrote.
  */
@@ -24243,10 +24246,10 @@ export async function writeResumeForAudit(page, jobId, { timeoutMs = 300_000 } =
       return resume && { state: resume.state, updatedAt: resume.updatedAt, error: resume.error ?? null };
     }, jobId);
   const startedAt = Date.now();
-  await page.evaluate(
-    (id) => window.nestor.resumes.run("rewrite_resume", { jobId: id }),
-    jobId,
-  );
+  await page.evaluate(async (id) => {
+    await window.nestor.jobs.run("move_jobs", { selection: { ids: [id] }, to: "shortlisted" });
+    await window.nestor.resumes.run("rewrite_resume", { jobId: id });
+  }, jobId);
   let resume = await read();
   while (
     (resume?.state === "queued" || resume?.state === "writing") &&

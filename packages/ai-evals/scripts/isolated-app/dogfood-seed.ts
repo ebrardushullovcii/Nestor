@@ -495,7 +495,7 @@ export interface DogfoodSeedResult {
   kitchenSinkEmployer: string | null;
   kitchenSinkCoverLetterText: string | null;
   changesSecondJobId: number;
-  /** A shortlisted job the live AI can write for: no practice page contradicts it. */
+  /** A found job the live AI can write for: its practice posting really exists. */
   resumeAuditJobId: number | null;
   staleQueuedJobId: number;
   auroraSiblingJobId: number;
@@ -1187,13 +1187,36 @@ export async function seedDogfoodWorkspace(input: {
             "Long-title/long-company/long-URL stress row to verify layout wrapping and 0 horizontal overflow.",
           description: buildDescription(999, true),
         },
+        {
+          // The practice site's own third posting, word for word: a resume is
+          // written only after the live posting was read and is the same job.
+          title: "Platform Engineer, Comet Systems",
+          company: "Comet Teacup Labs",
+          location: "Remote, Europe",
+          workModes: ["remote"],
+          url: `${replicaOrigin}/greenhouse/jobs/3`,
+          applyUrl: `${replicaOrigin}/greenhouse/apply/3`,
+          sourceId: "dogfood-stress",
+          sourceLabel: "Comet Teacup Labs",
+          sourceJobId: "dogfood-resume-audit",
+          postedAt: BASE_ISO,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: "Platform engineering on a collaborative planning product.",
+          description:
+            "About the role\n\nBuild reliable software for a fictional collaborative planning product. Work with a small team on accessible interfaces, APIs, data pipelines and developer tools.\n\nWhat you will do\n\nDesign and ship maintainable software with TypeScript, SQL and automated tests. Collaborate across product and engineering. Improve performance, accessibility and reliability.\n\nWhat you bring\n\nProfessional software development experience, clear communication and an interest in learning.",
+        },
       ],
     });
     if (stressFound.ids.length > 0) {
       store.setFit(
         stressFound.ids.map((id, idx) => ({
           id,
-          score: [96, 95, 94, 86][idx] ?? 86,
+          score: [96, 95, 94, 86, 58][idx] ?? 86,
           summary:
             "Strong fit: direct match on desktop runtime, Electron, and TypeScript architecture.",
           reasons: ["Electron & SQLite depth", "Remote EU compatible"],
@@ -3352,10 +3375,7 @@ export async function seedDogfoodWorkspace(input: {
       kitchenSinkEmployer: KITCHEN_SINK_EMPLOYER,
       kitchenSinkCoverLetterText: KITCHEN_SINK_COVER_LETTER_TEXT,
       changesSecondJobId,
-      // Every fifth job applies on a practice form for some other vacancy.
-      resumeAuditJobId:
-        extraShortlistedIds.find((id) => (allIds.indexOf(id) + 1) % 5 !== 0) ??
-        null,
+      resumeAuditJobId: stressFound.ids[4] ?? null,
       staleQueuedJobId,
       auroraSiblingJobId: auroraSiblingJobId!,
       applyingJobId: applyingJobId!,
