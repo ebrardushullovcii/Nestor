@@ -57,58 +57,9 @@ function inferEducationEntry(resumeText: string) {
     "EDUCATION",
   ] as const);
   const candidatePool = educationLines.length > 0 ? educationLines : lines;
-  // Delimiters identify these fields without cutting an institution down to
-  // its English keyword ("American University" or "Universität Berlin").
-  const qualificationLine = educationLines
-    .map(stripBulletPrefix)
-    .find(
-      (line) =>
-        /^(?:[bm]\.?sc\.?|[bm]\.?s\.?|[bm]\.?a\.?|bachelor|master|ph\.?d|associate|diploma)\b/i.test(
-          line,
-        ) && /,|\s[–—]\s/.test(line),
-    );
-  if (qualificationLine) {
-    const parts = qualificationLine.split(/\s+[–—]\s+/);
-    const qualification = parts[0] ?? "";
-    const degreeParts = qualification.split(",").map(cleanLine);
-    const schoolFirst =
-      parts.length > 1 &&
-      !/^(?:expected|graduat|(?:19|20)\d{2})/i.test(parts[1] ?? "");
-    const schoolParts = (
-      schoolFirst ? parts.slice(1).join(" — ") : degreeParts.slice(1).join(", ")
-    )
-      .split(",")
-      .map(cleanLine);
-    const schoolName = schoolParts[0] ?? "";
-    const dates = qualificationLine.match(dateRangePattern);
-    const graduation = qualificationLine.match(
-      /((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?(?:19|20)\d{2})\s*$/i,
-    );
-    if (
-      !/\b(?:degree|associate)\b|\bin\b/i.test(qualification) &&
-      /\b(?:college|university|school|institute|kolegji|universität|université|universidade|universiteit)\b/i.test(
-        schoolName,
-      )
-    ) {
-      return [
-        {
-          schoolName,
-          degree: degreeParts[0] ?? null,
-          fieldOfStudy: schoolFirst
-            ? degreeParts.slice(1).join(", ") || null
-            : null,
-          location:
-            schoolParts
-              .slice(1)
-              .filter((part) => !/^(?:19|20)\d{2}/.test(part))
-              .join(", ") || null,
-          startDate: dates?.[1] ?? null,
-          endDate: dates?.[2] ?? graduation?.[1] ?? null,
-          summary: null,
-        },
-      ];
-    }
-  }
+  const delimitedQualification = parseDelimitedQualification(educationLines);
+  if (delimitedQualification) return delimitedQualification;
+
   // A qualification, institution and graduation year are structural fields;
   const educationDegreePattern =
     /\b(?:degree|associate|bachelor|master|ph\.?d|b\.?sc|m\.?sc|b\.?a|m\.?a|b\.?s|m\.?s|mba|btech|mtech|diploma)\b/i;
@@ -386,4 +337,59 @@ function inferEducationEntry(resumeText: string) {
       summary: null,
     },
   ].filter((entry) => entry.schoolName || entry.degree || entry.fieldOfStudy);
+}
+
+function parseDelimitedQualification(educationLines: string[]) {
+  // Delimiters identify these fields without cutting an institution down to
+  // its English keyword ("American University" or "Universität Berlin").
+  const qualificationLine = educationLines
+    .map(stripBulletPrefix)
+    .find(
+      (line) =>
+        /^(?:[bm]\.?sc\.?|[bm]\.?s\.?|[bm]\.?a\.?|bachelor|master|ph\.?d|associate|diploma)\b/i.test(
+          line,
+        ) && /,|\s[–—]\s/.test(line),
+    );
+  if (qualificationLine) {
+    const parts = qualificationLine.split(/\s+[–—]\s+/);
+    const qualification = parts[0] ?? "";
+    const degreeParts = qualification.split(",").map(cleanLine);
+    const schoolFirst =
+      parts.length > 1 &&
+      !/^(?:expected|graduat|(?:19|20)\d{2})/i.test(parts[1] ?? "");
+    const schoolParts = (
+      schoolFirst ? parts.slice(1).join(" — ") : degreeParts.slice(1).join(", ")
+    )
+      .split(",")
+      .map(cleanLine);
+    const schoolName = schoolParts[0] ?? "";
+    const dates = qualificationLine.match(dateRangePattern);
+    const graduation = qualificationLine.match(
+      /((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?(?:19|20)\d{2})\s*$/i,
+    );
+    if (
+      !/\b(?:degree|associate)\b|\bin\b/i.test(qualification) &&
+      /\b(?:college|university|school|institute|kolegji|universität|université|universidade|universiteit)\b/i.test(
+        schoolName,
+      )
+    ) {
+      return [
+        {
+          schoolName,
+          degree: degreeParts[0] ?? null,
+          fieldOfStudy: schoolFirst
+            ? degreeParts.slice(1).join(", ") || null
+            : null,
+          location:
+            schoolParts
+              .slice(1)
+              .filter((part) => !/^(?:19|20)\d{2}/.test(part))
+              .join(", ") || null,
+          startDate: dates?.[1] ?? null,
+          endDate: dates?.[2] ?? graduation?.[1] ?? null,
+          summary: null,
+        },
+      ];
+    }
+  }
 }
