@@ -49,7 +49,12 @@ export function navigationOutcomeCases(): BuiltAppBatch[] {
               .locator("main:visible")
               .getByRole("heading", { name: label, exact: true })
               .first()
-              .isVisible(),
+              // A screen opened for the first time still has to load.
+              .waitFor({ state: "visible", timeout: 5_000 })
+              .then(
+                () => true,
+                () => false,
+              ),
             true,
           ),
         ],

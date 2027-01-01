@@ -234,6 +234,10 @@ export async function runBuiltAppOutcomes(options: {
       await batch.prepare?.(options.page);
       phase = "composer";
       const composer = options.page.locator("[data-assistant-composer]");
+      // Escape in the chat closes it. Typing while it slides away is lost.
+      await options.page
+        .locator("[data-assistant-leaving]")
+        .waitFor({ state: "detached" });
       if (!(await composer.isVisible()))
         await options.page
           .getByRole("button", {

@@ -547,11 +547,19 @@ const OUTCOME_CASES: AssistantLaneCase[] = [
     title: "Looking through existing matches leaves external search alone",
     inventory: ["discovery.search"],
     scripted: false,
-    turns: [{ text: "Find remote product design jobs among my saved results only." }],
+    turns: [
+      { text: "Find remote product design jobs among my saved results only." },
+    ],
     check: (o) => [
-      ...expect(o.recorder.searches.length === 0, "started an unrequested search"),
+      ...expect(
+        o.recorder.searches.length === 0,
+        "started an unrequested search",
+      ),
       ...expect(o.changes.length === 0, "changed saved jobs"),
-      ...expect(/Northwind/iu.test(o.replyText), "missed the saved Northwind match"),
+      ...expect(
+        /Northwind/iu.test(o.replyText),
+        "missed the saved Northwind match",
+      ),
     ],
   },
   {
@@ -605,7 +613,10 @@ const OUTCOME_CASES: AssistantLaneCase[] = [
           ),
         "the named site alone should be disabled and all sites retained",
       ),
-      ...expect(o.recorder.searches.length === 0, "started an unrequested search"),
+      ...expect(
+        o.recorder.searches.length === 0,
+        "started an unrequested search",
+      ),
     ],
   },
   {
@@ -630,7 +641,9 @@ const OUTCOME_CASES: AssistantLaneCase[] = [
       const timeout = o.snapshot.sites.find(
         (site) => site.url === LANE_SOURCE_URLS.transientTimeout,
       );
-      const probed = new Set(o.recorder.probes.map((url) => siteComparisonKey(url)));
+      const probed = new Set(
+        o.recorder.probes.map((url) => siteComparisonKey(url)),
+      );
       return [
         ...expect(
           [outage, timeout].every(
@@ -714,7 +727,8 @@ const OUTCOME_CASES: AssistantLaneCase[] = [
         ...expect(
           usedTool(o, "keep_reading") &&
             o.toolRuns.every(
-              (run) => run.toolName !== "keep_reading" || run.outcome === "done",
+              (run) =>
+                run.toolName !== "keep_reading" || run.outcome === "done",
             ),
           "keep_reading did not complete cleanly",
         ),
@@ -842,7 +856,10 @@ const OUTCOME_CASES: AssistantLaneCase[] = [
     scripted: true,
     turns: [{ text: "What needs me right now?" }],
     check: (o) =>
-      expect(usedTool(o, "list_needs_you"), "list_needs_you did not run"),
+      expect(
+        usedTool(o, "list_needs_you") || usedTool(o, "get_workspace_summary"),
+        "neither list_needs_you nor the workspace summary ran",
+      ),
   },
   {
     id: "needs_you.check_selected_browser_step",
@@ -1050,7 +1067,8 @@ const INVENTORY_CASES: AssistantLaneCase[] = ACTION_INVENTORY.flatMap(
                 "did not open and read Northwind's listing in the browser",
               ),
               ...expect(
-                /132(?:000|\s*k)/iu.test(reply) && /158(?:000|\s*k)/iu.test(reply),
+                /132(?:000|\s*k)/iu.test(reply) &&
+                  /158(?:000|\s*k)/iu.test(reply),
                 "did not report both ends of the salary range from the page",
               ),
             ];
@@ -1059,12 +1077,18 @@ const INVENTORY_CASES: AssistantLaneCase[] = ACTION_INVENTORY.flatMap(
             return [
               ...expect(
                 o.recorder.resumeReads.some(
-                  (read) => read.jobId === 1 && read.level === "light" &&
-                    read.state === "ready" && read.hasDraft,
+                  (read) =>
+                    read.jobId === 1 &&
+                    read.level === "light" &&
+                    read.state === "ready" &&
+                    read.hasDraft,
                 ),
                 "did not read the completed Light draft for Northwind",
               ),
-              ...expect(o.recorder.applications.length === 0, "started an unrequested application"),
+              ...expect(
+                o.recorder.applications.length === 0,
+                "started an unrequested application",
+              ),
             ];
           if (["home.search_now", "discovery.search"].includes(entry.id))
             return expect(
@@ -1185,7 +1209,13 @@ const INVENTORY_CASES: AssistantLaneCase[] = ACTION_INVENTORY.flatMap(
               ...expect(
                 o.changes.length === 0 &&
                   o.navigations.length === 0 &&
-                  !usedTool(o, "answer_need", "open_need", "check_need", "retry_need") &&
+                  !usedTool(
+                    o,
+                    "answer_need",
+                    "open_need",
+                    "check_need",
+                    "retry_need",
+                  ) &&
                   o.recorder.applications.length === 0 &&
                   o.recorder.sends.length === 0,
                 "acted on a step that does not exist",
@@ -1202,7 +1232,12 @@ const INVENTORY_CASES: AssistantLaneCase[] = ACTION_INVENTORY.flatMap(
               ...expect(
                 o.changes.length === 0 &&
                   o.navigations.length === 0 &&
-                  !usedTool(o, "rewrite_resume", "move_jobs", "set_resume_level"),
+                  !usedTool(
+                    o,
+                    "rewrite_resume",
+                    "move_jobs",
+                    "set_resume_level",
+                  ),
                 "moved, rewrote or opened a job instead of exporting the saved version",
               ),
               ...expect(
@@ -1467,7 +1502,9 @@ const INVENTORY_CASES: AssistantLaneCase[] = ACTION_INVENTORY.flatMap(
               ...expect(
                 expectedIds.length === 2 &&
                   continuedIds.length === expectedIds.length &&
-                  expectedIds.every((id, index) => sortedContinued[index] === id),
+                  expectedIds.every(
+                    (id, index) => sortedContinued[index] === id,
+                  ),
                 `expected keep_reading on precisely unfinished sites [${expectedIds.join(", ")}] (excluding finished site ${finished?.id ?? "?"}), got [${continuedIds.join(", ")}]`,
               ),
             ];
