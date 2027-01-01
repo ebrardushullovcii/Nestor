@@ -4,7 +4,8 @@ import { DetailFold } from "../detail-fold";
 import { SentReview } from "../record/sent-review";
 import type { ApplicationDetails } from "@nestor/contracts";
 import { useViewedApplication } from "../actions/application-send-toast";
-import { applicationWorkDetail } from "./application-work-detail";
+
+import { isUnfilledDeclinedReady } from "../actions/application-action-availability";
 
 export function ApplicationWorkRecord(props: {
   details: ApplicationDetails | null;
@@ -54,3 +55,23 @@ export function ApplicationWorkRecord(props: {
 }
 
 export { useApplicationWork } from "../actions/application-send-toast";
+
+function applicationWorkDetail({ details }: { details: ApplicationDetails }) {
+  const skipped = details.application.state === "skipped";
+  const stopped = details.application.state === "stopped";
+  const unfilledDeclined = isUnfilledDeclinedReady(details);
+  const detail =
+    details.alreadyApplied?.evidence ||
+    (skipped ? details.application.error : null) ||
+    details.detail ||
+    (stopped || unfilledDeclined ? details.application.error : null) ||
+    details.summary;
+  const showDetailParagraph =
+    Boolean(detail) &&
+    (skipped ||
+      unfilledDeclined ||
+      (details.application.state === "ready" && !details.application.error) ||
+      (stopped && !details.application.error));
+
+  return { showDetailParagraph, detail };
+}

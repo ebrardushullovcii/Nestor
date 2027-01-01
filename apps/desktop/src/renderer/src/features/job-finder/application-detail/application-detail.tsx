@@ -3,9 +3,16 @@ import {
   applicationPageUrl,
   type ApplicationDetails,
   type TrackedApplication,
+  type TrackerRow,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { Briefcase, ExternalLink, FileText, History } from "lucide-react";
+import {
+  Briefcase,
+  ExternalLink,
+  FileText,
+  History,
+  ArchiveRestore,
+} from "lucide-react";
 import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
 import { useApplyActions } from "./actions/apply-actions";
@@ -45,12 +52,12 @@ import { applicationAddTag } from "./actions/application-detail-commands";
 import { ApplicationDetailHeader } from "./application-detail-header";
 import { DETAIL_FRAME_CLASS } from "./application-detail-style";
 
-import { ArchivedApplicationBanner } from "./archived-application-banner";
 import { ApplicationWorkStatus } from "./handoff/application-work-status";
 import { ApplicationRecordSummary } from "./application-record-summary";
 import { ApplicationWorkRecord } from "./handoff/application-work";
 
 import { ApplicationTags } from "./application-tags";
+import { formatDay } from "./timeline/tracker-format";
 
 /** One application: where it stands, what is next, and its history. */
 export function ApplicationDetail(props: ApplicationDetailProps) {
@@ -323,4 +330,39 @@ function OpenInShortlisted({ jobId }: { jobId: number }) {
 }
 
 export { useTrackerChangeToast } from "./timeline/tracker-change-toast";
-export { useSetStatus, useSetArchived } from "./timeline/tracker-status-actions";
+export {
+  useSetStatus,
+  useSetArchived,
+} from "./timeline/tracker-status-actions";
+
+function ArchivedApplicationBanner({
+  row,
+  tracking,
+}: {
+  row: TrackerRow;
+  tracking: ReturnType<typeof useApplicationTrackerActions>;
+}) {
+  const { archiving, archive } = tracking;
+  return row.archivedAt ? (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) bg-(--surface-well) px-3 py-2 text-sm"
+      data-archived-banner
+    >
+      <span className="min-w-0 text-foreground-soft">
+        Archived {formatDay(row.archivedAt)} · Receipts, answers, and timeline
+        are preserved.
+      </span>
+      <Button
+        data-restore-application
+        disabled={archiving}
+        onClick={() => archive(row.id, false)}
+        size="toolbar"
+        type="button"
+        variant="soft"
+      >
+        <ArchiveRestore aria-hidden />
+        Restore
+      </Button>
+    </div>
+  ) : null;
+}
