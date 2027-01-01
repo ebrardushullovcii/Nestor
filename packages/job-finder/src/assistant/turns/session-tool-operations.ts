@@ -1,6 +1,5 @@
-import { turnResultSetTools } from "./session-tool-result-sets";
 import { turnChangeTools } from "./session-tool-changes";
-import { turnPlanTools } from "./session-tool-plans";
+
 import { turnProgressTools } from "./session-tool-progress";
 import { turnNavigationTools } from "./session-tool-navigation";
 import { turnBrowserTools } from "./session-tool-browser";
@@ -11,12 +10,13 @@ import {
 } from "../session-state/session-host-state";
 import { hashArguments } from "../session-state/session-operation-identity";
 import { type AssistantHostPorts } from "./tool-contracts";
-import type { toConversationTool } from "./tool-kit";
+import type { toConversationTool, AssistantTurnSession } from "./tool-kit";
 import {
   AssistantToolError,
   readPageCharacters,
   type AssistantTurnSession,
 } from "./tool-kit";
+import type { AssistantResultSet } from "@nestor/contracts";
 
 export const sessionToolOperations = {
   async resolveHostPorts(): Promise<AssistantHostPorts> {
@@ -176,3 +176,58 @@ export const sessionToolOperations = {
     | "watch"
   >
 >;
+
+export function turnPlanTools(
+  this: Pick<SessionHostContext, "repository" | "savePlan">,
+  conversationId: string,
+): Pick<AssistantTurnSession, "grants" | "plans"> {
+  return {
+    grants: {
+      list: () => this.repository.listGrants(conversationId),
+      save: (grant) => this.repository.upsertGrant(grant),
+    },
+    plans: {
+      active: async () =>
+        (
+          await this.repository.listPlans({
+            conversationId,
+            status: "active",
+          })
+        )[0] ?? null,
+      save: (plan) => this.savePlan(plan),
+    },
+  };
+}
+
+export function turnResultSetTools(
+  this: Pick<SessionHostContext, "createId" | "now" | "repository">,
+  conversationId: string,
+): Pick<
+  AssistantTurnSession,
+  "createResultSet" | "getResultSet" | "listResultSets" | "saveResultSet"
+> {
+  return {
+    createResultSet: async (input) => {
+      const resultSet: AssistantResultSet = {
+        id: this.createId("result_set"),
+        conversationId,
+        kind: input.kind,
+        label: input.label.slice(0, 200),
+        itemIds: [...input.itemIds].slice(0, 3000),
+        source: input.source,
+        coverage: input.coverage ?? null,
+        pageItems: [...(input.pageItems ?? [])].slice(0, 500),
+        pageUrl: input.pageUrl ?? null,
+        createdAt: this.now(),
+      };
+      await this.repository.upsertResultSet(resultSet);
+      return resultSet;
+    },
+    getResultSet: async (id) => {
+      const found = await this.repository.getResultSet(id);
+      return found && found.conversationId === conversationId ? found : null;
+    },
+    listResultSets: () => this.repository.listResultSets(conversationId),
+    saveResultSet: (resultSet) => this.repository.upsertResultSet(resultSet),
+  };
+}

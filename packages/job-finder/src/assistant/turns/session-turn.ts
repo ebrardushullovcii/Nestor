@@ -10,12 +10,22 @@ import {
   unfinishedTurnOptions,
   failedTurnOptions,
 } from "./session-turn-result";
-import { type LiveTurn, type SessionHostContext } from "../session-state/session-host-state";
-import { createContextParts, runConversationTurn } from "@nestor/agent-runtime";
+import {
+  type LiveTurn,
+  type SessionHostContext,
+} from "../session-state/session-host-state";
+import {
+  createContextParts,
+  runConversationTurn,
+  type AgentLoopMessage,
+} from "@nestor/agent-runtime";
 import { type AssistantMessage, type AssistantTurn } from "@nestor/contracts";
 import { AssistantContextOverflowError } from "./context-assembly";
-import { closeStoppedTurn } from "./turn-closure";
-import { describeModelFailure } from "./assistant-model-failure";
+
+import {
+  AI_ACCESS_STEPS,
+  AI_MODEL_NOT_CONFIGURED_MESSAGE,
+} from "@nestor/ai-providers/access-state";
 
 export const sessionTurn = {
   async startTurn(
@@ -259,3 +269,75 @@ export const sessionTurn = {
     | "withOperationRecord"
   >
 >;
+
+const OUTAGE_TEXT =
+  "The assistant could not reach its AI service just now. Your message is kept; send it again in a moment.";
+
+/**
+ * The failure the person reads names what actually happened: a reply cut off
+ * for length is not an outage, and a service that went quiet is not the
+ * person's internet.
+ */
+export async function describeModelFailure(error: unknown): Promise<string> {
+  // The AI account refused the call: only the person can fix that.
+  const { getAiProviderAccessFailure } = await import("@nestor/ai-providers");
+  const access = getAiProviderAccessFailure(error);
+  if (access) {
+    if (access.owner === "nestor")
+      return "Nestor's AI service is paused. Your message is kept; send it again when it is back.";
+    const step =
+      access.message === AI_MODEL_NOT_CONFIGURED_MESSAGE
+        ? access.message
+        : AI_ACCESS_STEPS[access.reason];
+    return `${step} Your message is kept; send it again once that is done.`;
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  if (
+    /\bincomplete\b|finish_reason[^a-z]*length|response:length|max(?:imum)?[\s_-]?(?:output[\s_-]?)?tokens/iu.test(
+      message,
+    )
+  ) {
+    return "The AI stopped before finishing its reply because the reply ran too long. Your message is kept; ask again, or ask for a shorter answer.";
+  }
+  if (/timed?\s?out|silence|idle/iu.test(message)) {
+    return "The AI service stopped answering partway through. Your message is kept; send it again in a moment.";
+  }
+  return OUTAGE_TEXT;
+}
+
+/**
+ * Closes a turn the person stopped, for the stored history the next turns
+ * read. Every tool call gets a result, and an assistant line records that
+ * the request ended there, so a later unrelated message is not answered
+ * with the stopped work (the model would otherwise see an open request).
+ */
+export function closeStoppedTurn(
+  turnMessages: readonly AgentLoopMessage[],
+  note = "Stopped by the person before this was finished. That request is closed: do not continue it or report its results unless they ask again.",
+): AgentLoopMessage[] {
+  const answered = new Set(
+    turnMessages.flatMap((message) =>
+      message.role === "tool" ? [message.toolCallId] : [],
+    ),
+  );
+  const closing: AgentLoopMessage[] = [];
+  for (const message of turnMessages) {
+    if (message.role !== "assistant") continue;
+    for (const call of message.toolCalls ?? []) {
+      if (answered.has(call.id)) continue;
+      answered.add(call.id);
+      closing.push({
+        role: "tool",
+        toolCallId: call.id,
+        content: "Stopped before this finished.",
+      });
+    }
+  }
+  closing.push({ role: "assistant", content: `[${note}]` });
+  return closing;
+}

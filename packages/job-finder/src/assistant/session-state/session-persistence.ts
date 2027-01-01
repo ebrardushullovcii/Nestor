@@ -10,7 +10,7 @@ import {
   type AssistantMessage,
   type AssistantTaskPlan,
 } from "@nestor/contracts";
-import { createHandleStore } from "./handle-store";
+
 import { type AssistantHandleStore } from "../turns/tool-kit";
 
 export const EVENT_KEEP_LAST = 2_000;
@@ -108,3 +108,32 @@ export const sessionPersistence = {
     "calibrators" | "emit" | "handles" | "now" | "options" | "repository"
   >
 >;
+
+/**
+ * Long tool outputs kept for paging (`read_result` with a handle). Handles
+ * live for the process; after a restart the tool is simply run again.
+ */
+export function createHandleStore(prefix: string): AssistantHandleStore {
+  const values = new Map<string, { summary: string; items: unknown[] }>();
+  let counter = 0;
+  return {
+    put(summary, items) {
+      counter += 1;
+      const handle = `${prefix}_h${counter}`;
+      values.set(handle, { summary, items: [...items] });
+      return { handle, total: items.length };
+    },
+    read(handle, cursor, limitCount) {
+      const stored = values.get(handle);
+      if (!stored) return null;
+      const items = stored.items.slice(cursor, cursor + limitCount);
+      const next = cursor + items.length;
+      return {
+        summary: stored.summary,
+        items,
+        total: stored.items.length,
+        next: next < stored.items.length ? next : null,
+      };
+    },
+  };
+}
