@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 
-import type { AssistantConversationState } from "./assistant-conversation-state";
+import type { AssistantConversationState } from "./conversation/assistant-conversation-state";
 import type { useAssistantAiStatus } from "./use-assistant-ai-status";
 
 export function AssistantServiceNotice({

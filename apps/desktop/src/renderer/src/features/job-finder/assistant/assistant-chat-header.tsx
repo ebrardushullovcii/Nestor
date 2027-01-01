@@ -9,10 +9,10 @@ import {
 import type { useAssistant } from "../shared/tools/assistant-provider";
 import { hasOpenJobFinderOverlays } from "../shared/navigation/job-finder-overlay-ownership";
 import { isImeComposingEvent } from "../shared/navigation/job-finder-shortcuts";
-import type { useAssistantConversation } from "./use-assistant-conversation";
+import type { useAssistantConversation } from "./conversation/use-assistant-conversation";
 
-import { HistoryMenu } from "./assistant-history-menu";
-import type { useThreadSearchFields } from "./use-assistant-thread-search";
+import { HistoryMenu } from "./conversation/assistant-history-menu";
+import type { useThreadSearchFields } from "./conversation/use-assistant-thread-search";
 
 export function useChatHistoryMenu() {
   const [historyOpen, setHistoryOpen] = useState(false);

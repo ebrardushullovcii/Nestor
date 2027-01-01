@@ -5,7 +5,7 @@ import {
   useAiConnectionState,
 } from "../shared/notices/ai-connection-status";
 
-import type { AssistantConversationState } from "./assistant-conversation-state";
+import type { AssistantConversationState } from "./conversation/assistant-conversation-state";
 
 export function useAssistantAiStatus(
   status: AssistantConversationState["status"],

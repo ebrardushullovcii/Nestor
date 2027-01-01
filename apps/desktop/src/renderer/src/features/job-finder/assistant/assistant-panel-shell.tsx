@@ -12,7 +12,7 @@ import {
 } from "../shared/tools/assistant-provider";
 
 import type { ReactNode } from "react";
-import type { useComposerAttachments } from "./use-assistant-composer";
+import type { useComposerAttachments } from "./composer/use-assistant-composer";
 import type { useAssistantPanel } from "./use-assistant-panel";
 
 export function AssistantPanelShell({

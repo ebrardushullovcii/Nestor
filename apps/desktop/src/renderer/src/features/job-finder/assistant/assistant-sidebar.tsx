@@ -4,25 +4,25 @@ import {
   screenForPathname,
 } from "../shared/tools/assistant-context-capture";
 import { useAssistant } from "../shared/tools/assistant-provider";
-import { useAssistantConversation } from "./use-assistant-conversation";
+import { useAssistantConversation } from "./conversation/use-assistant-conversation";
 
-import { STARTERS } from "./assistant-starters";
-import { useComposerDraft } from "./use-composer-draft";
+import { STARTERS } from "./composer/assistant-starters";
+import { useComposerDraft } from "./composer/use-composer-draft";
 
 import {
   AssistantActivityLine,
   useAssistantAnnouncement,
-} from "./assistant-activity";
+} from "./parts/assistant-activity";
 import {
   AssistantChatHeader,
   AssistantChatSearch,
   assistantSidebarKeyDown,
   useChatHistoryMenu,
 } from "./assistant-chat-header";
-import { AssistantComposer } from "./assistant-composer";
+import { AssistantComposer } from "./composer/assistant-composer";
 import { AssistantError, AssistantServiceNotice } from "./assistant-notices";
 import { AssistantPanelShell } from "./assistant-panel-shell";
-import { AssistantThread } from "./assistant-thread";
+import { AssistantThread } from "./conversation/assistant-thread";
 import { useAssistantAiStatus } from "./use-assistant-ai-status";
 import {
   makeComposerSubmit,
@@ -31,11 +31,11 @@ import {
   useComposerFocus,
   useComposerPrefill,
   useComposerTextarea,
-} from "./use-assistant-composer";
+} from "./composer/use-assistant-composer";
 import {
   useAssistantMentions,
   useMentionFields,
-} from "./use-assistant-mentions";
+} from "./composer/use-assistant-mentions";
 import {
   useContentWidth,
   useFocusLabel,
@@ -46,15 +46,15 @@ import {
   useAssistantPanel,
   useReservedAssistantWidth,
 } from "./use-assistant-panel";
-import { useAssistantPartActions } from "./use-assistant-part-actions";
+import { useAssistantPartActions } from "./parts/use-assistant-part-actions";
 import {
   useAssistantThreadScroll,
   useThreadPosition,
-} from "./use-assistant-thread-scroll";
+} from "./conversation/use-assistant-thread-scroll";
 import {
   useThreadMatches,
   useThreadSearchFields,
-} from "./use-assistant-thread-search";
+} from "./conversation/use-assistant-thread-search";
 
 /**
  * The one assistant (ADR 0037): a sidebar docked right under the header.
