@@ -170,7 +170,7 @@ function originOf(url: string): string | null {
   }
 }
 
-export function resolveApplicationPreparationTarget(input: {
+function resolveApplicationPreparationTarget(input: {
   executionInput: ApplyPreparationInput;
   currentUrl?: string;
 }): { targetUrl: string; isContinuation: boolean } {
