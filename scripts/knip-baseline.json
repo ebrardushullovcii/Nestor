@@ -257,7 +257,7 @@
   "packages/job-finder/src/index.ts": {"exports": ["describeApplicationPreparationProgress", "recordApplicationAuthoritySuccessor", "resolveApplicationAuthoritySuccessorId", "savedResumeDigestMatches", "withApplicationAuthorityGate"], "types": ["CandidateAssetResolver"]},
   "packages/job-finder/src/applying/preparation/agent-application-preparation.ts": {"exports": ["resolveApplicationDocumentMimeType"]},
   "packages/job-finder/src/resume-import/resume-import-workflow.ts": {"exports": ["describeResumeImportStageFallback", "hasBlockingResumeImportCandidates", "summarizeCandidateWarnings"]},
-  "packages/job-finder/src/resume-import/resume-timeline-repair.ts": {"exports": ["applyResumeTimelineRepairAction"]},
+  "packages/job-finder/src/resume-import/saved-profile/resume-timeline-repair.ts": {"exports": ["applyResumeTimelineRepairAction"]},
   "packages/job-finder/src/resumes/resume-workspace-helpers.ts": {"exports": ["applyPatchToResumeDraft"]},
   "packages/job-finder/src/resumes/resume-workspace-patches.ts": {"exports": ["applyPatchToResumeDraft"]},
   "packages/job-finder/src/resumes/resume-workspace-primitives.ts": {"exports": ["normalizeNullableText"]},

@@ -10,7 +10,7 @@ export {
   type SiteProfileService,
 } from "../job-sites/site-profile-service";
 
-import { persistResumeTimelineRepairAction } from "../resume-import/resume-timeline-repair";
+import { persistResumeTimelineRepairAction } from "../resume-import/saved-profile/resume-timeline-repair";
 import {
   createWorkspaceAssistantEditMethods,
   type AssistantProfileEditResult,

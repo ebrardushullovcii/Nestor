@@ -12,7 +12,7 @@ import {
   readCurrentResumeImportRun,
   summarizeReviewCandidates,
 } from "../settings/profile-workspace-state";
-import { hasBlockingResumeImportCandidates } from "../../resume-import/resume-import-candidate-utils";
+import { hasBlockingResumeImportCandidates } from "../../resume-import/adjudication/resume-import-candidate-utils";
 import {
   countResumeImportCandidates,
   isResumeImportActiveInProcess,
@@ -21,7 +21,7 @@ import {
   clearSettledVisionDeferredWarnings,
   recoverInterruptedDeferredVisionRun,
   recoverInterruptedTextImportRun,
-} from "../../resume-import/resume-import-recovery";
+} from "../../resume-import/workflow/resume-import-recovery";
 import { createUniqueId } from "../../shared/shared";
 import { normalizeSearchPreferences } from "../../shared/search-preferences";
 import type { ProfileContext } from "../../shared/profile-context";

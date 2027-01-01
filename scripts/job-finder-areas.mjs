@@ -244,6 +244,15 @@ export const BROWSER_AGENT_AREAS = {
 
 /** Smaller folders within the package behind the screens. */
 export const JOB_FINDER_CORE_PARTS = {
+  "resume-import": [
+    "adjudication",
+    "applying",
+    "benchmark",
+    "field-evidence",
+    "reading",
+    "saved-profile",
+    "workflow",
+  ],
   profile: ["editing", "settings", "setup-review"],
   "job-sites": [
     "debugging",

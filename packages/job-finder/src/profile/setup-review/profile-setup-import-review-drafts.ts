@@ -15,10 +15,10 @@ import {
   hasCurrentTargetValue,
   normalizeComparableSummary,
 } from "./profile-setup-review-target-values";
-import { isObject } from "../../resume-import/resume-import-common";
+import { isObject } from "../../resume-import/workflow/resume-import-common";
 import { recordDetailsAlreadySaved } from "../../resume-import/resume-import-reconciliation";
 import { normalizeText } from "../../shared/shared";
-import { anchorImportedRecordsToSavedRecords } from "../../resume-import/resume-import-saved-record-anchor";
+import { anchorImportedRecordsToSavedRecords } from "../../resume-import/saved-profile/resume-import-saved-record-anchor";
 
 function isReviewDraftAlreadySatisfied(input: {
   draft: DerivedReviewDraft;

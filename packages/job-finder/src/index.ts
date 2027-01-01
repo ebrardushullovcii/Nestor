@@ -9,7 +9,7 @@ export {
   resolveApplicationAuthoritySuccessorId,
   withApplicationAuthorityGate,
 } from "./applying/preparation/application-authority-gate";
-export * from "./resume-import/resume-import-benchmark";
+export * from "./resume-import/benchmark/resume-import-benchmark";
 export type {
   CandidateAssetResolver,
   JobFinderDocumentManager,

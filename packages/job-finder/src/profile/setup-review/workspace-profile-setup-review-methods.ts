@@ -15,7 +15,7 @@ import {
   sanitizeSearchLocationCandidateValue,
 } from "./profile-setup-location-suggestions";
 import { deriveAndPersistProfileSetupState } from "../settings/profile-workspace-state";
-import { hasBlockingResumeImportCandidates } from "../../resume-import/resume-import-candidate-utils";
+import { hasBlockingResumeImportCandidates } from "../../resume-import/adjudication/resume-import-candidate-utils";
 import {
   applyResolvedResumeImportCandidatesToWorkspace,
   countResumeImportCandidates,

@@ -4,52 +4,52 @@ import type {
   ResumeImportFieldCandidate,
   ResumeDocumentBundle,
 } from "@nestor/contracts";
-import type { ReconciliationOptions } from "./resume-import-reconciliation-input";
+import type { ReconciliationOptions } from "./adjudication/resume-import-reconciliation-input";
 import {
   normalizeImportCandidates,
   filterCandidatesForGrouping,
-} from "./resume-import-candidate-screening";
+} from "./adjudication/resume-import-candidate-screening";
 import { findResumeImportIdentityConflicts } from "./resume-identity";
-import { buildEffectiveExperiencesForProofReconciliation } from "./resume-import-common";
+import { buildEffectiveExperiencesForProofReconciliation } from "./workflow/resume-import-common";
 import {
   recommendationForCandidate,
   candidateScore,
-} from "./resume-import-candidate-scoring";
+} from "./adjudication/resume-import-candidate-scoring";
 import {
   groupCandidatesForReconciliation,
   resolveRecordGroup,
   resolveListGroup,
   resolveScalarGroup,
-} from "./resume-import-candidate-grouping";
+} from "./adjudication/resume-import-candidate-grouping";
 import {
   isRecordTarget,
   isListTarget,
-} from "./resume-import-candidate-targets";
-import { appendResolvedConflictGroup } from "./resume-import-source-conflicts";
+} from "./adjudication/resume-import-candidate-targets";
+import { appendResolvedConflictGroup } from "./adjudication/resume-import-source-conflicts";
 import {
   promoteImportCandidatesIntoEmptyProfile,
   resolveRedundantFreshStartNamePartCandidates,
-} from "./resume-import-fresh-profile";
-import { anchorImportedRecordsToSavedRecords } from "./resume-import-saved-record-anchor";
-import { resolveCandidatesAlreadyAppliedInRun } from "./resume-import-applied-candidate-dedup";
-import { applyCandidateResolution } from "./resume-import-candidate-resolution";
+} from "./workflow/resume-import-fresh-profile";
+import { anchorImportedRecordsToSavedRecords } from "./saved-profile/resume-import-saved-record-anchor";
+import { resolveCandidatesAlreadyAppliedInRun } from "./adjudication/resume-import-applied-candidate-dedup";
+import { applyCandidateResolution } from "./adjudication/resume-import-candidate-resolution";
 export {
   normalizeSharedMemoryCandidates,
   promoteGroundedSharedMemoryCandidates,
-} from "./resume-import-shared-memory-candidates";
-export { isUntouchedFreshStartProfile } from "./resume-import-fresh-profile-state";
-export { recordDetailsAlreadySaved } from "./resume-import-saved-collection-matching";
-export { candidateScore } from "./resume-import-candidate-scoring";
+} from "./workflow/resume-import-shared-memory-candidates";
+export { isUntouchedFreshStartProfile } from "./saved-profile/resume-import-fresh-profile-state";
+export { recordDetailsAlreadySaved } from "./saved-profile/resume-import-saved-collection-matching";
+export { candidateScore } from "./adjudication/resume-import-candidate-scoring";
 export {
   isListTarget,
   isRecordTarget,
-} from "./resume-import-candidate-targets";
+} from "./adjudication/resume-import-candidate-targets";
 export {
   scalarValueMatchesCandidate,
   shouldPreferCandidateOverExistingValue,
-} from "./resume-import-scalar-matching";
-export { normalizeLinkForComparison } from "./resume-import-link-comparison";
-export { DUPLICATE_LINK_REASON } from "./resume-import-duplicate-links";
+} from "./workflow/resume-import-scalar-matching";
+export { normalizeLinkForComparison } from "./saved-profile/resume-import-link-comparison";
+export { DUPLICATE_LINK_REASON } from "./saved-profile/resume-import-duplicate-links";
 
 export function reconcileCandidates(
   profile: CandidateProfile,
