@@ -52,7 +52,7 @@ export function normalizeJobFinderSettings(
 const validated = new WeakSet<JobSearchPreferences>();
 
 /** Records a value this read just produced from the schema. */
-export function markValidatedSearchPreferences(
+function markValidatedSearchPreferences(
   value: JobSearchPreferences,
 ): JobSearchPreferences {
   validated.add(value);
