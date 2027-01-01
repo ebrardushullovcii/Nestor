@@ -113,7 +113,9 @@ function createRpcTracker() {
     // Instrument ElementHandle prototype when elementHandles() returns handles.
     let handleProtoWrapped = false;
     const origElementHandles = locatorProto.elementHandles;
-    locatorProto.elementHandles = async function wrappedElementHandles(...args) {
+    locatorProto.elementHandles = async function wrappedElementHandles(
+      ...args
+    ) {
       const handles = await origElementHandles.apply(this, args);
       if (!handleProtoWrapped && handles.length > 0) {
         handleProtoWrapped = true;
@@ -377,18 +379,24 @@ function reactSelectScript() {
 }
 
 function buildDense35FormHtml() {
-  const textInputs = Array.from({ length: 12 }, (_, i) => `
+  const textInputs = Array.from(
+    { length: 12 },
+    (_, i) => `
     <div class="field-row">
       <label for="txt-${i}">Field ${i + 1} *</label>
       <div class="input-wrap"><input id="txt-${i}" name="txt_${i}" type="${i === 2 ? "email" : i === 3 ? "tel" : i === 4 ? "url" : "text"}" placeholder="Enter field ${i + 1}" /></div>
       <div class="field-help">Helper description for field ${i + 1} with realistic instructional copy.</div>
-    </div>`).join("");
+    </div>`,
+  ).join("");
 
-  const textareas = Array.from({ length: 3 }, (_, i) => `
+  const textareas = Array.from(
+    { length: 3 },
+    (_, i) => `
     <div class="field-row">
       <label for="ta-${i}">Long Answer ${i + 1}</label>
       <textarea id="ta-${i}" name="ta_${i}" rows="3" placeholder="Explain your experience..."></textarea>
-    </div>`).join("");
+    </div>`,
+  ).join("");
 
   const radios = `
     <fieldset><legend>Authorized to work?</legend>
@@ -400,19 +408,25 @@ function buildDense35FormHtml() {
       <label><input type="radio" name="sponsor" value="no" /> No</label>
     </fieldset>`;
 
-  const checkboxes = Array.from({ length: 4 }, (_, i) => `
+  const checkboxes = Array.from(
+    { length: 4 },
+    (_, i) => `
     <div class="field-row">
       <label><input id="cb-${i}" type="checkbox" name="cb_${i}" /> Agreement option ${i + 1}</label>
-    </div>`).join("");
+    </div>`,
+  ).join("");
 
-  const selects = Array.from({ length: 4 }, (_, i) => `
+  const selects = Array.from(
+    { length: 4 },
+    (_, i) => `
     <div class="field-row">
       <label for="sel-${i}">Native Select ${i + 1}</label>
       <select id="sel-${i}" name="sel_${i}">
         <option value="">Select...</option>
         ${Array.from({ length: 8 }, (_, j) => `<option value="opt-${j}">Option ${i + 1}-${j + 1}</option>`).join("")}
       </select>
-    </div>`).join("");
+    </div>`,
+  ).join("");
 
   const comboboxes = Array.from({ length: 6 }, (_, i) => {
     const opts = JSON.stringify([
@@ -438,12 +452,15 @@ function buildDense35FormHtml() {
     </div>`;
   }).join("");
 
-  const fillerSections = Array.from({ length: 20 }, (_, i) => `
+  const fillerSections = Array.from(
+    { length: 20 },
+    (_, i) => `
     <section class="info-card">
       <h3>Company Benefit ${i + 1}</h3>
       <p><span>Detailed policy block ${i + 1}</span> <em>with nested inline markup</em> and <strong>formatting</strong>.</p>
       <ul><li>Item A-${i}</li><li>Item B-${i}</li><li>Item C-${i}</li></ul>
-    </section>`).join("");
+    </section>`,
+  ).join("");
 
   return `<!doctype html>
 <html lang="en">
@@ -675,17 +692,16 @@ async function runBenchmark1(browser, mods, iterations) {
   ];
 
   const CLOSED_SHADOW_SELECTOR = `${mods.APPLY_CONTROL_SELECTOR}, ${mods.APPLY_ACTION_SELECTOR}, a[href]:not([role='tab'], :is(button, input[type='button'], [role='button'])[aria-haspopup='listbox' i]), [role='checkbox'], [role='radio'], [role='switch'], [role='option'], [role='treeitem'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='link']`;
-  const collectHeldItems = mods.withListboxesReader(
-    (elements, wanted, facts) =>
-      wanted.map((index) => {
-        const element = elements[index];
-        const own = element
-          ? facts(element, "data-nestor-option-list").filter(
-              (list) => list.relation === "own",
-            )
-          : [];
-        return [index, own.length ? own.flatMap((list) => list.items) : null];
-      }),
+  const collectHeldItems = mods.withListboxesReader((elements, wanted, facts) =>
+    wanted.map((index) => {
+      const element = elements[index];
+      const own = element
+        ? facts(element, "data-nestor-option-list").filter(
+            (list) => list.relation === "own",
+          )
+        : [];
+      return [index, own.length ? own.flatMap((list) => list.items) : null];
+    }),
   );
 
   const results = {};
@@ -699,7 +715,9 @@ async function runBenchmark1(browser, mods, iterations) {
       // Warmup
       const warm = await mods.readRawApplyPage(page);
       if (form.name === "simple5" && warm.controls.length !== 5) {
-        throw new Error(`Expected 5 controls on simple5, got ${warm.controls.length}`);
+        throw new Error(
+          `Expected 5 controls on simple5, got ${warm.controls.length}`,
+        );
       }
       if (form.name === "shadowDom" && warm.clickables.length === 0) {
         throw new Error("Expected closed-shadow clickables on shadowDom form");
@@ -733,14 +751,19 @@ async function runBenchmark1(browser, mods, iterations) {
       const closedShadowSamples = [];
       let closedShadowCdpCalls = 0;
 
-      const controlCount = await page.locator(mods.APPLY_CONTROL_SELECTOR).count();
+      const controlCount = await page
+        .locator(mods.APPLY_CONTROL_SELECTOR)
+        .count();
       const allIndexes = Array.from({ length: controlCount }, (_, i) => i);
 
       for (let i = 0; i < iterations; i += 1) {
         const snap = await tracker.measure(() =>
           page
             .locator(mainSelector)
-            .evaluateAll(mods.collectApplyDocumentSnapshot, mods.APPLY_PAGE_SELECTORS),
+            .evaluateAll(
+              mods.collectApplyDocumentSnapshot,
+              mods.APPLY_PAGE_SELECTORS,
+            ),
         );
         snapshotSamples.push(snap.durationMs);
 
@@ -843,10 +866,14 @@ async function runBenchmark2(browser, mods, iterations) {
 
         const findControl = (labelFragment) => {
           const found = raw.controls.find((c) =>
-            `${c.label} ${c.groupLabel} ${c.name}`.toLowerCase().includes(labelFragment.toLowerCase()),
+            `${c.label} ${c.groupLabel} ${c.name}`
+              .toLowerCase()
+              .includes(labelFragment.toLowerCase()),
           );
           if (!found) {
-            throw new Error(`Could not find control matching "${labelFragment}"`);
+            throw new Error(
+              `Could not find control matching "${labelFragment}"`,
+            );
           }
           return found.ref;
         };
@@ -855,30 +882,116 @@ async function runBenchmark2(browser, mods, iterations) {
             a.label.toLowerCase().includes(labelFragment.toLowerCase()),
           );
           if (!found) {
-            throw new Error(`Could not find action matching "${labelFragment}"`);
+            throw new Error(
+              `Could not find action matching "${labelFragment}"`,
+            );
           }
           return found.ref;
         };
 
         const steps = [
-          { type: "text", run: () => hands.fillText(findControl("First Name"), "Ada") },
-          { type: "text", run: () => hands.fillText(findControl("Last Name"), "Lovelace") },
-          { type: "text", run: () => hands.fillText(findControl("Email Address"), "ada@example.com") },
-          { type: "text", run: () => hands.fillText(findControl("Phone Number"), "+49 170 5550199") },
-          { type: "text", run: () => hands.fillText(findControl("Current City"), "Berlin") },
-          { type: "text", run: () => hands.fillText(findControl("LinkedIn Profile"), "https://linkedin.com/in/ada") },
-          { type: "text", run: () => hands.fillText(findControl("GitHub Profile"), "https://github.com/ada") },
-          { type: "text", run: () => hands.fillText(findControl("Desired Salary"), "145000") },
-          { type: "textarea", run: () => hands.fillText(findControl("Why this role"), "Excited about systems engineering and developer tools.") },
-          { type: "textarea", run: () => hands.fillText(findControl("Highlight project"), "Built a low-latency compiler pipeline.") },
-          { type: "checkbox", run: () => hands.setToggle(findControl("Acknowledge privacy"), true) },
-          { type: "checkbox", run: () => hands.setToggle(findControl("Subscribe to updates"), true) },
-          { type: "radio", run: () => hands.setToggle(findControl("Yes, authorized"), true) },
-          { type: "radio", run: () => hands.setToggle(findControl("Yes, open"), true) },
-          { type: "customDropdown", run: () => hands.chooseOption(findControl("Country of Residence"), "Germany") },
-          { type: "customDropdown", run: () => hands.chooseOption(findControl("Preferred Office"), "Switzerland") },
-          { type: "customDropdown", run: () => hands.chooseOption(findControl("How did you hear"), "Referral") },
-          { type: "customDropdown", run: () => hands.chooseOption(findControl("Referral Source"), "GitHub") },
+          {
+            type: "text",
+            run: () => hands.fillText(findControl("First Name"), "Ada"),
+          },
+          {
+            type: "text",
+            run: () => hands.fillText(findControl("Last Name"), "Lovelace"),
+          },
+          {
+            type: "text",
+            run: () =>
+              hands.fillText(findControl("Email Address"), "ada@example.com"),
+          },
+          {
+            type: "text",
+            run: () =>
+              hands.fillText(findControl("Phone Number"), "+49 170 5550199"),
+          },
+          {
+            type: "text",
+            run: () => hands.fillText(findControl("Current City"), "Berlin"),
+          },
+          {
+            type: "text",
+            run: () =>
+              hands.fillText(
+                findControl("LinkedIn Profile"),
+                "https://linkedin.com/in/ada",
+              ),
+          },
+          {
+            type: "text",
+            run: () =>
+              hands.fillText(
+                findControl("GitHub Profile"),
+                "https://github.com/ada",
+              ),
+          },
+          {
+            type: "text",
+            run: () => hands.fillText(findControl("Desired Salary"), "145000"),
+          },
+          {
+            type: "textarea",
+            run: () =>
+              hands.fillText(
+                findControl("Why this role"),
+                "Excited about systems engineering and developer tools.",
+              ),
+          },
+          {
+            type: "textarea",
+            run: () =>
+              hands.fillText(
+                findControl("Highlight project"),
+                "Built a low-latency compiler pipeline.",
+              ),
+          },
+          {
+            type: "checkbox",
+            run: () =>
+              hands.setToggle(findControl("Acknowledge privacy"), true),
+          },
+          {
+            type: "checkbox",
+            run: () =>
+              hands.setToggle(findControl("Subscribe to updates"), true),
+          },
+          {
+            type: "radio",
+            run: () => hands.setToggle(findControl("Yes, authorized"), true),
+          },
+          {
+            type: "radio",
+            run: () => hands.setToggle(findControl("Yes, open"), true),
+          },
+          {
+            type: "customDropdown",
+            run: () =>
+              hands.chooseOption(
+                findControl("Country of Residence"),
+                "Germany",
+              ),
+          },
+          {
+            type: "customDropdown",
+            run: () =>
+              hands.chooseOption(
+                findControl("Preferred Office"),
+                "Switzerland",
+              ),
+          },
+          {
+            type: "customDropdown",
+            run: () =>
+              hands.chooseOption(findControl("How did you hear"), "Referral"),
+          },
+          {
+            type: "customDropdown",
+            run: () =>
+              hands.chooseOption(findControl("Referral Source"), "GitHub"),
+          },
           {
             type: "fileUpload",
             run: () =>
@@ -888,7 +1001,10 @@ async function runBenchmark2(browser, mods, iterations) {
                 bytes: sampleResumeBytes,
               }),
           },
-          { type: "submit", run: () => hands.clickAction(findAction("Submit Application")) },
+          {
+            type: "submit",
+            run: () => hands.clickAction(findAction("Submit Application")),
+          },
         ];
 
         const runStart = performance.now();
@@ -966,7 +1082,9 @@ async function runBenchmark2(browser, mods, iterations) {
         "(() => ({ clicked: document.body.dataset.clicked, rafCount: window.__rafCount }))()",
       );
       if (clicked !== "1") {
-        throw new Error(`Expected off-screen click to fire once, got ${clicked}`);
+        throw new Error(
+          `Expected off-screen click to fire once, got ${clicked}`,
+        );
       }
       if (measured) {
         offScreenSamples.push(m.durationMs);
@@ -980,23 +1098,31 @@ async function runBenchmark2(browser, mods, iterations) {
   }
 
   return {
-    totalBrowserBetweenTurns: summarizeMs(perTypeSamples.totalBrowserBetweenTurns),
+    totalBrowserBetweenTurns: summarizeMs(
+      perTypeSamples.totalBrowserBetweenTurns,
+    ),
     offScreenScrollClick: {
       ...summarizeMs(offScreenSamples),
       medianCalls: round(median(offScreenCalls), 1),
       medianRafCalls: round(median(offScreenRafCalls), 1),
     },
     byControlType: Object.fromEntries(
-      ["text", "textarea", "checkbox", "radio", "customDropdown", "fileUpload", "submit"].map(
-        (type) => [
-          type,
-          {
-            ...summarizeMs(perTypeSamples[type]),
-            medianCalls: round(median(perTypeRpc[type].calls), 1),
-            medianCdpCalls: round(median(perTypeRpc[type].cdpCalls), 1),
-          },
-        ],
-      ),
+      [
+        "text",
+        "textarea",
+        "checkbox",
+        "radio",
+        "customDropdown",
+        "fileUpload",
+        "submit",
+      ].map((type) => [
+        type,
+        {
+          ...summarizeMs(perTypeSamples[type]),
+          medianCalls: round(median(perTypeRpc[type].calls), 1),
+          medianCdpCalls: round(median(perTypeRpc[type].cdpCalls), 1),
+        },
+      ]),
     ),
   };
 }
@@ -1085,7 +1211,7 @@ async function runBenchmark3(mods, iterations) {
         };
       },
     };
-    const wrappedModel = timing.model(baseModel);
+    const wrappedModel = mods.timedModel(timing, baseModel);
     const timedModel = {
       chatWithTools: async (messages, tools, options) => {
         const t0 = performance.now();
@@ -1143,7 +1269,10 @@ async function runBenchmark3(mods, iterations) {
     const start = performance.now();
     const res = await mods.runAgentLoop({
       messages: [
-        { role: "system", content: "You are a job application assistant. ".repeat(200) },
+        {
+          role: "system",
+          content: "You are a job application assistant. ".repeat(200),
+        },
         { role: "user", content: observationBlock(0) },
       ],
       contextParts,
@@ -1175,13 +1304,15 @@ async function runBenchmark3(mods, iterations) {
         foldTotalMs += performance.now() - t0;
         return rewrites;
       },
-      onTurnEvent: timing.onTurnEvent,
-      onToolTiming: timing.onToolTiming,
+      onTurnEvent: (event) => mods.onTurnEvent(timing, event),
+      onToolTiming: (event) => mods.onToolTiming(timing, event),
     });
     const totalDuration = performance.now() - start;
 
     if (res.ending !== "finished" || res.steps !== 25) {
-      throw new Error(`Expected finished in 25 steps, got ${res.ending} in ${res.steps}`);
+      throw new Error(
+        `Expected finished in 25 steps, got ${res.ending} in ${res.steps}`,
+      );
     }
 
     if (measured) {
@@ -1205,7 +1336,10 @@ async function runBenchmark3(mods, iterations) {
         {
           id: `tc-${i}`,
           type: "function",
-          function: { name: "fill_fields", arguments: JSON.stringify({ ref: `c${i}`, value: `v${i}` }) },
+          function: {
+            name: "fill_fields",
+            arguments: JSON.stringify({ ref: `c${i}`, value: `v${i}` }),
+          },
         },
       ],
     });
@@ -1236,7 +1370,13 @@ async function runBenchmark3(mods, iterations) {
     }
     const t1 = performance.now();
     let archiveId = 0;
-    mods.foldSupersededContent(bigHistory, rewrites, () => ++archiveId, bigHistory.length - 2, 40_000);
+    mods.foldSupersededContent(
+      bigHistory,
+      rewrites,
+      () => ++archiveId,
+      bigHistory.length - 2,
+      40_000,
+    );
     isoFoldSamples.push(performance.now() - t1);
   }
 
@@ -1269,26 +1409,48 @@ async function runBenchmark4(mods, iterations) {
           {
             delta: {
               role: "assistant",
-              tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "fill_fields", arguments: "" } }],
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_1",
+                  type: "function",
+                  function: { name: "fill_fields", arguments: "" },
+                },
+              ],
             },
           },
         ],
       })}\n\n`,
     );
-    const argParts = ['{"fields":[', ...Array.from({ length: Math.max(1, chunkCount - 3) }, (_, i) =>
-      `${i > 0 ? "," : ""}{"ref":"c${i}","value":"val_${i}"}`,
-    ), "]}"];
+    const argParts = [
+      '{"fields":[',
+      ...Array.from(
+        { length: Math.max(1, chunkCount - 3) },
+        (_, i) => `${i > 0 ? "," : ""}{"ref":"c${i}","value":"val_${i}"}`,
+      ),
+      "]}",
+    ];
     for (const part of argParts) {
       chunks.push(
         `data: ${JSON.stringify({
-          choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: part } }] } }],
+          choices: [
+            {
+              delta: {
+                tool_calls: [{ index: 0, function: { arguments: part } }],
+              },
+            },
+          ],
         })}\n\n`,
       );
     }
     chunks.push(
       `data: ${JSON.stringify({
         choices: [{ delta: {}, finish_reason: "tool_calls" }],
-        usage: { prompt_tokens: 1200, completion_tokens: chunkCount * 4, total_tokens: 1200 + chunkCount * 4 },
+        usage: {
+          prompt_tokens: 1200,
+          completion_tokens: chunkCount * 4,
+          total_tokens: 1200 + chunkCount * 4,
+        },
       })}\n\n`,
     );
     chunks.push("data: [DONE]\n\n");
@@ -1431,7 +1593,9 @@ async function runBenchmark4(mods, iterations) {
           streaming: true,
         });
         const dt = performance.now() - t0;
-        if (!payload.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments) {
+        if (
+          !payload.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments
+        ) {
           throw new Error("Expected large tool_calls arguments");
         }
         largeSamples.push(dt);
@@ -1586,7 +1750,9 @@ async function runBenchmark5(browser, mods, iterations) {
         const value = `Answer ${index + 1}`;
         const m = await tracker.measure(() => hands.fillText(ref, value));
         if (!m.result.ok || m.result.observedValue !== value) {
-          throw new Error(`fillText ${ref} failed: ${JSON.stringify(m.result)}`);
+          throw new Error(
+            `fillText ${ref} failed: ${JSON.stringify(m.result)}`,
+          );
         }
         if (measured) {
           textSamples.push(m.durationMs);
@@ -1656,7 +1822,10 @@ async function runBenchmark5(browser, mods, iterations) {
           for (let i = 0; i < MUTATION_COUNT; i += 1) {
             const response = await nextResponse();
             const t0 = performance.now();
-            const text = await mods.readPageMutationResponseText(page, response);
+            const text = await mods.readPageMutationResponseText(
+              page,
+              response,
+            );
             reads.push(performance.now() - t0);
             if (JSON.parse(text).saved !== true) {
               throw new Error(`Unexpected mutation body: ${text}`);
@@ -1726,7 +1895,9 @@ async function runBenchmark5(browser, mods, iterations) {
       if (measured) pickerBatch.push(performance.now() - start);
       const stillOpen = await page.locator("[role='listbox']").count();
       if (stillOpen !== 0) {
-        throw new Error(`${stillOpen} picker list(s) stayed open after inspection`);
+        throw new Error(
+          `${stillOpen} picker list(s) stayed open after inspection`,
+        );
       }
     } finally {
       tracker.restore();
@@ -1785,63 +1956,84 @@ async function loadWorkspaceModules() {
     const applyMechanics = await vite.ssrLoadModule(
       "/packages/browser-runtime/src/apply-page-mechanics.ts",
     );
+    const readPage = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/page-mechanics/observation/read-page.ts",
+    );
+    const documentSnapshot = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/page-mechanics/observation/collect-document-snapshot.ts",
+    );
+    const pageSelectors = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/page-mechanics/observation/selectors.ts",
+    );
     const customCombobox = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/custom-combobox-state.ts",
+      "/packages/browser-runtime/src/controls/custom-combobox-state.ts",
     );
     const listboxRelation = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/listbox-relation.ts",
+      "/packages/browser-runtime/src/controls/listbox-relation.ts",
     );
     const closedShadow = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/closed-shadow-controls.ts",
+      "/packages/browser-runtime/src/controls/closed-shadow/read-controls.ts",
     );
     const presentControl = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/present-control.ts",
+      "/packages/browser-runtime/src/controls/present-control.ts",
     );
-    const pageHands = await vite.ssrLoadModule(
-      "/packages/browser-agent/src/apply/page-hands.ts",
+    const buildObservation = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/page/build-observation.ts",
     );
-    const applyPrompts = await vite.ssrLoadModule(
-      "/packages/browser-agent/src/apply/apply-prompts.ts",
+    const pageView = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/page/page-view.ts",
+    );
+    const pageChanges = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/page/page-changes.ts",
     );
     const agentRuntime = await vite.ssrLoadModule(
       "/packages/agent-runtime/src/index.ts",
     );
-    const applyTiming = await vite.ssrLoadModule(
-      "/packages/browser-agent/src/apply/apply-timing.ts",
+    const applyClock = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/apply/timing/apply-clock.ts",
+    );
+    const timedCalls = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/apply/timing/timed-calls.ts",
     );
     const modelTransport = await vite.ssrLoadModule(
       "/packages/ai-providers/src/model-request-transport.ts",
     );
     const mutationResponseBody = await vite.ssrLoadModule(
-      "/packages/browser-runtime/src/mutation-response-body.ts",
+      "/packages/browser-runtime/src/requests/mutation-response-body.ts",
+    );
+    const mutationResponseRead = await vite.ssrLoadModule(
+      "/packages/browser-runtime/src/requests/mutation-response/read-body.ts",
     );
     return {
       vite,
       mods: {
-        readRawApplyPage: applyMechanics.readRawApplyPage,
+        readRawApplyPage: readPage.readRawApplyPage,
         createPlaywrightApplyPageMechanics:
           applyMechanics.createPlaywrightApplyPageMechanics,
         collectApplyDocumentSnapshot:
-          applyMechanics.collectApplyDocumentSnapshot,
+          documentSnapshot.collectApplyDocumentSnapshot,
         APPLY_CONTROL_SELECTOR: applyMechanics.APPLY_CONTROL_SELECTOR,
-        APPLY_ACTION_SELECTOR: applyMechanics.APPLY_ACTION_SELECTOR,
-        APPLY_PAGE_SELECTORS: applyMechanics.APPLY_PAGE_SELECTORS,
+        APPLY_ACTION_SELECTOR: pageSelectors.APPLY_ACTION_SELECTOR,
+        APPLY_PAGE_SELECTORS: pageSelectors.APPLY_PAGE_SELECTORS,
         collectCustomComboboxStates: customCombobox.collectCustomComboboxStates,
         withListboxesReader: listboxRelation.withListboxesReader,
         readClosedShadowControls: closedShadow.readClosedShadowControls,
         clickPresent: presentControl.clickPresent,
-        buildApplyFormObservation: pageHands.buildApplyFormObservation,
-        applyObservationView: applyPrompts.applyObservationView,
-        formatApplyObservationView: applyPrompts.formatApplyObservationView,
+        buildApplyFormObservation: buildObservation.buildApplyFormObservation,
+        applyObservationView: pageView.applyObservationView,
+        formatApplyObservationView: pageChanges.formatApplyObservationView,
         runAgentLoop: agentRuntime.runAgentLoop,
         createContextParts: agentRuntime.createContextParts,
         foldSupersededContent: agentRuntime.foldSupersededContent,
-        createApplyTiming: applyTiming.createApplyTiming,
+        createApplyTiming: applyClock.createApplyTiming,
+        onTurnEvent: applyClock.onTurnEvent,
+        onToolTiming: applyClock.onToolTiming,
+        timedModel: timedCalls.timedModel,
         performModelRequest: modelTransport.performModelRequest,
         installMutationResponseBodyObserver:
           mutationResponseBody.installMutationResponseBodyObserver,
         readPageMutationResponseText:
-          mutationResponseBody.readPageMutationResponseText,
+          mutationResponseRead.readPageMutationResponseText,
       },
     };
   } catch (error) {
@@ -1880,38 +2072,60 @@ export function buildComparison(before, after) {
     const deltaMs = round(afterMs - beforeMs, 3);
     const pctChange =
       beforeMs > 0 ? round(((afterMs - beforeMs) / beforeMs) * 100, 1) : 0;
-    return { metric, beforeMs: round(beforeMs, 3), afterMs: round(afterMs, 3), deltaMs, pctChange, ...extra };
+    return {
+      metric,
+      beforeMs: round(beforeMs, 3),
+      afterMs: round(afterMs, 3),
+      deltaMs,
+      pctChange,
+      ...extra,
+    };
   };
   return [
     row(
       "B1: readRawApplyPage (simple5)",
       before.bench1.simple5.total.medianMs,
       after.bench1.simple5.total.medianMs,
-      { beforeCalls: before.bench1.simple5.rpc.totalCalls, afterCalls: after.bench1.simple5.rpc.totalCalls },
+      {
+        beforeCalls: before.bench1.simple5.rpc.totalCalls,
+        afterCalls: after.bench1.simple5.rpc.totalCalls,
+      },
     ),
     row(
       "B1: readRawApplyPage (dense35)",
       before.bench1.dense35.total.medianMs,
       after.bench1.dense35.total.medianMs,
-      { beforeCalls: before.bench1.dense35.rpc.totalCalls, afterCalls: after.bench1.dense35.rpc.totalCalls },
+      {
+        beforeCalls: before.bench1.dense35.rpc.totalCalls,
+        afterCalls: after.bench1.dense35.rpc.totalCalls,
+      },
     ),
     row(
       "B1: readRawApplyPage (shadowDom)",
       before.bench1.shadowDom.total.medianMs,
       after.bench1.shadowDom.total.medianMs,
-      { beforeCalls: before.bench1.shadowDom.rpc.totalCalls, afterCalls: after.bench1.shadowDom.rpc.totalCalls },
+      {
+        beforeCalls: before.bench1.shadowDom.rpc.totalCalls,
+        afterCalls: after.bench1.shadowDom.rpc.totalCalls,
+      },
     ),
     row(
       "B1: closedShadow scan (dense35)",
       before.bench1.dense35.breakdown.closedShadow.medianMs,
       after.bench1.dense35.breakdown.closedShadow.medianMs,
-      { beforeCdp: before.bench1.dense35.breakdown.closedShadow.cdpCalls, afterCdp: after.bench1.dense35.breakdown.closedShadow.cdpCalls },
+      {
+        beforeCdp: before.bench1.dense35.breakdown.closedShadow.cdpCalls,
+        afterCdp: after.bench1.dense35.breakdown.closedShadow.cdpCalls,
+      },
     ),
     row(
       "B1: closedShadow scan (shadowDom)",
       before.bench1.shadowDom.breakdown.closedShadow.medianMs,
       after.bench1.shadowDom.breakdown.closedShadow.medianMs,
-      { beforeCdp: before.bench1.shadowDom.breakdown.closedShadow.cdpCalls, afterCdp: after.bench1.shadowDom.breakdown.closedShadow.cdpCalls },
+      {
+        beforeCdp: before.bench1.shadowDom.breakdown.closedShadow.cdpCalls,
+        afterCdp: after.bench1.shadowDom.breakdown.closedShadow.cdpCalls,
+      },
     ),
     row(
       "B2: 20-field fill+submit total",
@@ -1940,7 +2154,15 @@ export function buildComparison(before, after) {
           ),
         ]
       : []),
-    ...["text", "textarea", "checkbox", "radio", "customDropdown", "fileUpload", "submit"].map((type) =>
+    ...[
+      "text",
+      "textarea",
+      "checkbox",
+      "radio",
+      "customDropdown",
+      "fileUpload",
+      "submit",
+    ].map((type) =>
       row(
         `B2: control[${type}]`,
         before.bench2.byControlType[type].medianMs,
@@ -1994,8 +2216,11 @@ export function buildComparison(before, after) {
             before.bench5.plainTextWithUnrelatedListbox.perField.medianMs,
             after.bench5.plainTextWithUnrelatedListbox.perField.medianMs,
             {
-              beforeCalls: before.bench5.plainTextWithUnrelatedListbox.perField.medianCalls,
-              afterCalls: after.bench5.plainTextWithUnrelatedListbox.perField.medianCalls,
+              beforeCalls:
+                before.bench5.plainTextWithUnrelatedListbox.perField
+                  .medianCalls,
+              afterCalls:
+                after.bench5.plainTextWithUnrelatedListbox.perField.medianCalls,
             },
           ),
           row(
@@ -2009,9 +2234,11 @@ export function buildComparison(before, after) {
             after.bench5.mutationResponseFastPath.perRead.medianMs,
             {
               beforeBackgroundEvaluates:
-                before.bench5.mutationResponseFastPath.backgroundFrameEvaluateCalls,
+                before.bench5.mutationResponseFastPath
+                  .backgroundFrameEvaluateCalls,
               afterBackgroundEvaluates:
-                after.bench5.mutationResponseFastPath.backgroundFrameEvaluateCalls,
+                after.bench5.mutationResponseFastPath
+                  .backgroundFrameEvaluateCalls,
             },
           ),
           row(
@@ -2097,11 +2324,15 @@ export async function runActionLatencyBenchmark(options = {}) {
 }
 
 const isDirectRun =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  process.argv[1] &&
+  path.resolve(process.argv[1]) ===
+    path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   const opts = parseArgs(process.argv.slice(2));
-  const report = await runActionLatencyBenchmark({ iterations: opts.iterations });
+  const report = await runActionLatencyBenchmark({
+    iterations: opts.iterations,
+  });
   let outputPayload = { label: opts.label, ...report };
   if (opts.compare) {
     const parsedBefore = JSON.parse(readFileSync(opts.compare, "utf8"));

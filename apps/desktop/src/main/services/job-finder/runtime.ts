@@ -455,7 +455,7 @@ async function createJobFinderRuntime(
   const usesEmbeddedBrowser = usesEmbeddedBrowserHost(env);
   await ensureJobFinderUserDataDirectory();
   const store = getJobStore();
-  ensureSamePostingsMerged();
+  await ensureSamePostingsMerged();
   const repository = createJobFinderRepository(store);
   // Reconcile any crash-interrupted send before Apply starts. The transition
   // is durable and idempotent: armed attempts become permanently uncertain,

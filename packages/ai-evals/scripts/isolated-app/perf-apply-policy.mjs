@@ -1,5 +1,5 @@
 // What the scripted model does on an application form for `perf --load`, in
-// Apply's own tools (packages/browser-agent/src/apply/apply-tools.ts): fill
+// Apply's own tools (packages/browser-agent/src/apply/tools/fill-fields-tool.ts): fill
 // every field a stored fact or the resume answers in one fill_fields, go on
 // to the next step, and leave the rest for the person, as a real Fill does.
 // It reads only what the agent shows the model: the page view, the stored-

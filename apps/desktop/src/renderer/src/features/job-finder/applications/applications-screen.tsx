@@ -136,7 +136,10 @@ export function ApplicationsScreen() {
           replies={replies}
           selectionState={selectionState}
           rows={interactions.rows}
-          hasSentApplications={counts.hasSentApplications}
+          // Most people have sent some; the button holds its place until known.
+          hasSentApplications={
+            counts.hasSentApplications || !model.list.countsKnown
+          }
           headerRef={headerRef}
           tabs={
             <ApplicationStageTabs
@@ -186,6 +189,7 @@ export function ApplicationsScreen() {
           toolbar={toolbar}
           summary={summary}
           followUp={followUp}
+          followUpPending={side.dueCount === null}
         />
       )}
     </LockedScreenLayout>
@@ -194,9 +198,9 @@ export function ApplicationsScreen() {
 
 function followUpNotice(
   view: ReturnType<typeof useApplicationsView>,
-  dueCount: number,
+  dueCount: number | null,
 ) {
-  if (dueCount === 0 || view.filter.due) return null;
+  if (!dueCount || view.filter.due) return null;
   const applications = plural(dueCount, "application");
   return (
     <div className="flex items-center gap-2 text-(length:--text-small)">

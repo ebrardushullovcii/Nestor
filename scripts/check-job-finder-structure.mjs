@@ -15,9 +15,13 @@ import {
   sourceFiles,
 } from "./feature-structure.mjs";
 import {
+  BROWSER_AGENT_AREAS,
+  BROWSER_RUNTIME_AREAS,
+  DESKTOP_BROWSER_AREAS,
   JOB_FINDER_AREA_PARTS,
   JOB_FINDER_AREAS,
   JOB_FINDER_CORE_AREAS,
+  JOB_STORE_AREAS,
 } from "./job-finder-areas.mjs";
 
 /**
@@ -26,7 +30,7 @@ import {
  * exported that no one uses. The same rules as Live Assistant's.
  */
 const FEATURES = "apps/desktop/src/renderer/src/features/";
-/** The screens, and the package behind them. */
+/** The screens, the package behind them, the saved data and the browser. */
 const PLACES = [
   {
     root: `${FEATURES}job-finder/`,
@@ -56,6 +60,158 @@ const PLACES = [
     // Its tests check single rules (sends, identity, merging) from outside.
     withTests: true,
   },
+  {
+    root: "packages/db/src/job-store/",
+    areas: JOB_STORE_AREAS,
+    home: "packages/db/src/job-store/",
+    // The package's entry points, opening the file, and what tests share.
+    rootFiles: [
+      "job-store.ts",
+      "applications.ts",
+      "open-job-store.ts",
+      "repository.ts",
+      "test-seeds.ts",
+      "job-store.test.ts",
+      "stored-json.test.ts",
+    ],
+    // Larger records are grouped by the work they support.
+    subfolders: [
+      "applications/history",
+      "applications/preparation",
+      "applications/queue",
+      "applications/send-guards",
+      "applications/submission-details",
+      "applications/submissions",
+      "job-sites/profiles",
+      "job-sites/search",
+      "jobs/duplicates",
+      "jobs/fit",
+      "jobs/found",
+      "jobs/list",
+      "jobs/review",
+      "needs-you/answers/group",
+      "needs-you/answers/reuse",
+      "needs-you/answers/saved",
+      "needs-you/questions/requests",
+      "needs-you/questions/reuse",
+      "schema/legacy-workspace",
+      "schema/migrations",
+      "schema/reconciliation",
+      "schema/tables",
+      "sends/ledger",
+      "sends/pacing",
+      "sends/records",
+      "needs-you/answers",
+      "needs-you/cards",
+      "needs-you/employers",
+      "needs-you/questions",
+      "needs-you/workbench",
+      "tracker/replies",
+    ],
+    withTests: true,
+    // Its tests save with one folder and read with another.
+    testsReachAnywhere: true,
+    // Its stores' types are inferred, so TypeScript must be able to name
+    // every type inside them from another package.
+    typesMayStandAlone: true,
+  },
+  {
+    root: "packages/browser-runtime/src/",
+    areas: BROWSER_RUNTIME_AREAS,
+    home: "packages/browser-runtime/src/",
+    // The package's two entry points.
+    rootFiles: ["index.ts", "apply-page-mechanics.ts"],
+    subfolders: [
+      "attachments/attach-file",
+      "attachments/upload-ledger",
+      "companion/dual-host",
+      "companion/network",
+      "companion/page",
+      "companion/picker",
+      "companion/runtime",
+      "companion/tab",
+      "controls/choose-option",
+      "controls/closed-shadow",
+      "controls/picker-state",
+      "controls/present-control",
+      "page/page-trace",
+      "requests/mutation-response",
+      "requests/page-press",
+      "runtime/application-flow",
+      "runtime/discovery",
+      "runtime/chrome-session",
+      "runtime/application-pages",
+      "page-mechanics/observation",
+      "page-mechanics/actions",
+      "controls/choose-option/list-state",
+      "controls/choose-option/selection",
+      "sending/submission-hands",
+    ],
+    withTests: true,
+    typesMayStandAlone: true,
+  },
+  {
+    root: "packages/browser-agent/src/",
+    areas: BROWSER_AGENT_AREAS,
+    home: "packages/browser-agent/src/",
+    rootFiles: ["index.ts"],
+    // The two biggest jobs, by what the model or the app is doing.
+    subfolders: [
+      "apply/actions",
+      "apply/answers",
+      "apply/attachments",
+      "apply/attempts",
+      "apply/conversation",
+      "apply/documents",
+      "apply/facts",
+      "apply/fill-fields",
+      "apply/form-state",
+      "apply/needs-you",
+      "apply/observing",
+      "apply/prompts",
+      "apply/result",
+      "apply/run",
+      "apply/sends",
+      "apply/tabs",
+      "apply/timing",
+      "apply/tools",
+      "search/collect",
+      "search/feeds",
+      "search/feeds/providers",
+      "search/fit",
+      "search/html",
+      "search/model",
+      "search/paging",
+      "search/read",
+      "search/screen",
+      "search/shared",
+      "search/site-search",
+    ],
+    withTests: true,
+    typesMayStandAlone: true,
+  },
+  {
+    root: "apps/desktop/src/main/services/browser/",
+    areas: DESKTOP_BROWSER_AREAS,
+    home: "apps/desktop/src/main/services/browser/",
+    // The browser window, how it is loaded, and Job Finder's use of it.
+    rootFiles: [
+      "embedded-browser.ts",
+      "embedded-browser-runtime.ts",
+      "load-embedded-browser.ts",
+    ],
+    subfolders: [
+      "companion/relay",
+      "embedded/waiting-memory",
+      "embedded/automation",
+      "embedded/page-lifecycle",
+      "embedded/tab-management",
+      "embedded/window",
+      "embedded/application-forms",
+    ],
+    withTests: true,
+    typesMayStandAlone: true,
+  },
 ];
 
 const areaOf = (place, file) => file.slice(place.root.length).split("/")[0];
@@ -77,6 +233,7 @@ function checkLayout(place, file) {
 }
 
 function checkImports(place, file, text) {
+  if (place.testsReachAnywhere && isTest(file)) return [];
   if (place.rootFiles.includes(file.slice(place.root.length))) return [];
   const from = areaOf(place, file);
   const problems = [];
@@ -100,13 +257,16 @@ function checkImports(place, file, text) {
   return problems;
 }
 
-function checkExports(file, text, index) {
+function checkExports(place, file, text, index) {
   const problems = [];
   if (/^export\s+default\b/m.test(text))
     problems.push(`${file}: no default exports`);
   if (isTest(file) || /test-(fixtures|support)\.ts$/.test(file))
     return problems;
-  for (const name of declaredExports(text))
+  const checked = place.typesMayStandAlone
+    ? text.replace(/^export (?=interface|type)/gm, "")
+    : text;
+  for (const name of declaredExports(checked))
     if (!index.some((entry) => entry.file !== file && entry.words.has(name)))
       problems.push(`${file}: ${name} is exported but nothing else uses it`);
   return problems;
@@ -127,7 +287,7 @@ function checkPlace(place, rootDir, files, index) {
     ...[...texts].flatMap(([file, text]) => [
       ...checkLayout(place, file),
       ...checkImports(place, file, text),
-      ...checkExports(file, text, index),
+      ...checkExports(place, file, text, index),
     ]),
   ];
 }

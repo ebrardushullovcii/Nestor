@@ -116,7 +116,7 @@ describe("scan scope and intentional exclusions", () => {
   test("import boundary scan covers runtime and job-finder top level but not tests", () => {
     expect(
       shouldScanImportsForFile(
-        "packages/browser-runtime/src/playwright-browser-runtime.ts",
+        "packages/browser-runtime/src/runtime/playwright-browser-runtime.ts",
       ),
     ).toBe(true);
     expect(
@@ -137,7 +137,7 @@ describe("scan scope and intentional exclusions", () => {
       "browser-agent",
     );
     expect(
-      packageNameForPath("packages/browser-runtime/src/runtime-types.ts"),
+      packageNameForPath("packages/browser-runtime/src/shared/runtime-types.ts"),
     ).toBe("browser-runtime");
     expect(
       packageNameForPath("packages/job-finder/src/matching/matching.ts"),

@@ -19,7 +19,7 @@ import type { CompanionStore } from "./companion-store";
 
 type Message = Record<string, unknown>;
 type ErrorCode = "unpaired" | "invalid_code" | "incompatible" | "rate_limited";
-interface Grant {
+export interface Grant {
   browser: CompanionPairedBrowser;
   token: string;
   wrappedToken?: string;

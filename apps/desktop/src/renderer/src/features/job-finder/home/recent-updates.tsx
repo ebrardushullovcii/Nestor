@@ -91,7 +91,7 @@ export function RecentUpdates({ changes }: { changes: TrackerReplyChange[] }) {
                 {change.statusBefore === change.statusAfter
                   ? `${TRACKER_STATUS_LABEL[change.statusAfter]} updated`
                   : `${TRACKER_STATUS_LABEL[change.statusBefore]} → ${TRACKER_STATUS_LABEL[change.statusAfter]}`}
-                {" · "}
+                {" · Recorded "}
                 <time className="whitespace-nowrap" dateTime={change.at}>
                   {formatDateTime(change.at)}
                 </time>

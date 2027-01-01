@@ -196,7 +196,9 @@ export function renderSearchStatusMessage(input: {
     >
       <span
         className={cn(
-          "flex items-center gap-1.5 rounded-(--radius-small) focus-ring",
+          // As wide as the line while a search runs: the buttons after it
+          // keep one place, whatever the words.
+          "flex flex-1 items-center gap-1.5 rounded-(--radius-small) focus-ring",
           failed ? "min-w-24" : "min-w-0",
         )}
         tabIndex={0}
@@ -207,27 +209,16 @@ export function renderSearchStatusMessage(input: {
             className="size-1.5 shrink-0 rounded-full bg-(--warning-text)"
           />
         ) : null}
-        <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden">
-          {/* Reserve the natural width of the full line so FitText can
-              shorten it when needed without leaving a gap before the link. */}
-          <span
-            aria-hidden="true"
-            className="invisible col-start-1 row-start-1 whitespace-nowrap text-(length:--text-small) tabular-nums"
-          >
-            {idleCandidates[0]}
-          </span>
-          <FitText
-            boxClassName="col-start-1 row-start-1 min-w-0"
-            candidates={idleCandidates}
-            className={cn(
-              "text-(length:--text-small) tabular-nums",
-              failed ? "text-foreground" : "text-foreground-muted",
-            )}
-            keepShortest={failed}
-            lineProps={fitting ? { role: "status" } : {}}
-            title={null}
-          />
-        </span>
+        <FitText
+          candidates={idleCandidates}
+          className={cn(
+            "text-(length:--text-small) tabular-nums",
+            failed ? "text-foreground" : "text-foreground-muted",
+          )}
+          keepShortest={failed}
+          lineProps={fitting ? { role: "status" } : {}}
+          title={null}
+        />
       </span>
     </HintTip>
   );

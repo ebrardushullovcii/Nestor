@@ -86,7 +86,7 @@ function computeSamePostingsStamp(opened: JobStore): string {
  * merge stamp. Keeps SQLite's warm page cache intact instead of evicting it
  * immediately before user activity.
  */
-export function ensureSamePostingsMerged(): void {
+export async function ensureSamePostingsMerged(): Promise<void> {
   if (samePostingsMerged) return;
   const opened = getJobStore();
   samePostingsMerged = true;
@@ -97,7 +97,15 @@ export function ensureSamePostingsMerged(): void {
       .get(SAME_POSTINGS_MERGE_META_KEY) as { value: string } | undefined
   )?.value;
   if (savedStamp === currentStamp) return;
-  const joined = opened.mergeSamePostings();
+  // A few milliseconds at a time: in one go it held the whole app still for
+  // up to three seconds on a large list.
+  const joined = await opened.mergeSamePostingsInSlices().catch((error) => {
+    // Something else changed the same jobs between two slices.
+    console.warn("[Job store] joining same postings again in one go", error);
+    return opened.db.isOpen ? opened.mergeSamePostings() : null;
+  });
+  // Closed part-way: the stamp stays old, so the next start does it again.
+  if (!joined) return;
   if (
     joined.untangled.length ||
     joined.merged.length ||

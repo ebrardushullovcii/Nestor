@@ -2,7 +2,6 @@ import type { JobSearchSourceState } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Popover } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/cn";
 import { ChevronDown, ListChecks } from "lucide-react";
 import { AskAssistantButton } from "../shared/ask-assistant-button";
 import {
@@ -34,10 +33,7 @@ export function SiteResults(props: SiteResultsProps) {
         aria-label="See what each site found"
         title="See what each site found"
         aria-haspopup="dialog"
-        className={cn(
-          "shrink-0 gap-1.5 px-0 @max-[36rem]/search-status:px-2",
-          props.compact && "px-2",
-        )}
+        className="shrink-0 gap-1.5 px-0 @max-[36rem]/search-status:px-2"
         onClick={() => {
           if (open) {
             setPlacement(null);

@@ -10,7 +10,9 @@ const BETWEEN_BATCHES_MS = 1_500;
  * moment in between. Without this, the scoring line, its bar and its button
  * would leave and return with every batch, under the pointer.
  */
-export function useSteadyScoring(status: JobSearchStatus) {
+export function useSteadyScoring<Status extends JobSearchStatus>(
+  status: Status,
+) {
   const [batch, setBatch] = useState<JobSearchStatus | null>(null);
   const stopped = useRef(false);
   const searching = status.search?.state === "running";
@@ -38,7 +40,7 @@ export function useSteadyScoring(status: JobSearchStatus) {
     stopped.current = true;
     setBatch(null);
   }, []);
-  const steady: JobSearchStatus =
+  const steady: Status =
     batch && moreMayFollow
       ? {
           ...status,

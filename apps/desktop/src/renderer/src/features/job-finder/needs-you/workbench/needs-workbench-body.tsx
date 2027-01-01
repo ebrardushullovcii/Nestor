@@ -37,7 +37,7 @@ export function NeedsWorkbenchBody({
 }) {
   return (
     <div className="grid w-full min-w-0 max-w-6xl">
-      {!triage && !props.byApplication ? props.applicationNeeds : null}
+      {error && !triage && !props.byApplication ? props.applicationNeeds : null}
       {error && !triage ? (
         <div className="grid justify-items-start gap-3 py-10" role="alert">
           <p>{error}</p>
@@ -45,7 +45,9 @@ export function NeedsWorkbenchBody({
             Try again
           </Button>
         </div>
-      ) : !triage ? (
+      ) : !triage || props.applicationsPending ? (
+        // Questions, ready forms and uncertain sends come from separate
+        // reads. Drawn as each arrived, one pushed the others down.
         <WorkbenchSkeleton />
       ) : props.byApplication ? (
         <div className="grid min-w-0 gap-4">

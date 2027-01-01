@@ -1412,16 +1412,23 @@ export default async function journey(ctx) {
         // Search was running when prompted, and settled before follow_work could
         // attach a watch (or follow_work reported it already done). Require real
         // tool observation + accurate chat reflection of the button-started search.
-        const readSearchInTurn = turnOps.some((op) =>
+        // Only changes are saved as operations; what the assistant looked up is
+        // listed with its reply.
+        const lookedUp = turn.assistantMessages
+          .flatMap((message) => message.parts)
+          .filter((part) => part.type === "activity")
+          .flatMap((part) => part.entries)
+          .filter((entry) => entry.outcome === "done");
+        const readSearchInTurn = [...turnOps, ...lookedUp].some((used) =>
           ["follow_work", "search_status", "list_search_sources", "get_workspace_summary", "list_jobs"].includes(
-            op.toolName,
+            used.toolName,
           ),
         );
         step.assertions.push(
           assertEqual(
             "data",
             "Assistant inspected the button-started search via tools",
-            "assistant_records turn operations",
+            "assistant_records turn operations and the reply's activity",
             readSearchInTurn,
             true,
           ),

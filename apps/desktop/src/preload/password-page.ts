@@ -1,5 +1,5 @@
 import { APPLY_CONTROL_SELECTOR } from "@nestor/contracts";
-import { readPasswordForms } from "../main/services/browser/password-form";
+import { readPasswordForms } from "../main/services/browser/passwords/password-form";
 import type {
   BrowserPasswordCapture,
   BrowserPasswordFill,

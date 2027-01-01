@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { app, BrowserWindow } from "electron";
 import { getEmbeddedBrowser } from "../../src/main/services/browser/embedded-browser";
 import { createPlaywrightApplyPageSession } from "@nestor/browser-runtime/apply-page";
-import { createApplyPageHands } from "../../../../packages/browser-agent/src/apply/page-hands";
-import { createPageTools } from "../../../../packages/browser-agent/src/page-tools";
+import { createApplyPageHands } from "../../../../packages/browser-agent/src/page/page-hands";
+import { createPageTools } from "../../../../packages/browser-agent/src/page-tools/page-tools";
 import { withVerificationPrivacy, traceEvent } from "@nestor/core/run-trace";
 import { handleVerificationReplica } from "../../test-fixtures/job-sites/verification-replica.mjs";
 

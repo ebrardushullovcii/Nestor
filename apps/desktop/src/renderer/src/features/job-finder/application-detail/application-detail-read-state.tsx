@@ -65,9 +65,14 @@ export function renderApplicationReadState({
       {props.onBack ? <DetailSheetBack onBack={props.onBack} /> : null}
       <header className={headerClass} data-detail-header-job-id={opening?.id}>
         {opening ? (
-          <div className="flex min-w-0 items-start gap-3">
-            <ApplicationTitle job={opening} />
-            <span aria-hidden="true" className="skeleton h-8 w-20 shrink-0" />
+          // The same row as the header that replaces it, menu button and
+          // all: a wider placeholder wrapped the title and then let it go.
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <ApplicationTitle
+              job={opening}
+              onFilterCompany={props.onFilterCompany}
+            />
+            <span aria-hidden="true" className="skeleton size-8 shrink-0" />
           </div>
         ) : (
           <div aria-hidden="true" className="grid gap-2">

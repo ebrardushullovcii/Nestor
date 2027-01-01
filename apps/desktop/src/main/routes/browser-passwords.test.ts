@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import type { EmbeddedBrowser } from "../services/browser/embedded-browser";
-import type { PasswordValue } from "../services/browser/password-vault";
+import type { PasswordValue } from "../services/browser/passwords/password-vault";
 const mocks = vi.hoisted(() => ({
   pick: vi.fn(),
   read: vi.fn(),
@@ -15,7 +15,7 @@ vi.mock("electron", () => ({
 }));
 vi.mock("node:fs/promises", () => ({ readFile: mocks.read, stat: mocks.stat }));
 vi.mock("@nestor/core/run-trace", () => ({ traceEvent: mocks.trace }));
-vi.mock("../services/browser/browser-profile-import", () => ({
+vi.mock("../services/browser/profile-import/browser-profile-import", () => ({
   readBrowserPasswords: mocks.browser,
 }));
 import { registerBrowserPasswordRoutes } from "./browser-passwords";

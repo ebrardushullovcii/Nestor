@@ -19,15 +19,15 @@ const handlers: Record<string, (app: App, result: Result) => Promise<void>> = {
 };
 const likely: Record<string, string> = {
   google:
-    "packages/browser-agent/src/google-sign-in* and apply/policy-executor.ts",
+    "packages/browser-agent/src/page/browser-permissions.ts",
   "saved-sign-in":
     "apps/desktop/src/main/services/browser/embedded-browser-runtime* or packages/browser-agent/src/apply",
   "browser-import":
-    "apps/desktop/src/main/services/browser/browser-profile-import.ts or browser-passwords routes",
+    "apps/desktop/src/main/services/browser/profile-import/browser-profile-import.ts or browser-passwords routes",
   standard:
     "packages/browser-agent/src/apply (profile answer selection/checking)",
   "workday-prompts":
-    "packages/browser-runtime/src/choose-page-option.ts and listbox-relation.ts (prompt lookups and pills)",
+    "packages/browser-runtime/src/controls/choose-page-option.ts and listbox-relation.ts (prompt lookups and pills)",
   multistep:
     "packages/browser-agent/src/apply (sign-in or ordinary step handling)",
   captcha:

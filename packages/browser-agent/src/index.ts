@@ -1,47 +1,58 @@
-export * from "./types";
-export { readSourcePageHtml } from "./search/listing-html";
+export * from "./agent/types";
+export { readSourcePageHtml } from "./search/html/read-source-page";
+export { buildRoleScreenWorkPlaces } from "./search/screen/listing-screening";
+
+export { listingCardFacts } from "./search/screen/listing-card-facts";
+
+export { fitJobs } from "./search/fit/fit-jobs";
+export { listingFitPrefixFingerprint } from "./search/fit/fit-request";
+export { screenCards } from "./search/screen/screen-cards";
 export {
-  buildRoleScreenWorkPlaces,
   cardScreeningFingerprint,
-  collectSource,
-  listingCardFacts,
-  listingInventoryReady,
-  screenCards,
-  selectRelevantDirectories,
-  readListings,
-  fitJobs,
-  listingFitPrefixFingerprint,
   roleGoalsKey,
-  type ListingEngineModel,
-} from "./search/listing-engine";
+} from "./search/screen/title-screen";
+
+export { selectRelevantDirectories } from "./search/screen/select-directories";
+export { readListings } from "./search/read/read-listings";
+export { collectSource } from "./search/collect/collect-source";
+export { type ListingEngineModel } from "./search/model/ask-model";
+
 export {
   createPaginationWindowTracker,
-  parseRelativePostingDate,
   type PaginationPageEvaluation,
   type PaginationProgressFact,
-} from "./search/pagination-exhaustion";
+} from "./search/paging/page-tracker";
+
+export { parseRelativePostingDate } from "./search/shared/posting-dates";
+
 export {
-  EMPLOYER_DESTINATION_HTML_TIMEOUT_MS,
-  hasStructuredAtsPostingAdapter,
-  isActiveOpeningsListingUrl,
-  listsOnlyActiveOpeningsForUrl,
-  probeEmployerDestinationHtml,
-  probeStructuredAtsPosting,
-  readStructuredAtsPosting,
   type EmployerDestinationHtmlPosting,
   type EmployerDestinationHtmlProbeResult,
   type StructuredAtsPostingProbeResult,
-  type StructuredAtsPostingUnavailableEvidence,
-  employerOpeningsFeed,
 } from "./search/public-board-feed";
+
+export type { StructuredAtsPostingUnavailableEvidence } from "./search/feeds/feed-values";
+
+export { employerOpeningsFeed } from "./search/feeds/feed-cards";
+export {
+  probeEmployerDestinationHtml,
+  probeStructuredAtsPosting,
+} from "./search/feeds/board-posting";
+
+export {
+  hasStructuredAtsPostingAdapter,
+  isActiveOpeningsListingUrl,
+  listsOnlyActiveOpeningsForUrl,
+} from "./search/feeds/public-boards";
+
 export {
   PUBLIC_ATS_FEED_IDLE_TIMEOUT_MS,
   type StructuredAtsPosting,
-} from "./search/ats-public-feed";
-export {
-  verifyStructuredAtsPosting,
-  type StructuredPostingVerificationInput,
-} from "./search/structured-posting-verification";
+} from "./search/feeds/feed-values";
+
+export { verifyStructuredAtsPosting } from "./search/fit/verify-posting";
+export { type StructuredPostingVerificationInput } from "./search/fit/verify-posting-request";
+
 export {
   createAgentPaginationProgressTracker,
   decideUndatedPaginationContinuation,
@@ -51,7 +62,7 @@ export {
   type UndatedPaginationDecisionInput,
   type UndatedPaginationPageSample,
   type UndatedPaginationScreeningYield,
-} from "./search/undated-pagination-decision";
+} from "./search/paging/undated-pages";
 
 // Re-export commonly used types
 export type {
@@ -62,7 +73,7 @@ export type {
   Tool,
   AgentProgress,
   OnProgressCallback,
-} from "./types";
+} from "./agent/types";
 
 export {
   type AgentExtractorPageType,
@@ -74,50 +85,52 @@ export * from "./apply";
 export {
   runSiteProfileAgent,
   type SiteProfileAgentInput,
-} from "./site-profile-agent";
+} from "./site-profile/site-profile-agent";
+
 export {
   runReplyCheckAgent,
   type ReplyCheckAgentInput,
+} from "./replies/reply-check-agent";
+
+export {
   type ReplyCheckMessageLookup,
   type ReplyCheckTrackedApplication,
-} from "./replies/reply-check-agent";
+} from "./replies/tracked-applications";
+
 export {
   runBoardCheckAgent,
-  BoardCheckAgentResultSchema,
-  boardCheckOutcomeValues,
-  boardCheckStatusValues,
   type BoardCheckAgentInput,
+} from "./replies/board-check-agent";
+
+export {
+  BoardCheckAgentResultSchema,
   type BoardCheckAgentResult,
   type BoardCheckFinding,
   type BoardCheckOutcome,
   type BoardCheckStatus,
-} from "./replies/board-check-agent";
+} from "./replies/finish-board-check";
+
+export { KNOWN_WEBMAIL, webmailUrlForEmail } from "./replies/webmail";
+export { createPageTools, type PageTools } from "./page-tools/page-tools";
+export { type PageToolPolicy } from "./page-tools/open-page";
+
+export { runJobSearchAgent } from "./search/job-search-agent";
 export {
-  KNOWN_WEBMAIL,
-  webmailUrlForEmail,
-} from "./replies/webmail";
-export {
-  createPageTools,
-  type PageTools,
-  type PageToolPolicy,
-} from "./page-tools";
-export {
-  runJobSearchAgent,
   type JobSearchAgentInput,
   type PageApiReadResult,
-} from "./search/job-search-agent";
-export { BOT_CHECK_CHALLENGE_SELECTOR } from "./search/bot-check";
-export { createJobSearchPrompts } from "./search/job-search-prompts";
+} from "./search/site-search/search-run";
+
+export { BOT_CHECK_CHALLENGE_SELECTOR } from "./search/shared/bot-check";
+export { createJobSearchPrompts } from "./search/site-search/prompts";
 
 export {
   createSearchResultCache,
   readCachedSearchResult,
-} from "./search/search-result-cache";
+} from "./search/site-search/search-result-cache";
 
 export {
   withBrowserPermissions,
-  browserStepReadyForAgent,
   type BrowserPermissionPolicy,
-} from "./browser-permission-policy";
+} from "./page/browser-permissions";
 
-export { buildListingFitPerson } from "./search/listing-fit-person";
+export { buildListingFitPerson } from "./agent/person-eligibility";

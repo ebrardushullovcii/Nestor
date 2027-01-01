@@ -60,7 +60,7 @@ export async function prepareNativeBridge({
     build: {
       ssr: path.join(
         checkout,
-        "apps/desktop/src/main/services/browser/browser-cdp-bridge.ts",
+        "apps/desktop/src/main/services/browser/cdp-bridge/browser-cdp-bridge.ts",
       ),
       outDir: output,
       emptyOutDir: true,

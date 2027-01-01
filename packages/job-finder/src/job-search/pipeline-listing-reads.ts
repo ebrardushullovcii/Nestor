@@ -3,6 +3,7 @@ import {
   getRejectedModelRequest,
 } from "@nestor/ai-providers";
 import type { ListingCard, ReadListingResult } from "@nestor/contracts";
+import { yieldToEventLoop } from "@nestor/core";
 import { traceEvent } from "@nestor/core/run-trace";
 import { partitionBrowserReadCards } from "./known-postings";
 import type {
@@ -67,7 +68,10 @@ export function createPipelineListingReads(
           ),
       );
       for (const card of own) handled.add(card);
-      streamed = streamed.then(() => readDone(own, result));
+      // Many sites finish together; each save starts in a turn of its own.
+      streamed = streamed
+        .then(yieldToEventLoop)
+        .then(() => readDone(own, result));
       return streamed;
     };
     let result: ReadListingResult;

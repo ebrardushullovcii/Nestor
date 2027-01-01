@@ -14,7 +14,7 @@ import {
   SiteIconsSchema,
 } from "@nestor/contracts";
 import { loadEmbeddedBrowser } from "../services/browser/load-embedded-browser";
-import { getSiteIconCache } from "../services/browser/site-icon-cache";
+import { getSiteIconCache } from "../services/browser/embedded/site-icon-cache";
 import { getJobStore } from "../services/job-store";
 import { scoreUnscoredJobs } from "../services/job-commands";
 import { registerBrowserCompanionRoutes } from "./browser-companion";
@@ -120,7 +120,7 @@ export function registerBrowserRoutes(ipc: IpcMain): void {
   ipc.handle("browser:list-import-sources", async (event) => {
     await owner(event);
     const { listBrowserImportSources } =
-      await import("../services/browser/browser-profile-import");
+      await import("../services/browser/profile-import/browser-profile-import");
     return DesktopBrowserImportSourcesSchema.parse(
       await listBrowserImportSources(),
     );
@@ -128,7 +128,7 @@ export function registerBrowserRoutes(ipc: IpcMain): void {
   ipc.handle("browser:import-from-browser", async (event, input: unknown) => {
     const host = await owner(event);
     const { importSignInsFromBrowser } =
-      await import("../services/browser/browser-profile-import");
+      await import("../services/browser/profile-import/browser-profile-import");
     return DesktopBrowserImportResultSchema.parse(
       await importSignInsFromBrowser(
         host,

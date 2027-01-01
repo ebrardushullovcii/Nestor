@@ -11,8 +11,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 
-import { openJobStore, resetJobStore } from "./job-store/job-store";
-import { createSendGuards } from "./job-store/send-guards";
+import { resetJobStore } from "./job-store/job-store";
+import { createSendGuards } from "./job-store/applications/send-guards/send-guards";
+import { openJobStore } from "./job-store/open-job-store";
 
 function createSnapshot(
   id: string,
@@ -119,7 +120,9 @@ describe("application answer snapshot repository", () => {
   });
 
   test("persists, reopens, and resets the append-only collection in SQLite", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "nestor-answer-snapshot-"));
+    const directory = mkdtempSync(
+      path.join(tmpdir(), "nestor-answer-snapshot-"),
+    );
     const filePath = path.join(directory, "job-finder.sqlite");
     let store = openJobStore(filePath);
     try {

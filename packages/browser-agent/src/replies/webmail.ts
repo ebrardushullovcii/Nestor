@@ -14,17 +14,51 @@ export const KNOWN_WEBMAIL: readonly {
   {
     name: "Outlook.com",
     url: "https://outlook.live.com/mail/0/",
-    domains: ["outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com"],
+    domains: [
+      "outlook.com",
+      "hotmail.com",
+      "live.com",
+      "msn.com",
+      "passport.com",
+    ],
   },
-  { name: "Microsoft 365 Outlook", url: "https://outlook.office.com/mail/", domains: [] },
-  { name: "Yahoo Mail", url: "https://mail.yahoo.com/", domains: ["yahoo.com", "ymail.com", "rocketmail.com"] },
+  {
+    name: "Microsoft 365 Outlook",
+    url: "https://outlook.office.com/mail/",
+    domains: [],
+  },
+  {
+    name: "Yahoo Mail",
+    url: "https://mail.yahoo.com/",
+    domains: ["yahoo.com", "ymail.com", "rocketmail.com"],
+  },
   { name: "AOL Mail", url: "https://mail.aol.com/", domains: ["aol.com"] },
-  { name: "Proton Mail", url: "https://mail.proton.me/", domains: ["proton.me", "protonmail.com", "pm.me"] },
-  { name: "iCloud Mail", url: "https://www.icloud.com/mail/", domains: ["icloud.com", "me.com", "mac.com"] },
-  { name: "Fastmail", url: "https://app.fastmail.com/", domains: ["fastmail.com", "fastmail.fm"] },
-  { name: "Zoho Mail", url: "https://mail.zoho.com/", domains: ["zoho.com", "zohomail.com"] },
+  {
+    name: "Proton Mail",
+    url: "https://mail.proton.me/",
+    domains: ["proton.me", "protonmail.com", "pm.me"],
+  },
+  {
+    name: "iCloud Mail",
+    url: "https://www.icloud.com/mail/",
+    domains: ["icloud.com", "me.com", "mac.com"],
+  },
+  {
+    name: "Fastmail",
+    url: "https://app.fastmail.com/",
+    domains: ["fastmail.com", "fastmail.fm"],
+  },
+  {
+    name: "Zoho Mail",
+    url: "https://mail.zoho.com/",
+    domains: ["zoho.com", "zohomail.com"],
+  },
   { name: "HEY", url: "https://app.hey.com/", domains: ["hey.com"] },
-  { name: "Tuta", url: "https://app.tuta.com/", domains: ["tuta.com", "tutanota.com", "tutanota.de", "tuta.io"] },
+  {
+    name: "Tuta",
+    url: "https://app.tuta.com/",
+    domains: ["tuta.com", "tutanota.com", "tutanota.de", "tuta.io"],
+  },
 ];
 
 /**
@@ -41,7 +75,9 @@ export function webmailUrlForEmail(email: string | null | undefined): string {
   if (exact) return exact.url;
   const base = domain.split(".")[0] ?? "";
   const family = KNOWN_WEBMAIL.find((entry) =>
-    entry.domains.some((known) => known.split(".")[0] === base && base.length > 2),
+    entry.domains.some(
+      (known) => known.split(".")[0] === base && base.length > 2,
+    ),
   );
   return family?.url ?? GMAIL_URL;
 }

@@ -8,14 +8,13 @@ import {
   type ApprovedApplicationAnswerSnapshot,
 } from "@nestor/contracts";
 
-import type { SendGuardStateStore } from "./application-authority-repository";
 import type { SendGuardState } from "./application-authority-repository-types";
 import type {
   ApplicationAnswerSnapshotCommitResult,
   ApplicationAnswerSnapshotRepository,
   CommitApplicationAnswerSnapshotInput,
 } from "./application-answer-snapshot-repository-types";
-
+import type { SendGuardStateStore } from "./application-authority/send-guard-scope";
 
 function snapshotContent(
   snapshot: ApprovedApplicationAnswerSnapshot,

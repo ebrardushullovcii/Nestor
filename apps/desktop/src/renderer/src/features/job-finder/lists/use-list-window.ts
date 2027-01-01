@@ -104,6 +104,11 @@ export function useListWindow<Row extends { id: number }>(
     // when the person scrolls away from it.
     rangeExtractor,
   });
+  // A scroll box with no height has no layout to window by (a test's DOM):
+  // every row is drawn, as an unwindowed list does.
+  const drawWindow = windowed && virtualizer.scrollRect?.height !== 0;
+  const windowItems = virtualizer.getVirtualItems();
+  const hasDrawnRows = drawWindow ? windowItems.length > 0 : hasRows;
   const lastVirtualRowHeight = useRef(rowHeight);
   const lastRemeasureTick = useRef(remeasureTick);
   useLayoutEffect(() => {
@@ -115,6 +120,11 @@ export function useListWindow<Row extends { id: number }>(
         if (visibility.isHidden()) return;
         const list = listRef.current;
         if (!list || isInHiddenKeptRoute(list)) return;
+        // A list just sent somewhere has not had its scroll event yet, and
+        // measuring corrects from the last known place: it went back there.
+        const scroller = scrollRef.current;
+        if (scroller && virtualizer.scrollOffset !== null)
+          virtualizer.scrollOffset = scroller.scrollTop;
         if (clearStaleCache) {
           virtualizer.measure();
           virtualizer.getVirtualItems();
@@ -122,7 +132,9 @@ export function useListWindow<Row extends { id: number }>(
         for (const child of list.children) {
           if (!(child instanceof HTMLElement)) continue;
           const idx = Number(child.getAttribute("data-index"));
-          const h = Math.round(child.getBoundingClientRect().height);
+          // Unrounded, as the resize observer reports it: half a pixel a row
+          // moved the lower rows a few pixels when its reading came in.
+          const h = child.getBoundingClientRect().height;
           if (Number.isInteger(idx) && idx >= 0 && h > 0)
             virtualizer.resizeItem(idx, h);
         }
@@ -142,12 +154,10 @@ export function useListWindow<Row extends { id: number }>(
     windowed,
     visibility,
     rows,
+    // The first rows are drawn a commit after they arrive: measured then,
+    // before they are painted, they never settle by a few pixels in view.
+    hasDrawnRows,
   ]);
-  // A scroll box with no height has no layout to window by (a test's DOM):
-  // every row is drawn, as an unwindowed list does.
-  const drawWindow = windowed && virtualizer.scrollRect?.height !== 0;
-  const windowItems = virtualizer.getVirtualItems();
-  const hasDrawnRows = drawWindow ? windowItems.length > 0 : hasRows;
   useMeasureUniformRows({
     listRef,
     size,

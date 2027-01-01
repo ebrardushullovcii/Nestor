@@ -71,13 +71,13 @@ export async function executeDesktopJobFinderAction(
   if (actionId === "reset-browser") return resetJobFinderBrowser();
   if (actionId === "browser-list-import-sources")
     return (
-      await import("../browser/browser-profile-import")
+      await import("../browser/profile-import/browser-profile-import")
     ).listSignInSourcesByName();
   if (actionId === "browser-import-signins") {
     const choice = C.ImportBrowserSignInsInputSchema.parse(input);
     const [{ importSignInsByName }, { loadEmbeddedBrowser }] =
       await Promise.all([
-        import("../browser/browser-profile-import"),
+        import("../browser/profile-import/browser-profile-import"),
         import("../browser/load-embedded-browser"),
       ]);
     return importSignInsByName(await loadEmbeddedBrowser(), choice);

@@ -30,7 +30,7 @@ export function useFindHeader(input: {
   emptyState: ReturnType<typeof useFindEmptyState>;
   topActions: ReturnType<typeof useFindTopActions>;
 }) {
-  const { status } = input.route;
+  const { status, stopScoring } = input.route;
   const { previewSelected, normalText, setReview, setReviewText } =
     input.preferences;
   const { review, stage } = input.scope;
@@ -151,6 +151,7 @@ export function useFindHeader(input: {
         onStart={submitSearch}
         onSiteTotal={setSiteTotal}
         onStop={stopSearch}
+        onStopScoring={stopScoring}
         siteTotal={siteTotal}
         starting={starting}
         status={status}
@@ -168,6 +169,7 @@ export function useFindHeader(input: {
       status,
       hasAnyFoundOrHidden,
       list.countsKnown,
+      stopScoring,
       stopSearch,
       submitSearch,
     ],

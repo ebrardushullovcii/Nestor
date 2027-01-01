@@ -8,7 +8,7 @@
 - `packages/core`: small shared helpers and result types
 - `packages/db`: persistence and repository boundaries
 - `packages/browser-runtime`: browser lifecycle and generic automation primitives
-- `packages/browser-agent`: browser workflow policy, prompts, tool use, structured outputs
+- `packages/browser-agent`: browser workflow policy, prompts, tool use, structured outputs. `page/` describes what a page looks like to the model, `agent/` holds the shared model contracts and `page-tools/` the ordinary browsing tools; `site-profile/`, `search/`, `apply/` and `replies/` are the jobs built on them and import only downwards. `scripts/job-finder-areas.mjs` lists who may use whom; `pnpm job-finder:check` enforces it
 - `packages/job-finder`: the work behind Job Finder's screens, one folder per job: `job-search`, `job-sites` and `matching` find and judge jobs; `resume-import`, `profile` and `resumes` hold the person and their resumes; `applying`, `applications` and `replies` send and follow up; `daily-run` schedules; `assistant` works with all of them; `shared` is what every folder may use
 - `packages/job-list-policy`: shared listing identity, activity and ordering rules; no repository or workflow orchestration
 - `packages/live-assistant`: live call sessions, transcription queue, streamed answers, hotkey plan, review
@@ -27,7 +27,7 @@
 - reusable provider adapters currently include public Greenhouse, Lever and Ashby board ingestion and Workday candidate-experience ingestion; they normalize provider payloads into shared discovery contracts without adding board-specific workflow policy
 - `pnpm source-generic:check` guards the browser/discovery boundary
 - Live Assistant call state belongs to `live-assistant`; Electron media permissions, the popup window, session hotkeys and screen capture live in `apps/desktop/src/main/live-assistant/`. Module-scoped lint and structure rules (`eslint.live-assistant.mjs`, `scripts/check-live-assistant-structure.mjs`) enforce its boundaries
-- the renderer has one folder per module, `features/job-finder/` and `features/live-assistant/`, and inside each one folder per screen or job. The biggest screens (`shortlisted/`, `needs-you/`, `profile/`) keep the screen at the top and the rest in smaller folders by what the person is doing. A screen never imports another screen: what two need lives in Job Finder's `shared/`, `lists/` or `application-detail/`, and what both modules need in `components/` or `lib/`. `scripts/job-finder-areas.mjs` lists Job Finder's folders, on the screens' side and in `packages/job-finder/src`, and which may use which; `pnpm job-finder:check` and `pnpm live-assistant:check` enforce it, with limits on file and function size
+- the renderer has one folder per module, `features/job-finder/` and `features/live-assistant/`, and inside each one folder per screen or job. The biggest screens (`shortlisted/`, `needs-you/`, `profile/`) keep the screen at the top and the rest in smaller folders by what the person is doing. A screen never imports another screen: what two need lives in Job Finder's `shared/`, `lists/` or `application-detail/`, and what both modules need in `components/` or `lib/`. The saved data follows the same pattern: `packages/db/src/job-store/` has one folder per kind of record (`jobs/`, `applications/`, `needs-you/`, `resumes/` and so on), and other packages only reach it through `job-store.ts` and `applications.ts`. So does the browser: `packages/browser-runtime/src` goes from plain page facts (`page/`, `requests/`, `controls/`) to the browsers that use them (`runtime/`, `companion/`), and `apps/desktop/src/main/services/browser` holds the app's browser window. Everywhere a big class is one state object, functions that take it, and a thin file in front. `scripts/job-finder-areas.mjs` lists Job Finder's folders, on the screens' side, in `packages/job-finder/src`, in the saved data and in the browser, and which may use which; `pnpm job-finder:check` and `pnpm live-assistant:check` enforce it, with limits on file and function size
 - native helpers are a last resort and must stay behind `packages/os-integration`
 
 See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-generic browser decision.
@@ -88,7 +88,7 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
   Related cards' detail reads drain in one ordered queue per source; the next
   wave screens without waiting for them.
 - Resume-affecting profile and settings writes invalidate affected approvals
-  in the same transaction (`packages/db/src/job-store/profile-effects.ts`).
+  in the same transaction (`packages/db/src/job-store/profile/profile-effects.ts`).
 
 ### Application tracking
 
@@ -143,7 +143,7 @@ See [ADR 0007](adr/0007-source-generic-browser-workflows.md) for the source-gene
   and consumed retry key stay in history; checking never re-arms the send.
 - Job Finder application runs operate as a full-access harness ([ADR 0079](adr/0079-job-finder-is-a-harness.md)): the in-app model receives complete facts, every tool, its action history and the person's settings as instructions, and our code carries out and records what it decides. No mode withholds tools or blocks ordinary site requests, uploads or intermediate saves with request windows, mutation guards, step/time budgets or side-model vetoes. Only ADR 0079's six mechanics remain in code: tool schema/stale-control contracts, secret isolation, the send ledger (intent before click, outcome after), no automatic replay of a consumed send call ID, stop/durable-state/idle-reconnect handling, and user-configured numeric limits. Observed page actions alone never prove submission; confirmed sends require observed employer confirmation or explicit operator resolution
 - authentication remains owned by the browser session. The default desktop browser uses sandboxed Electron tabs and a persistent session; main may bring sign-ins over from a browser profile the user picks from a discovered list, but cookie values, profile paths and credentials must never enter renderer state, prompts or logs. The browser also owns an OS-encrypted password vault through a db repository, explicit save/update offers, password CSV import and supported profile import. Only non-secret metadata reaches the app renderer. Exact-origin/frame/form binding is checked before autofill. Emailed verification codes may be read from the signed-in mailbox in a second tab for the current step without entering saved answers, the profile or retained evidence; non-email MFA and creating a new Google account stay with the person. The person's settings guide CAPTCHAs, sign-ins, account creation and sending as instructions, handing off to Needs you on the open page only after a real attempt when a step still fails or requires a secret or fact the person alone has. See [ADR 0017](adr/0017-embedded-job-finder-browser.md) and [ADR 0079](adr/0079-job-finder-is-a-harness.md) for browser ownership, secrets and harness boundaries
-- resume invalidation lives in `packages/db/src/job-store/profile-effects.ts`; edits and level changes clear approval in `packages/db/src/job-store/resumes.ts`
+- resume invalidation lives in `packages/db/src/job-store/profile/profile-effects.ts`; edits and level changes clear approval in `packages/db/src/job-store/resumes/resume-draft-changes.ts`
 
 ## Live Assistant Capture Protection
 
@@ -229,18 +229,18 @@ resumes (including German), sidebar Assistant, and 3-turn Live Assistant:
 - **Source-generic prompt refinements closed the remaining Ember `high` gaps**
   in multi-trial live A/B testing: distinguishing focused specialty requests and
   hands-on Senior/Staff IC roles from generic generalist roles in `FIT_INSTRUCTION`
-  (`packages/browser-agent/src/search/listing-engine.ts`) raised `search:eval`
+  (`packages/browser-agent/src/search/fit/fit-request.ts`) raised `search:eval`
   pass rate from `1/3` to `2/2` (hitting `8/8` Precision@8 on trial 2); explicit
   external-channel boundaries, complete-turn closure, and copy-ready drafting
   rules in `ASSISTANT_SYSTEM_PROMPT` (`packages/job-finder/src/assistant/prompt.ts`)
   raised out-of-scope refusals from `0/2` to `2/2` (and `2/2` on LinkedIn DM
   generalization) while cutting Assistant API calls ~35%; and explicit unrecorded
   relocation/age/declaration checks plus email/cover-letter formatting rules in
-  `createApplySystemPrompt` (`packages/browser-agent/src/apply/apply-prompts.ts`)
+  `createApplySystemPrompt` (`packages/browser-agent/src/apply/prompts/apply-prompts.ts`)
   kept iframe/claims honesty and multi-paragraph apply writing at `2/2`.
 
 ## Known Debt
 
 - `browser-runtime` depends on `@nestor/browser-agent` at runtime:
-  `playwright-browser-runtime.ts` imports and calls `runJobSearchAgent` and
+  `runtime/browser-agent.ts` loads `runJobSearchAgent` and
   `createApplyPageHands`. This crosses the intended lower-level runtime boundary

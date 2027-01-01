@@ -585,7 +585,6 @@ async function measureScreens(dataDir, { cpuProfileDir } = {}) {
       "Shortlisted",
       "Applications",
       "Profile",
-      "Settings",
       "Home",
     ]) {
       const button = await navButton(name);
@@ -659,7 +658,6 @@ async function measureScreens(dataDir, { cpuProfileDir } = {}) {
         "Shortlisted",
         "Applications",
         "Profile",
-        "Settings",
       ]) {
         switches.push({ name, ms: await visit(name) });
         await page.waitForTimeout(400);

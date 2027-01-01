@@ -3,6 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { ExternalLink } from "lucide-react";
 import { memo } from "react";
 import { describeWhere } from "../lists";
+import { FactLine, type Fact } from "../shared/fact-line";
 import type { describeJobDetail } from "./describe-job-detail";
 import type { JobDetailPaneProps } from "./job-detail-props";
 import type { TriageAction } from "./triage-actions";
@@ -93,37 +94,10 @@ export function renderJobDetailHeader(input: {
         <h2 className="font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
           {job.title}
         </h2>
-        <p className="-ml-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-1 text-(length:--text-small) text-foreground-soft [clip-path:inset(-4px_-4px_-4px_0)]">
-          {job.company && props.onFilterCompany ? (
-            <button
-              className="max-w-full rounded-(--radius-small) py-1 text-left font-medium text-foreground underline-offset-2 hover:underline focus-ring"
-              data-filter-company-trigger
-              onClick={() => props.onFilterCompany?.(job.company)}
-              title={`Show all ${job.stage === "hidden" ? "hidden" : job.stage === "shortlisted" ? "shortlisted" : "found"} jobs from ${job.company}`}
-              type="button"
-            >
-              {job.company}
-            </button>
-          ) : job.company ? (
-            <span>{job.company}</span>
-          ) : null}
-          {[describeWhere({ ...job, company: "" }), ...facts]
-            .filter(Boolean)
-            .map((fact, index) => (
-              <span className="relative max-w-full" key={`${index}:${fact}`}>
-                {index > 0 || job.company ? (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-0 right-full w-3 text-center select-none"
-                  >
-                    {" "}
-                    ·{" "}
-                  </span>
-                ) : null}
-                {fact}
-              </span>
-            ))}
-        </p>
+        <FactLine
+          className="text-(length:--text-small)"
+          facts={jobHeaderFacts(props, job, facts)}
+        />
         {listedOn.length > 0 ? (
           <p className="text-(length:--text-small) text-foreground-muted">
             {listedOn}
@@ -140,4 +114,34 @@ export function renderJobDetailHeader(input: {
       />
     </header>
   );
+}
+
+/** Employer (it filters the list when pressed), place, then the facts. */
+function jobHeaderFacts(
+  props: JobDetailPaneProps,
+  job: JobDetail,
+  facts: ReturnType<typeof describeJobDetail>["facts"],
+): Fact[] {
+  const line: Fact[] = [];
+  if (job.company)
+    line.push({
+      key: "company",
+      node: props.onFilterCompany ? (
+        <button
+          className="max-w-full rounded-(--radius-small) py-1 text-left font-medium text-foreground underline-offset-2 hover:underline focus-ring"
+          data-filter-company-trigger
+          onClick={() => props.onFilterCompany?.(job.company)}
+          title={`Show all ${job.stage === "hidden" ? "hidden" : job.stage === "shortlisted" ? "shortlisted" : "found"} jobs from ${job.company}`}
+          type="button"
+        >
+          {job.company}
+        </button>
+      ) : (
+        job.company
+      ),
+    });
+  [describeWhere({ ...job, company: "" }), ...facts].forEach((fact, index) => {
+    if (fact) line.push({ key: `${index}:${fact}`, node: fact });
+  });
+  return line;
 }

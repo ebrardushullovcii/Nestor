@@ -5,6 +5,13 @@ import {
   type ApplyFinalActionTarget,
   type RawApplyPage,
 } from "@nestor/contracts";
+
+import type { CompanionCdpPage } from "./companion-cdp-page";
+import type { CompanionTab } from "./companion-tab";
+import { captureTab } from "./companion-snapshot";
+
+import { dispatchPointer } from "./companion-input";
+import { clickFacts, safePage } from "./network/click-facts";
 import type {
   ApplicationFinalActionBlockReason,
   ApplicationFinalActionResult,
@@ -12,12 +19,8 @@ import type {
   ApplicationFormObservation,
   ExecuteExactlyOneFinalActionInput,
   ObserveApplicationFormOptions,
-} from "../application-submission-browser-hands";
-import type { CompanionCdpPage } from "./companion-cdp-page";
-import type { CompanionTab } from "./companion-tab";
-import { captureTab, type NativeControl } from "./companion-snapshot";
-import { clickFacts, safePage } from "./companion-network";
-import { dispatchPointer } from "./companion-input";
+} from "../shared/submission-types";
+import type { NativeControl } from "./page/capture-document";
 
 const targets = new WeakMap<CompanionTab, readonly ApplyFinalActionTarget[]>();
 const locks = new WeakMap<CompanionCdpPage, Promise<void>>();

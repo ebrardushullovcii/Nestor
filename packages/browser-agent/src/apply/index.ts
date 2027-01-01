@@ -7,66 +7,73 @@ export {
   type FormReplayAttachment,
   type FormReplayPreparedLiveness,
   type FormReplayPreparedSnapshot,
-} from "./form-replay";
-export { explicitApplicationCountry } from "./concrete-answer-claims";
+} from "./form-state/form-replay";
+
+export { explicitApplicationCountry } from "./answers/countries";
+export { getApplyToolDefinitions, type ApplyToolName } from "./tools/tool-list";
+
+export { type ApplyToolDefinition } from "./tools/argument-values";
+
+export { parseApplyProposal } from "./tools/parse-proposal";
+export { type ApplyProposalParse } from "./tools/argument-values";
+
 export {
-  APPLY_TOOL_NAMES,
-  getApplyToolDefinitions,
-  parseApplyProposal,
-  type ApplyToolDefinition,
-  type ApplyToolName,
-  type ApplyProposalParse,
-} from "./apply-tools";
-export {
-  applyObservationView,
-  applyStepShape,
   createApplySharedGuidance,
   createApplySystemPrompt,
   createApplyTaskPrompt,
-  createApplyUserPrompt,
-  describeObservation,
-} from "./apply-prompts";
+} from "./prompts/apply-prompts";
+
+export { applyStepShape, describeObservation } from "../page/page-changes";
+export { applyObservationView } from "../page/page-view";
+
 export {
   inferActionKind,
   inferQuestionKind,
   isControlAnswered,
-} from "./control-classification";
+} from "../page/control-classification";
+
 export {
   APPLICATION_DOCUMENT_GROUNDING,
   buildCoverLetterRequest,
   coverLetterDeliveryFor,
-  detectPostingLanguage,
   isCoverLetterControl,
   requiredLetterFileType,
   type CoverLetterRequest,
-} from "./cover-letter";
+} from "./documents/cover-letter";
+
+export { createApplyPageHands } from "../page/page-hands";
 export {
   buildApplyFormObservation,
-  createApplyPageHands,
   readStepPosition,
-} from "./page-hands";
+} from "../page/build-observation";
+
+export { buildPendingQuestion } from "./needs-you/pending-question";
 export {
-  buildPendingQuestion,
   createApplyGuardState,
-  executeApplyProposal,
-  questionPrompt,
   type ApplyGuardState,
   type ApplyExecutionOutcome,
   type ApplyExecutorDeps,
-} from "./policy-executor";
+} from "./actions/execution";
+
+export { executeApplyProposal } from "./actions/execute-proposal";
+export { questionPrompt } from "./form-state/question-text";
 export {
-  fileUploadProblems,
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
+} from "../page/field-answers";
+
+export {
+  fileUploadProblems,
   type FileUploadProblem,
-} from "./form-facts";
+} from "./attachments/upload-state";
+
 export {
   completeTaskLocalSignIn,
   selectObservedSignInAction,
   type TaskLocalCredentialReference,
-} from "./task-local-credentials";
+} from "./tools/task-local-credentials";
+
 export type {
-  ApplyActionKind,
   ApplyAgentConfig,
   ApplyAgentOutcome,
   ApplyAgentResult,
@@ -75,29 +82,32 @@ export type {
   ApplyAnswerSources,
   ApplyAttachedDocument,
   ApplyAuthority,
-  ApplyBlocker,
-  ApplyBlockerCode,
-  ApplyControlKind,
   ApplyDocument,
   ApplyFilledControl,
-  ApplyFormAction,
-  ApplyFormControl,
-  ApplyFormObservation,
   ApplyLetterProvider,
-  ApplyLinkDestination,
-  ApplyPageHands,
-  ApplyPageLink,
   ApplyPause,
   ApplyPauseCode,
   ApplyPrePressSnapshot,
   ApplyProposal,
   ApplySafetyHooks,
-  ApplyStepPosition,
 } from "./types";
 
-export { applicationFacts } from "./application-facts";
-export { isSameEmployer } from "./model-facts";
-export { requiresSavedNationalityAnswer } from "./person-nationality";
+export type {
+  ApplyActionKind,
+  ApplyBlocker,
+  ApplyBlockerCode,
+  ApplyControlKind,
+  ApplyFormAction,
+  ApplyFormControl,
+  ApplyFormObservation,
+  ApplyLinkDestination,
+  ApplyPageHands,
+  ApplyPageLink,
+  ApplyStepPosition,
+} from "../page/page-types";
+
+export { applicationFacts } from "./facts/application-facts";
+export { isSameEmployer } from "./facts/history-records";
 
 export {
   compactAfterPressObservations,
@@ -106,4 +116,4 @@ export {
   MAX_LIVE_RESPONSE_TEXT_CHARS,
   MAX_REPLAY_RESPONSE_TEXT_CHARS,
   summarizeHtmlResponse,
-} from "./response-text";
+} from "./sends/response-text";

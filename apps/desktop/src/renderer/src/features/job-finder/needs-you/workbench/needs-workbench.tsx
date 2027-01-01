@@ -1,5 +1,4 @@
 import { Button } from "@renderer/components/ui/button";
-import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { CountFigure } from "../../lists";
 import { handoffText } from "../../shared/handoff-text";
 import type { NeedsViewProps } from "../needs-view-props";
@@ -53,8 +52,9 @@ export function Workbench(
           : [...ready.rows, ...uncertain.rows].map((row) => row.id)
       }
       onView={props.onView}
+      applicationsPending={pending}
       applicationNeeds={
-        queuesUnavailable || ready.rows.length || uncertain.rows.length ? (
+        failed || ready.rows.length || uncertain.rows.length ? (
           <div className="grid min-w-0 gap-4">
             {failed ? (
               <div
@@ -73,12 +73,6 @@ export function Workbench(
                   Try again
                 </Button>
               </div>
-            ) : pending && (props.workbench.triage || props.workbench.error) ? (
-              <LoadingPlaceholder>
-                <p role="status" className="text-sm text-foreground-soft">
-                  Checking applications…
-                </p>
-              </LoadingPlaceholder>
             ) : null}
             {uncertain.rows.length ? (
               <UncertainSendsCard

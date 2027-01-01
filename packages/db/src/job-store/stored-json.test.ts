@@ -160,10 +160,21 @@ describe("JSON the job store keeps", () => {
       "ProfileSetupStateSchema",
       "ResumeDraftSchema",
     ]);
-    const guards = readFileSync(path.join(__dirname, "send-guards.ts"), "utf8");
+    const guards = readFileSync(
+      path.join(
+        __dirname,
+        "applications",
+        "send-guards",
+        "send-guard-tables.ts",
+      ),
+      "utf8",
+    );
     for (const match of guards.matchAll(/([A-Za-z]+Schema)\.parse\(value\)/g))
       parsed.add(match[1]!);
-    for (const file of readdirSync(__dirname)) {
+    for (const file of readdirSync(__dirname, {
+      recursive: true,
+      encoding: "utf8",
+    })) {
       if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
       const source = readFileSync(path.join(__dirname, file), "utf8");
       for (const match of source.matchAll(

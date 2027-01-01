@@ -89,3 +89,155 @@ export const JOB_FINDER_CORE_AREAS = {
   // The assistant works with all of them.
   assistant: ["applications", "job-sites", "matching", "profile", "resumes"],
 };
+
+/**
+ * The folders of the saved data (`packages/db/src/job-store`). Every folder
+ * may use `shared`; each only uses folders above it in this list, except
+ * `schema`, which opens and migrates the file for all of them.
+ */
+export const JOB_STORE_AREAS = {
+  // What every folder builds on.
+  shared: [],
+  documents: [],
+  // Telling postings, employers and addresses apart; what was sent to them.
+  postings: [],
+  sends: ["postings"],
+  status: ["sends"],
+  fit: ["sends"],
+  // The saved jobs and where they are looked for.
+  jobs: ["fit", "postings", "sends", "status"],
+  "job-sites": [],
+  // The person: their profile, a resume per job, what only they can answer.
+  resumes: ["documents", "fit", "jobs", "status"],
+  profile: ["documents"],
+  "needs-you": ["fit", "job-sites", "postings", "profile", "status"],
+  "profile-workspace": ["documents", "needs-you", "profile"],
+  // Applying and what comes back.
+  tracker: ["fit", "job-sites", "jobs", "sends", "status"],
+  applications: [
+    "documents",
+    "fit",
+    "jobs",
+    "needs-you",
+    "postings",
+    "profile",
+    "resumes",
+    "sends",
+    "status",
+    "tracker",
+  ],
+  "daily-run": ["fit", "resumes", "sends"],
+  ai: [],
+  overview: ["jobs", "needs-you", "resumes", "status", "tracker"],
+  schema: [
+    "ai",
+    "applications",
+    "daily-run",
+    "documents",
+    "fit",
+    "job-sites",
+    "jobs",
+    "needs-you",
+    "postings",
+    "profile",
+    "profile-workspace",
+    "sends",
+    "status",
+    "tracker",
+  ],
+};
+
+/**
+ * Driving a web page (`packages/browser-runtime/src`), from the page's plain
+ * facts at the top to the two browsers that use everything below them.
+ */
+export const BROWSER_RUNTIME_AREAS = {
+  // What every folder builds on.
+  shared: [],
+  pacing: [],
+  // Reading a page, its requests, its controls and its file fields.
+  page: ["pacing"],
+  "prepare-only": [],
+  requests: ["page", "prepare-only"],
+  controls: ["pacing", "page"],
+  attachments: ["controls", "page", "requests"],
+  // Working on an application's page.
+  "task-tabs": ["page"],
+  accounts: ["prepare-only", "task-tabs"],
+  "page-mechanics": [
+    "accounts",
+    "attachments",
+    "controls",
+    "pacing",
+    "page",
+    "prepare-only",
+    "requests",
+  ],
+  "apply-page": [
+    "accounts",
+    "attachments",
+    "page",
+    "page-mechanics",
+    "prepare-only",
+    "requests",
+    "task-tabs",
+  ],
+  "prepared-form": ["pacing", "page", "prepare-only"],
+  sending: [
+    "apply-page",
+    "controls",
+    "pacing",
+    "page",
+    "page-mechanics",
+    "requests",
+    "task-tabs",
+  ],
+  // The browsers: Nestor's own, the person's own, and a made-up one.
+  runtime: [
+    "accounts",
+    "apply-page",
+    "pacing",
+    "page",
+    "page-mechanics",
+    "prepare-only",
+    "prepared-form",
+    "sending",
+    "task-tabs",
+  ],
+  companion: [
+    "controls",
+    "page",
+    "page-mechanics",
+    "requests",
+    "runtime",
+    "sending",
+  ],
+  catalog: ["page"],
+};
+
+/** The app's browser window (`apps/desktop/src/main/services/browser`). */
+export const DESKTOP_BROWSER_AREAS = {
+  identity: [],
+  "cdp-bridge": [],
+  passwords: [],
+  embedded: ["cdp-bridge", "identity", "passwords"],
+  activity: ["embedded", "embedded-browser"],
+  "profile-import": ["embedded-browser", "passwords"],
+  companion: [],
+};
+
+/**
+ * The AI at work in a browser (`packages/browser-agent/src`): reading a page,
+ * the tools the model gets for it, and the jobs it does with them.
+ */
+export const BROWSER_AGENT_AREAS = {
+  // What a page looks like, and the model's side of a conversation.
+  page: [],
+  agent: ["page"],
+  "page-tools": ["page"],
+  // The jobs: learning a site, finding jobs, applying, reading replies.
+  "site-profile": ["agent", "page", "page-tools"],
+  search: ["agent", "page", "page-tools"],
+  apply: ["agent", "page", "page-tools", "site-profile"],
+  replies: ["agent", "page", "page-tools"],
+};

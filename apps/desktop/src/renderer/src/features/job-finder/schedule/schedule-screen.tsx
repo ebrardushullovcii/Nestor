@@ -29,6 +29,9 @@ export function ScheduleScreen() {
   const { agenda, dayOne, miniMonth, undated } = view;
   const { kind, setKind, scope, setScope, text, setText } = view.filters;
   const { dialog, closeDialog, addEvent, setDate } = dialogs;
+  // Already in place while the schedule is read, so the agenda lands where it
+  // stays. A first day has nothing to search.
+  const showsTools = data ? !dayOne : !schedule.error;
   const toolbar = (
     <ScheduleToolbar
       kind={kind}
@@ -54,16 +57,14 @@ export function ScheduleScreen() {
         // A hairline under the toolbar: scrolled rows pass under a crisp
         // edge, never sliced mid-letter in open space (S5).
         topClassName={
-          data && !dayOne
-            ? "border-b border-(--surface-panel-border) pb-3"
-            : "pb-3"
+          showsTools ? "border-b border-(--surface-panel-border) pb-3" : "pb-3"
         }
         topContent={
           <div className="flex min-w-0 flex-col gap-3" data-schedule-header>
             <PageHeader
               description="Interviews, assignments and follow-ups"
               title="Schedule"
-              {...(data && !dayOne
+              {...(showsTools
                 ? {
                     tabs: (
                       <ScheduleTabs onScopeChange={setScope} scope={scope} />
@@ -71,7 +72,7 @@ export function ScheduleScreen() {
                   }
                 : {})}
             />
-            {data && !dayOne ? toolbar : null}
+            {showsTools ? toolbar : null}
           </div>
         }
       >

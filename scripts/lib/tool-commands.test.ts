@@ -110,7 +110,7 @@ test("changed plan includes renamed-away owners, dependents, untracked tests and
   expect(run(changed, "--list").stdout).toContain("Nothing to check");
   git("rm", "packages/a/src/old.ts");
   write("packages/d/src/new name.ts", "export const a = true;");
-  write("apps/desktop/src/main/services/browser/password-vault.ts", "");
+  write("apps/desktop/src/main/services/browser/passwords/password-vault.ts", "");
   write("scripts/example.test.mjs", "");
   write("scripts/example.test.js", "");
   write("packages/d/example.test.mts", "");

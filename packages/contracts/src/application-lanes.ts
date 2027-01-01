@@ -4,7 +4,7 @@ import type { JobChange } from "./jobs";
 
 /**
  * Where an application stands, the same on every screen. The job store works
- * it out on read (`packages/db/src/job-store/status.ts`); nothing stores it
+ * it out on read (`packages/db/src/job-store/status/status.ts`); nothing stores it
  * and no screen derives it. Each application is in exactly one lane:
  *
  * - `sent`: a confirmed send, or the person says they applied.

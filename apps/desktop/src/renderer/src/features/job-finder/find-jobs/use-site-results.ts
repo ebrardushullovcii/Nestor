@@ -15,8 +15,6 @@ export interface SiteResultsProps {
   revision: number;
   /** Some sites failed: the report opens on them, and the button says so. */
   showFailures?: boolean;
-  /** Trim horizontal button padding slightly when multiple recovery actions share the status row. */
-  compact?: boolean;
 }
 export function useSiteResultsPopup() {
   const trigger = useRef<HTMLButtonElement>(null);

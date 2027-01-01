@@ -1,7 +1,7 @@
 // One status on every screen, checked from outside the product.
 //
 // The product works out where an application stands in one place
-// (packages/db/src/job-store/status.ts). This file never reads that rule and
+// (packages/db/src/job-store/status/status.ts). This file never reads that rule and
 // never copies its SQL: a copy would agree with a wrong definition. It holds
 // the answers each screen gave against each other, by job id, and against
 // two things the product does not own: what the seed says it made, and the

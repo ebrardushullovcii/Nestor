@@ -1,26 +1,35 @@
 import type { JobDetail, JobRow } from "@nestor/contracts";
 import { useDetailSwitchMotion } from "@renderer/lib/motion";
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useJobDetail } from "../lists";
 import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
 import type { JobDetailPaneProps } from "./job-detail-props";
 
+/** As long as an application's pane is held while it is read. */
+const SLOW_READ_MS = 120;
+
 export function useDisplayedJobDetail(input: { props: JobDetailPaneProps }) {
   const { props } = input;
   const { job: loaded, error, retry } = useJobDetail(props.jobId);
-  // Moving with J/K keeps the last job drawn until the next one arrives (a
-  // few milliseconds), so the pane does not blink to a skeleton on every key.
-  // If a background refresh pushed the old job out of the list, drop it once
-  // and switch immediately to the incoming row's identity while its details
-  // finish loading — never flashing the removed job beside a new highlight.
+  // Moving to another job keeps the last one drawn until the next arrives (a
+  // few milliseconds), so the pane never blinks to a skeleton or draws the
+  // row's few facts first and then grows. A read that takes longer shows the
+  // chosen row's own identity, never a job that has left the list.
+  const slow = useSlowRead(props.jobId !== null && !loaded, props.jobId);
   const shown = useRef(loaded);
   if (loaded) shown.current = loaded;
   if (props.jobId === null) shown.current = null;
-  if (!loaded && shouldDiscardShownJob(shown.current, props)) {
+  if (slow && !loaded && shouldDiscardShownJob(shown.current, props)) {
     shown.current = null;
   }
   const fallbackJob =
-    !loaded && !shown.current
+    slow && !loaded && !shown.current
       ? fallbackJobFromRow(props.fallbackRow, props.jobId)
       : null;
   // Review can change the entire result set. Never show the previous job
@@ -43,13 +52,7 @@ export function useDisplayedJobDetail(input: { props: JobDetailPaneProps }) {
   useEffect(() => {
     if (loaded) onLoadedJobRef.current?.(loaded);
   }, [loaded]);
-  // Only the chosen job's own listing opens: while the next job's details
-  // load, the last job drawn must not open in its place.
-  const jobUrlRef = useRef("");
-  jobUrlRef.current = !switchingJob ? (job?.url ?? "") : "";
-  const handleOpenListing = useCallback(() => {
-    if (jobUrlRef.current) openUrlInJobFinderBrowser(jobUrlRef.current);
-  }, []);
+  const handleOpenListing = useOpenListing(switchingJob ? null : job);
   // Another job settles into the pane (J/K, a row click) rather than
   // snapping in; the job already shown never moves.
   const detailRef = useRef<HTMLElement>(null);
@@ -63,6 +66,32 @@ export function useDisplayedJobDetail(input: { props: JobDetailPaneProps }) {
     handleOpenListing,
     detailRef,
   };
+}
+
+/**
+ * Only the chosen job's own listing opens: while the next job's details
+ * load, the last job drawn must not open in its place.
+ */
+function useOpenListing(job: JobDetail | null): () => void {
+  const url = useRef("");
+  url.current = job?.url ?? "";
+  return useCallback(() => {
+    if (url.current) openUrlInJobFinderBrowser(url.current);
+  }, []);
+}
+
+/** Whether this job's read has run past the moment a held pane goes unnoticed. */
+function useSlowRead(reading: boolean, jobId: number | null): boolean {
+  const [slowId, setSlowId] = useState<number | null>(null);
+  useEffect(() => {
+    if (!reading) return undefined;
+    const timer = window.setTimeout(() => setSlowId(jobId), SLOW_READ_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setSlowId(null);
+    };
+  }, [reading, jobId]);
+  return reading && slowId === jobId;
 }
 
 function fallbackJobFromRow(

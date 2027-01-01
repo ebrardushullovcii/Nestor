@@ -9,7 +9,7 @@ import type {
   ModelTurnConnection,
   ModelTurnStreamEvent,
 } from "@nestor/agent-runtime";
-import type { AgentMessage, ToolCall } from "../types";
+import type { AgentMessage, ToolCall } from "./types";
 
 export type AgentExtractorPageType = "search_results" | "job_detail";
 
