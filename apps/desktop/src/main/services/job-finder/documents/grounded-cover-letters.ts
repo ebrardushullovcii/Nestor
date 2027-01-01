@@ -6,10 +6,11 @@ import {
   type CandidateProfile,
   type SavedJob,
 } from "@nestor/contracts";
+
 import {
   type JobCoverLetterJob,
   ApplicationDocumentLibraryError,
-} from "../application-document-library";
+} from "./document-library-state";
 
 export function clipEvidenceField(value: string, maxLength: number): string {
   const trimmed = value.trim();

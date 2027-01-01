@@ -1,56 +1,34 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import path from "node:path";
-import {
-  ApplicationDocumentListResultSchema,
-  ApplicationDocumentRevisionSchema,
-  type ApplicationDocumentKind,
-  type ApplicationDocumentQuestionLineage,
-  type ApplicationDocumentRevision,
-  type ApplicationQuestionRecord,
-  type ApplicationRecord,
-  type CandidateProfile,
-  type JobCoverLetter,
-  type JobDetail,
-  type ListApplicationDocumentsInput,
-  type SavedJob,
+import type {
+  ApplicationDocumentKind,
+  ApplicationDocumentRevision,
+  CandidateProfile,
+  JobCoverLetter,
+  JobDetail,
+  ListApplicationDocumentsInput,
+  SavedJob,
 } from "@nestor/contracts";
 import type { CandidateAssetLibrary } from "./candidate-asset-library";
+
 import {
-  clipEvidenceField,
-  collectGroundedEvidence,
-  selectRelevantEvidence,
-  renderDocument,
-} from "./documents/grounded-cover-letters";
-
-interface ApplicationDocumentIndex {
-  version: 1;
-  revisions: ApplicationDocumentRevision[];
-}
-
-export interface ApplicationDocumentGrounding {
-  profile: CandidateProfile;
-  job: SavedJob;
-  /** Only the record's identity is kept with the document. */
-  applicationRecord: Pick<ApplicationRecord, "id" | "jobId">;
-  question: ApplicationQuestionRecord | null;
-}
-
-/** The posting facts a job's own letter is stored and ranked against. */
-export type JobCoverLetterJob = Pick<
-  SavedJob,
-  | "id"
-  | "sourceJobId"
-  | "canonicalUrl"
-  | "title"
-  | "company"
-  | "description"
-  | "summary"
-  | "keySkills"
-  | "responsibilities"
-  | "minimumQualifications"
-  | "preferredQualifications"
->;
+  getLatestApprovedCoverLetter,
+  getJobCoverLetter,
+  saveJobCoverLetter,
+  draftJobCoverLetter,
+} from "./documents/cover-letter-revisions";
+import {
+  edit,
+  approve,
+  saveEditedCoverLetter,
+  getApproved,
+  recordExport,
+  buildDefaultFileName,
+} from "./documents/document-approval";
+import { list, propose } from "./documents/document-proposals";
+import type {
+  ApplicationDocumentLibraryState,
+  ApplicationDocumentGrounding,
+  JobCoverLetterJob,
+} from "./documents/document-library-state";
 
 /**
  * A saved job as its letter is stored, with the same identity Apply and
@@ -74,163 +52,23 @@ export function jobCoverLetterJob(job: JobDetail): JobCoverLetterJob {
   };
 }
 
-function toJobCoverLetter(
-  document: ApplicationDocumentRevision,
-): JobCoverLetter {
-  return {
-    text: document.content,
-    savedAt: document.approvedAt ?? document.updatedAt,
-    authorship: document.authorship,
-    revision: document.revision,
-  };
-}
-
-/** Why a draft that finished after the person saved their own letter was dropped. */
-export const JOB_COVER_LETTER_EDIT_KEPT =
-  "You saved your own cover letter while the draft was being written, so your letter was kept and the draft was not saved.";
-
-/** Latest first; revision breaks a tie within one document. */
-function byApprovedAtDescending(
-  left: ApplicationDocumentRevision,
-  right: ApplicationDocumentRevision,
-) {
-  return (
-    (right.approvedAt ?? "").localeCompare(left.approvedAt ?? "") ||
-    right.revision - left.revision
-  );
-}
-
-function fileNameSegment(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 40);
-}
-
-/** "cover-letter-cedar-compass-operations-coordinator-v3.txt" */
-function approvedDocumentFileName(document: ApplicationDocumentRevision) {
-  const kind =
-    document.kind === "cover_letter" ? "cover-letter" : "application-answer";
-  const parts = [
-    kind,
-    fileNameSegment(document.job.company),
-    fileNameSegment(document.job.title),
-    `v${document.revision}`,
-  ].filter(Boolean);
-  return `${parts.join("-")}.txt`;
-}
-
-export class ApplicationDocumentLibraryError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ApplicationDocumentLibraryError";
-  }
-}
-
-function digest(value: unknown) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
-/** A null record is the job's own letter, saved before any application. */
-function documentJob(
-  job: Pick<
-    SavedJob,
-    "id" | "sourceJobId" | "canonicalUrl" | "title" | "company" | "description"
-  >,
-  applicationRecord: ApplicationDocumentGrounding["applicationRecord"] | null,
-): ApplicationDocumentRevision["job"] {
-  if (applicationRecord && applicationRecord.jobId !== job.id) {
-    throw new ApplicationDocumentLibraryError(
-      "The application record does not belong to the selected job.",
-    );
-  }
-  return {
-    jobId: job.id,
-    applicationRecordId: applicationRecord?.id ?? null,
-    sourceJobId: job.sourceJobId,
-    canonicalUrl: job.canonicalUrl,
-    title: job.title,
-    company: job.company,
-    jobDigest: digest({
-      id: job.id,
-      sourceJobId: job.sourceJobId,
-      canonicalUrl: job.canonicalUrl,
-      title: job.title,
-      company: job.company,
-      description: job.description,
-    }),
-  };
-}
-
-function parseIndex(value: unknown): ApplicationDocumentIndex {
-  if (!value || typeof value !== "object") {
-    throw new ApplicationDocumentLibraryError(
-      "The application document index is invalid.",
-    );
-  }
-  const candidate = value as { version?: unknown; revisions?: unknown };
-  if (candidate.version !== 1 || !Array.isArray(candidate.revisions)) {
-    throw new ApplicationDocumentLibraryError(
-      "The application document index is invalid.",
-    );
-  }
-  return {
-    version: 1,
-    revisions: candidate.revisions.map((revision) =>
-      ApplicationDocumentRevisionSchema.parse(revision),
-    ),
-  };
-}
-
-function safeFileSegment(value: string) {
-  return value
-    .replace(/[<>:"/\\|?*]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 export class ApplicationDocumentLibrary {
-  private cachedIndex: { key: string; index: ApplicationDocumentIndex } | null =
-    null;
-  private writeQueue: Promise<void> = Promise.resolve();
-
+  private readonly state: ApplicationDocumentLibraryState;
   constructor(
-    private readonly rootDirectory: string,
-    private readonly candidateAssets: CandidateAssetLibrary,
-    private readonly now: () => Date = () => new Date(),
-  ) {}
-
-  async list(input: ListApplicationDocumentsInput) {
-    const index = await this.readIndex();
-    const latestById = new Map<string, ApplicationDocumentRevision>();
-    const approvedById = new Map<string, ApplicationDocumentRevision>();
-    for (const revision of index.revisions) {
-      if (
-        revision.job.jobId !== input.jobId ||
-        revision.job.applicationRecordId !== input.applicationRecordId
-      ) {
-        continue;
-      }
-      if (revision.approvedAt !== null && revision.status !== "proposed") {
-        const approved = approvedById.get(revision.id);
-        if (!approved || approved.revision < revision.revision)
-          approvedById.set(revision.id, revision);
-      }
-      const current = latestById.get(revision.id);
-      if (!current || current.revision < revision.revision) {
-        latestById.set(revision.id, revision);
-      }
-    }
-    return ApplicationDocumentListResultSchema.parse({
-      approvedRevisions: [...approvedById.values()].filter(
-        (approved) =>
-          (latestById.get(approved.id)?.revision ?? 0) > approved.revision,
-      ),
-      documents: [...latestById.values()].sort((left, right) =>
-        right.updatedAt.localeCompare(left.updatedAt),
-      ),
-    });
+    rootDirectory: string,
+    candidateAssets: CandidateAssetLibrary,
+    now: () => Date = () => new Date(),
+  ) {
+    this.state = {
+      rootDirectory,
+      candidateAssets,
+      now,
+      cachedIndex: null,
+      writeQueue: Promise.resolve(),
+    };
+  }
+  list(input: ListApplicationDocumentsInput) {
+    return list(this.state, input);
   }
 
   /**
@@ -241,44 +79,13 @@ export class ApplicationDocumentLibrary {
    * draft from Shortlisted, then the latest letter approved for another
    * application of the same job. Null means Apply writes one.
    */
-  async getLatestApprovedCoverLetter(
-    jobId: string,
-    applicationRecordId?: string,
-  ) {
-    const approved = this.approvedCoverLetters(await this.readIndex(), jobId);
-    const own =
-      applicationRecordId === undefined
-        ? undefined
-        : approved.find(
-            (document) =>
-              document.job.applicationRecordId === applicationRecordId,
-          );
-    const jobLetter = approved.find(
-      (document) => document.job.applicationRecordId === null,
-    );
-    // Each is its document's latest approved revision, so a later draft the
-    // person asked for in the same place still replaces their earlier edit.
-    // The sort is stable: on an exact tie the application's own edit wins.
-    const [latestEdit] = [own, jobLetter]
-      .filter(
-        (document): document is ApplicationDocumentRevision =>
-          document?.authorship === "user_edited",
-      )
-      .sort((left, right) =>
-        (right.approvedAt ?? "").localeCompare(left.approvedAt ?? ""),
-      );
-    return structuredClone(
-      latestEdit ?? own ?? jobLetter ?? approved[0] ?? null,
-    );
+  getLatestApprovedCoverLetter(jobId: string, applicationRecordId?: string) {
+    return getLatestApprovedCoverLetter(this.state, jobId, applicationRecordId);
   }
 
   /** The job's own letter from Shortlisted: its latest saved revision. */
-  async getJobCoverLetter(jobId: string): Promise<JobCoverLetter | null> {
-    const latest = this.approvedCoverLetters(
-      await this.readIndex(),
-      jobId,
-    ).find((document) => document.job.applicationRecordId === null);
-    return latest ? toJobCoverLetter(latest) : null;
+  getJobCoverLetter(jobId: string): Promise<JobCoverLetter | null> {
+    return getJobCoverLetter(this.state, jobId);
   }
 
   /**
@@ -289,15 +96,7 @@ export class ApplicationDocumentLibrary {
     job: JobCoverLetterJob;
     text: string;
   }): Promise<JobCoverLetter> {
-    const content = input.text.trim();
-    return this.storeJobCoverLetter(input.job, content, "user_edited", [
-      {
-        id: `user_edit.${digest(content)}`,
-        source: "user_edit",
-        label: "Your edit in Shortlisted",
-        text: "You saved this wording for this job.",
-      },
-    ]);
+    return saveJobCoverLetter(this.state, input);
   }
 
   /**
@@ -306,7 +105,7 @@ export class ApplicationDocumentLibrary {
    * profile evidence stored with the draft is read before it runs, so a
    * profile with nothing to write from costs no model call.
    */
-  async draftJobCoverLetter(input: {
+  draftJobCoverLetter(input: {
     job: JobCoverLetterJob;
     profile: CandidateProfile;
     write: () => Promise<
@@ -315,111 +114,7 @@ export class ApplicationDocumentLibrary {
   }): Promise<
     { ok: true; letter: JobCoverLetter } | { ok: false; reason: string }
   > {
-    const evidence = selectRelevantEvidence({
-      evidence: collectGroundedEvidence(input.profile),
-      job: input.job,
-      question: null,
-      maxEntries: 8,
-    });
-    // The letter as it stood when writing began. Writing takes a while, and
-    // the person may save their own words meanwhile; the draft never saw
-    // them, so it must not replace them.
-    const startedAfterRevision = await this.runExclusive(
-      async () =>
-        this.latestJobCoverLetter(await this.readIndex(), input.job.id)
-          ?.revision ?? 0,
-    );
-    const written = await input.write();
-    if (!written.ok) return written;
-    const letter = await this.storeJobCoverLetter(
-      input.job,
-      written.text.trim(),
-      "system_grounded",
-      evidence,
-      startedAfterRevision,
-    );
-    return letter
-      ? { ok: true, letter }
-      : { ok: false, reason: JOB_COVER_LETTER_EDIT_KEPT };
-  }
-
-  private approvedCoverLetters(index: ApplicationDocumentIndex, jobId: string) {
-    return index.revisions
-      .filter(
-        (document) =>
-          document.kind === "cover_letter" &&
-          document.job.jobId === jobId &&
-          document.status !== "proposed" &&
-          document.approvedAt !== null,
-      )
-      .sort(byApprovedAtDescending);
-  }
-
-  /** The latest revision of the job's own letter, saved or not. */
-  private latestJobCoverLetter(index: ApplicationDocumentIndex, jobId: string) {
-    return index.revisions.findLast(
-      (entry) =>
-        entry.kind === "cover_letter" &&
-        entry.job.jobId === jobId &&
-        entry.job.applicationRecordId === null,
-    );
-  }
-
-  /**
-   * One document per job holds its own letter; each save is a revision.
-   * Given the revision a draft started from, a later edit of the person's
-   * stays the letter and nothing is stored (null).
-   */
-  private storeJobCoverLetter(
-    job: JobCoverLetterJob,
-    content: string,
-    authorship: ApplicationDocumentRevision["authorship"],
-    evidence: ApplicationDocumentRevision["evidence"],
-  ): Promise<JobCoverLetter>;
-  private storeJobCoverLetter(
-    job: JobCoverLetterJob,
-    content: string,
-    authorship: ApplicationDocumentRevision["authorship"],
-    evidence: ApplicationDocumentRevision["evidence"],
-    startedAfterRevision: number,
-  ): Promise<JobCoverLetter | null>;
-  private storeJobCoverLetter(
-    job: JobCoverLetterJob,
-    content: string,
-    authorship: ApplicationDocumentRevision["authorship"],
-    evidence: ApplicationDocumentRevision["evidence"],
-    startedAfterRevision?: number,
-  ): Promise<JobCoverLetter | null> {
-    return this.runExclusive(async () => {
-      const lineage = documentJob(job, null);
-      const index = await this.readIndex();
-      const previous = this.latestJobCoverLetter(index, lineage.jobId);
-      if (
-        startedAfterRevision !== undefined &&
-        previous &&
-        previous.revision > startedAfterRevision &&
-        previous.authorship === "user_edited"
-      ) {
-        return null;
-      }
-      const timestamp = this.now().toISOString();
-      const document = ApplicationDocumentRevisionSchema.parse({
-        id: previous?.id ?? `application_document_${randomUUID()}`,
-        revision: (previous?.revision ?? 0) + 1,
-        kind: "cover_letter",
-        status: "proposed",
-        createdAt: previous?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        job: lineage,
-        question: null,
-        content,
-        evidence,
-        evidenceDigest: digest(evidence),
-        authorship,
-      });
-      index.revisions.push(document);
-      return toJobCoverLetter(await this.storeApproved(index, document));
-    });
+    return draftJobCoverLetter(this.state, input);
   }
 
   propose(input: {
@@ -436,89 +131,7 @@ export class ApplicationDocumentLibrary {
      */
     writtenContent?: string | null;
   }): Promise<ApplicationDocumentRevision> {
-    return this.runExclusive(async () => {
-      const index = await this.readIndex();
-      const documentId =
-        input.documentId ??
-        input.createDocumentId ??
-        `application_document_${randomUUID()}`;
-      const latest = index.revisions
-        .filter((revision) => revision.id === documentId)
-        .sort((left, right) => right.revision - left.revision)[0];
-      if (input.createDocumentId && latest) {
-        if (
-          latest.job.jobId !== input.grounding.job.id ||
-          latest.job.applicationRecordId !==
-            input.grounding.applicationRecord.id
-        ) {
-          throw new ApplicationDocumentLibraryError(
-            "This document belongs to another application.",
-          );
-        }
-        return structuredClone(latest);
-      }
-      if (input.documentId) {
-        if (!latest || latest.revision !== input.expectedRevision) {
-          throw new ApplicationDocumentLibraryError(
-            "This document changed after it was opened. Reload before revising it.",
-          );
-        }
-      } else if (latest) {
-        throw new ApplicationDocumentLibraryError(
-          "Document ID already exists.",
-        );
-      }
-
-      const { profile, job, applicationRecord, question } = input.grounding;
-      const lineage = documentJob(job, applicationRecord);
-      const hasWrittenContent = Boolean(input.writtenContent?.trim());
-      const evidence = selectRelevantEvidence({
-        evidence: collectGroundedEvidence(profile),
-        job,
-        question,
-        maxEntries: hasWrittenContent ? 8 : 3,
-      });
-      const timestamp = this.now().toISOString();
-      const questionLineage: ApplicationDocumentQuestionLineage | null =
-        question
-          ? {
-              runId: question.runId,
-              questionId: question.id,
-              // A question's prompt has no length limit of its own.
-              prompt: clipEvidenceField(question.prompt, 20_000),
-            }
-          : null;
-      const document = ApplicationDocumentRevisionSchema.parse({
-        id: documentId,
-        revision: (latest?.revision ?? 0) + 1,
-        kind: input.kind,
-        status: "proposed",
-        createdAt: latest?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        job: lineage,
-        question: questionLineage,
-        content:
-          input.writtenContent?.trim() ||
-          renderDocument({
-            kind: input.kind,
-            profile,
-            job,
-            question,
-            evidence,
-          }),
-        evidence,
-        evidenceDigest: digest(evidence),
-        authorship: "system_grounded",
-        requiresGroundingReview: Boolean(input.reviewReason),
-        reviewReason: input.reviewReason?.slice(0, 2_000) ?? null,
-        approvedAt: null,
-        outputAsset: null,
-        lastExportedAt: null,
-      });
-      index.revisions.push(document);
-      await this.writeIndex(index);
-      return document;
-    });
+    return propose(this.state, input);
   }
 
   edit(
@@ -526,42 +139,11 @@ export class ApplicationDocumentLibrary {
     expectedRevision: number,
     content: string,
   ): Promise<ApplicationDocumentRevision> {
-    return this.runExclusive(async () => {
-      const index = await this.readIndex();
-      const current = this.getCurrent(index, documentId, expectedRevision);
-      if (current.status !== "proposed") {
-        throw new ApplicationDocumentLibraryError(
-          "Only a proposed document can be edited. Create a new proposal first.",
-        );
-      }
-      const timestamp = this.now().toISOString();
-      const edited = ApplicationDocumentRevisionSchema.parse({
-        ...current,
-        revision: current.revision + 1,
-        status: "proposed",
-        updatedAt: timestamp,
-        content,
-        authorship: "user_edited",
-        requiresGroundingReview: true,
-        approvedAt: null,
-        outputAsset: null,
-        lastExportedAt: null,
-      });
-      index.revisions.push(edited);
-      await this.writeIndex(index);
-      return edited;
-    });
+    return edit(this.state, documentId, expectedRevision, content);
   }
 
   approve(documentId: string, expectedRevision: number) {
-    return this.runExclusive(async () => {
-      const index = await this.readIndex();
-      const document = this.getCurrent(index, documentId, expectedRevision);
-      if (document.status !== "proposed") {
-        return structuredClone(document);
-      }
-      return this.storeApproved(index, document);
-    });
+    return approve(this.state, documentId, expectedRevision);
   }
 
   /** Save the person's exact revision directly. No profile-based generation
@@ -571,229 +153,25 @@ export class ApplicationDocumentLibrary {
     applicationRecord: ApplicationDocumentGrounding["applicationRecord"];
     text: string;
   }): Promise<ApplicationDocumentRevision> {
-    return this.runExclusive(async () => {
-      const job = documentJob(input.job, input.applicationRecord);
-      const index = await this.readIndex();
-      const previous = index.revisions.findLast(
-        (entry) =>
-          entry.kind === "cover_letter" &&
-          entry.job.jobId === job.jobId &&
-          entry.job.applicationRecordId === job.applicationRecordId,
-      );
-      const content = input.text.trim();
-      const timestamp = this.now().toISOString();
-      const evidence: ApplicationDocumentRevision["evidence"] = [
-        {
-          id: `user_edit.${digest(content)}`,
-          source: "user_edit",
-          label: "Your edit in Applications",
-          text: "You saved this wording for this application.",
-        },
-      ];
-      const document = ApplicationDocumentRevisionSchema.parse({
-        id: previous?.id ?? `application_document_${randomUUID()}`,
-        revision: (previous?.revision ?? 0) + 1,
-        kind: "cover_letter",
-        status: "proposed",
-        createdAt: previous?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        job,
-        question: previous?.question ?? null,
-        content,
-        evidence,
-        evidenceDigest: digest(evidence),
-        authorship: "user_edited",
-      });
-      index.revisions.push(document);
-      return this.storeApproved(index, document);
-    });
+    return saveEditedCoverLetter(this.state, input);
   }
 
-  private async storeApproved(
-    index: ApplicationDocumentIndex,
-    document: ApplicationDocumentRevision,
-  ): Promise<ApplicationDocumentRevision> {
-    // The saved file keeps a name a person can read in Profile › Files and
-    // an employer sees on upload: what it is, for which job, which version.
-    const temporaryDirectory = path.join(
-      this.rootDirectory,
-      `${document.id}-r${document.revision}`,
-    );
-    const temporaryPath = path.join(
-      temporaryDirectory,
-      approvedDocumentFileName(document),
-    );
-    await mkdir(temporaryDirectory, { recursive: true, mode: 0o700 });
-    await writeFile(temporaryPath, document.content, {
-      flag: "wx",
-      mode: 0o600,
-    });
-    try {
-      const imported = await this.candidateAssets.importFromSourcePath(
-        temporaryPath,
-        {
-          kind:
-            document.kind === "cover_letter"
-              ? "cover_letter"
-              : "application_response",
-          sensitivity: "sensitive",
-          consentScope: "job_application_attachment",
-          retention: "until_deleted",
-          forJob: {
-            jobId: document.job.jobId,
-            title: document.job.title.slice(0, 300),
-            company: document.job.company.slice(0, 300),
-          },
-        },
-      );
-      if (imported.status !== "imported") {
-        throw new ApplicationDocumentLibraryError(
-          "The approved document could not be added to candidate assets.",
-        );
-      }
-      const approved = ApplicationDocumentRevisionSchema.parse({
-        ...document,
-        status: "approved",
-        updatedAt: this.now().toISOString(),
-        approvedAt: this.now().toISOString(),
-        outputAsset: imported.asset,
-      });
-      this.replaceRevision(index, approved);
-      await this.writeIndex(index);
-      return approved;
-    } finally {
-      await rm(temporaryDirectory, { recursive: true, force: true }).catch(
-        () => undefined,
-      );
-    }
-  }
-
-  async getApproved(documentId: string, expectedRevision: number) {
-    const index = await this.readIndex();
-    const document = this.getCurrent(index, documentId, expectedRevision);
-    if (document.status === "proposed" || !document.outputAsset) {
-      throw new ApplicationDocumentLibraryError(
-        "Approve this exact revision before exporting it.",
-      );
-    }
-    return structuredClone(document);
+  getApproved(documentId: string, expectedRevision: number) {
+    return getApproved(this.state, documentId, expectedRevision);
   }
 
   recordExport(documentId: string, expectedRevision: number) {
-    return this.runExclusive(async () => {
-      const index = await this.readIndex();
-      const document = this.getCurrent(index, documentId, expectedRevision);
-      if (document.status === "proposed" || !document.outputAsset) {
-        throw new ApplicationDocumentLibraryError(
-          "Approve this exact revision before exporting it.",
-        );
-      }
-      const exported = ApplicationDocumentRevisionSchema.parse({
-        ...document,
-        status: "exported",
-        updatedAt: this.now().toISOString(),
-        lastExportedAt: this.now().toISOString(),
-      });
-      this.replaceRevision(index, exported);
-      await this.writeIndex(index);
-      return exported;
-    });
+    return recordExport(this.state, documentId, expectedRevision);
   }
 
   buildDefaultFileName(document: ApplicationDocumentRevision) {
-    const kind = document.kind === "cover_letter" ? "Cover letter" : "Response";
-    const title = safeFileSegment(document.job.title);
-    const company = safeFileSegment(document.job.company);
-    return `${kind} - ${title} - ${company}.txt`;
-  }
-
-  private getCurrent(
-    index: ApplicationDocumentIndex,
-    documentId: string,
-    expectedRevision: number,
-  ) {
-    const latest = index.revisions
-      .filter((revision) => revision.id === documentId)
-      .sort((left, right) => right.revision - left.revision)[0];
-    if (!latest || latest.revision !== expectedRevision) {
-      throw new ApplicationDocumentLibraryError(
-        "This document changed after it was opened. Reload before continuing.",
-      );
-    }
-    return latest;
-  }
-
-  private replaceRevision(
-    index: ApplicationDocumentIndex,
-    document: ApplicationDocumentRevision,
-  ) {
-    const position = index.revisions.findIndex(
-      (revision) =>
-        revision.id === document.id && revision.revision === document.revision,
-    );
-    if (position < 0) {
-      throw new ApplicationDocumentLibraryError(
-        "Document revision was not found.",
-      );
-    }
-    index.revisions[position] = document;
-  }
-
-  private async readIndex(): Promise<ApplicationDocumentIndex> {
-    const indexPath = path.join(this.rootDirectory, "index.json");
-    const missing = (error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      this.cachedIndex = null;
-      return null;
-    };
-    const info = await stat(indexPath, { bigint: true }).catch(missing);
-    if (!info) return { version: 1, revisions: [] };
-    const key = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-    if (this.cachedIndex?.key === key) {
-      // Writers append or replace whole revisions, never edit them in place.
-      return { version: 1, revisions: [...this.cachedIndex.index.revisions] };
-    }
-    const raw = await readFile(indexPath, "utf8").catch(missing);
-    if (raw === null) return { version: 1, revisions: [] };
-    try {
-      const index = parseIndex(JSON.parse(raw));
-      this.cachedIndex = { key, index };
-      return { version: 1, revisions: [...index.revisions] };
-    } catch {
-      this.cachedIndex = null;
-      throw new ApplicationDocumentLibraryError(
-        "The application document index is invalid.",
-      );
-    }
-  }
-
-  private async writeIndex(index: ApplicationDocumentIndex) {
-    const parsed = parseIndex(index);
-    await mkdir(this.rootDirectory, { recursive: true, mode: 0o700 });
-    const temporaryPath = path.join(
-      this.rootDirectory,
-      `index.${randomUUID()}.tmp`,
-    );
-    try {
-      await writeFile(temporaryPath, JSON.stringify(parsed, null, 2), {
-        flag: "wx",
-        mode: 0o600,
-      });
-      await rename(temporaryPath, path.join(this.rootDirectory, "index.json"));
-      // A post-rename stat could already belong to another writer's file.
-      this.cachedIndex = null;
-    } catch (error) {
-      await rm(temporaryPath, { force: true }).catch(() => undefined);
-      throw error;
-    }
-  }
-
-  private runExclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.writeQueue.then(operation, operation);
-    this.writeQueue = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
+    return buildDefaultFileName(document);
   }
 }
+
+export {
+  ApplicationDocumentLibraryError,
+  JOB_COVER_LETTER_EDIT_KEPT,
+  type ApplicationDocumentGrounding,
+  type JobCoverLetterJob,
+} from "./documents/document-library-state";
