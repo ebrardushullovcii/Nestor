@@ -11,13 +11,16 @@ import type {
   BrowserApplicationExecutionOptions,
   ExecuteApplicationFlowInput,
 } from "../../shared/runtime-types";
-import { handoffExecution, takeExecutionHandoff } from "../page-use";
+import {
+  handoffExecution,
+  takeExecutionHandoff,
+} from "../application-pages/page-use";
 import {
   rebindPreparedApplicationPage,
   selectPreparedApplicationPage,
-} from "../prepared-pages";
-import type { RuntimeState } from "../runtime-state";
-import { captureVisualSnapshotForPage } from "../visual-snapshots";
+} from "../application-pages/prepared-pages";
+import type { RuntimeState } from "../playwright-runtime-state";
+import { captureVisualSnapshotForPage } from "../application-pages/visual-snapshots";
 import {
   buildMissingResumeResult,
   buildUnsupportedApplyResult,
@@ -30,8 +33,8 @@ import {
 } from "./flow-run";
 import { keepFormForReopening } from "./keep-form";
 import { prepareOnPage } from "./prepare-on-page";
-import { pathExists } from "../chrome-executables";
-import { isHttpUrlLike } from "../reusable-page";
+import { pathExists } from "../chrome-session/chrome-executables";
+import { isHttpUrlLike } from "../application-pages/reusable-page";
 
 // A continued run owns one exact prepared Page. Its live URL is more
 // authoritative than a persisted checkpoint URL: the form can move

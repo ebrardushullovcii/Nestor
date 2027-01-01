@@ -1,17 +1,20 @@
 import type { Browser } from "playwright";
 import { BrowserCdpBridge } from "../cdp-bridge/browser-cdp-bridge";
-import type { BrowserState } from "./state";
+import type { BrowserState } from "./embedded-browser-state";
 import {
   clearIdleAutomationCloseTimer,
   scheduleIdleAutomationClose,
-} from "./idle-close";
-import { parkedFlowTabs } from "./tab-facts";
-import { disconnectAutomation } from "./stop-automation";
+} from "./automation/idle-close";
+import { parkedFlowTabs } from "./tab-management/tab-facts";
+import { disconnectAutomation } from "./automation/stop-automation";
 import { getSession } from "./session";
-import { noteAutomationCommandFast } from "./tab-sleep";
-import { selectPage, closePageForAutomation } from "./close-page";
-import { automationRefused } from "./pausing";
-import { createPage, createAutomationPage } from "./create-page";
+import { noteAutomationCommandFast } from "./tab-management/tab-sleep";
+import {
+  selectPage,
+  closePageForAutomation,
+} from "./page-lifecycle/close-page";
+import { automationRefused } from "./automation/pausing";
+import { createPage, createAutomationPage } from "./page-lifecycle/create-page";
 
 export async function getOpenBrowser(
   state: BrowserState,

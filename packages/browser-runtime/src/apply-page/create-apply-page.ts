@@ -21,24 +21,24 @@ import {
   readPrepareOnlyIntermediateWriteCount,
   drainPrepareOnlyIntermediateWrites,
 } from "../prepare-only/playwright-application-flow";
-import { adoptApplyPopup } from "../page-mechanics/task-popups";
+import { adoptApplyPopup } from "../page-mechanics/actions/task-popups";
 import {
   controlLocator,
   actionLocator,
   linkLocator,
   clickableLocator,
-} from "../page-mechanics/locators";
-import { clickAndSettle } from "../page-mechanics/page-writes";
-import { createReadingHands } from "../page-mechanics/reading-hands";
-import { createTextHands } from "../page-mechanics/text-hands";
-import { createChoiceHands } from "../page-mechanics/choice-hands";
-import { createPressHands } from "../page-mechanics/press-hands";
-import { createNavigationHands } from "../page-mechanics/navigation-hands";
+} from "../page-mechanics/actions/locators";
+import { clickAndSettle } from "../page-mechanics/actions/page-writes";
+import { createReadingHands } from "../page-mechanics/observation/reading-hands";
+import { createTextHands } from "../page-mechanics/actions/text-hands";
+import { createChoiceHands } from "../page-mechanics/actions/choice-hands";
+import { createPressHands } from "../page-mechanics/actions/press-hands";
+import { createNavigationHands } from "../page-mechanics/actions/navigation-hands";
 import {
   prepareOptionSelection,
   registerToggleValues,
-} from "../page-mechanics/declared-values";
-import { createBlockedAttemptReader } from "../page-mechanics/blocked-attempts";
+} from "../page-mechanics/observation/declared-values";
+import { createBlockedAttemptReader } from "../page-mechanics/actions/blocked-attempts";
 import { watchAttachmentUploads } from "../attachments/upload-ledger/watch-uploads";
 import { tracePage } from "../page/page-trace/capture-trace";
 import { tracePageHands } from "../page/page-trace/trace-hands";

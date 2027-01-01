@@ -1,9 +1,9 @@
-import type { BrowserState } from "../state";
-import { isWaitingTab } from "../tab-sleep";
+import type { BrowserState } from "../embedded-browser-state";
+import { isWaitingTab } from "../tab-management/tab-sleep";
 import {
   FRESH_PREPARED_WINDOW_MS,
   canDiscardPreparedForm,
-} from "../waiting-forms";
+} from "../application-forms/waiting-forms";
 import { MEMORY_CLEANUP_INTERVAL_MS, type CleanupPass } from "./choose-form";
 
 const DEFERRED_FRESH_RECLAIM_MS = 300;

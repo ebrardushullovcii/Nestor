@@ -15,7 +15,7 @@ import {
 import { clickPresent } from "../controls/present-control";
 import { readVisibleText } from "../page/visible-page-text";
 
-import { actionLocator } from "../page-mechanics/locators";
+import { actionLocator } from "../page-mechanics/actions/locators";
 import type {
   ApplicationFormObservation,
   ApplicationFinalActionResult,

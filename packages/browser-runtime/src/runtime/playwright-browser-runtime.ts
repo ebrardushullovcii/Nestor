@@ -1,12 +1,12 @@
-import { BOT_CHECK_CHALLENGE_SELECTOR } from "./browser-agent";
+import { BOT_CHECK_CHALLENGE_SELECTOR } from "./discovery/browser-agent";
 import type { BrowserSessionRuntime } from "../shared/runtime-types";
 import type { BrowserAgentRuntimeOptions } from "./runtime-options";
-import { createRuntimeState } from "./runtime-state";
-import { createSessionMethods } from "./session-methods";
-import { createTaskPageMethods } from "./task-page-methods";
-import { createDiscoveryMethods } from "./discovery-methods";
-import { createSavedFormMethods } from "./saved-form-methods";
-import { createApplicationPageMethods } from "./application-page-methods";
+import { createRuntimeState } from "./playwright-runtime-state";
+import { createSessionMethods } from "./chrome-session/session-methods";
+import { createTaskPageMethods } from "./application-pages/task-page-methods";
+import { createDiscoveryMethods } from "./discovery/discovery-methods";
+import { createSavedFormMethods } from "./application-pages/saved-form-methods";
+import { createApplicationPageMethods } from "./application-pages/application-page-methods";
 import { createApplicationFlowMethods } from "./application-flow-methods";
 
 export const DISCOVERY_BOT_CHECK_CHALLENGE_SELECTOR =

@@ -7,9 +7,9 @@ import {
   MAX_PRE_NAVIGATION_TARGET_RETRIES,
   isTransientPreNavigationTargetError,
   waitForPreNavigationSettle,
-} from "../navigation-failure";
-import { bindPreparedApplicationPage } from "../prepared-pages";
-import { setSessionState } from "../session-state";
+} from "../application-pages/navigation-failure";
+import { bindPreparedApplicationPage } from "../application-pages/prepared-pages";
+import { setSessionState } from "../chrome-session/session-state";
 import { buildBrowserFailureResult } from "./failure-results";
 import {
   recordTiming,

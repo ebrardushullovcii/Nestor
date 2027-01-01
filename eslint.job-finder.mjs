@@ -50,11 +50,11 @@ export const jobFinderLintConfigs = [
     files: [`${BROWSER}/**/*.ts`, `${BROWSER_WINDOW}/**/*.ts`],
     ignores: [
       "**/*.test.ts",
-      `${BROWSER}/controls/choose-option/read-whole-list.ts`,
+      `${BROWSER}/controls/choose-option/list-state/read-whole-list.ts`,
       `${BROWSER}/controls/custom-combobox-state.ts`,
       `${BROWSER}/controls/listbox-relation.ts`,
       `${BROWSER}/controls/present-control/read-click-target.ts`,
-      `${BROWSER}/page-mechanics/collect-document-snapshot.ts`,
+      `${BROWSER}/page-mechanics/observation/collect-document-snapshot.ts`,
       `${BROWSER}/sending/person-submission-observer.ts`,
       `${BROWSER}/shared/runtime-types.ts`,
       `${BROWSER_WINDOW}/embedded-browser.ts`,

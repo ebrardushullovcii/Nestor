@@ -9,13 +9,13 @@ import type {
 } from "../shared/runtime-types";
 import { executeApplicationFlow } from "./application-flow/execute-application-flow";
 import { buildUnsupportedApplyResult } from "./application-flow/failure-results";
-import { takeExecutionHandoff, usePage } from "./page-use";
+import { takeExecutionHandoff, usePage } from "./application-pages/page-use";
 import {
   rebindPreparedApplicationPage,
   selectPreparedApplicationPage,
-} from "./prepared-pages";
-import type { RuntimeState } from "./runtime-state";
-import { saveReviewedPreparedForm } from "./saved-forms";
+} from "./application-pages/prepared-pages";
+import type { RuntimeState } from "./playwright-runtime-state";
+import { saveReviewedPreparedForm } from "./application-pages/saved-forms";
 
 /** Preparing and sending applications, one at a time for each site. */
 export function createApplicationFlowMethods(

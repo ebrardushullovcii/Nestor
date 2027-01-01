@@ -6,7 +6,7 @@ import type { CompanionCdpPage } from "./companion-cdp-page";
 import {
   runAgentDiscoveryOnHands,
   type DiscoveryPageApiReadResult,
-} from "../runtime/discovery-on-hands";
+} from "../runtime/discovery/discovery-on-hands";
 import type { FrameWorld } from "./tab/tab-state";
 
 const COMPANION_PAGE_API_TIMEOUT_MS = 30_000;

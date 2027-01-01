@@ -10,9 +10,9 @@ import {
 import { createListboxReader } from "../../controls/listbox-relation";
 import { pressableLabel } from "../../page/pressable-label";
 import { visiblePageText } from "../../page/visible-page-text";
-import type { APPLY_PAGE_SELECTORS } from "../../page-mechanics/selectors";
-import { collectApplyDocumentSnapshot } from "../../page-mechanics/collect-document-snapshot";
-import { readApplySummaryRows } from "../../page-mechanics/summary-rows";
+import type { APPLY_PAGE_SELECTORS } from "../../page-mechanics/observation/selectors";
+import { collectApplyDocumentSnapshot } from "../../page-mechanics/observation/collect-document-snapshot";
+import { readApplySummaryRows } from "../../page-mechanics/observation/summary-rows";
 import type { ApplicationFinalControlKind } from "../../shared/submission-types";
 
 export interface NativeControl {
