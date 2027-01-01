@@ -4,7 +4,6 @@ import {
 } from "@nestor/core/run-trace";
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
 import { ApplySendOutcomeDecisionSchema } from "@nestor/contracts";
-import { RECEIPT_CHECK_PARAMETER } from "../apply-tools";
 import type { EmployerAuxiliaryPrePressResult } from "../employer-auxiliary-send";
 import type { PrimaryOutOfBandPrePress } from "../pre-action-snapshots";
 import type { ApplyRun } from "../run/apply-run";
@@ -27,6 +26,7 @@ import {
   resolveOutOfBandPrimarySnapshot,
 } from "../sends/pre-press-snapshots";
 import { note } from "../run/run-records";
+import { RECEIPT_CHECK_PARAMETER } from "./finish-tool";
 
 /** The model's word on what became of a send, kept in the send ledger. */
 export function createSendOutcomeTool(run: ApplyRun): AgentLoopTool {

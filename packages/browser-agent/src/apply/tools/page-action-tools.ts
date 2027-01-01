@@ -8,7 +8,7 @@ import { type AgentLoopTool } from "@nestor/agent-runtime";
 import { describeBrowserError } from "@nestor/contracts";
 import { createVisualPageTools } from "../../visual-page-tools";
 import { createKeyboardTools } from "../../keyboard-tools";
-import { getApplyToolDefinitions, parseApplyProposal } from "../apply-tools";
+import { getApplyToolDefinitions } from "./tool-list";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { recordInteractionWrites } from "../form-state/record-writes";
@@ -19,6 +19,7 @@ import { runProposal } from "../actions/run-proposal";
 import { storeContextPart } from "../run/run-records";
 import { readPage } from "../page/observe";
 import { noteChallengePointer } from "../attempts/note-challenge-press";
+import { parseApplyProposal } from "./parse-proposal";
 
 /** The tools that read and change the page, one step at a time. */
 export function createPageActionTools(

@@ -13,11 +13,12 @@ export { explicitApplicationCountry } from "./concrete-answer-claims";
 export {
   APPLY_TOOL_NAMES,
   getApplyToolDefinitions,
-  parseApplyProposal,
   type ApplyToolDefinition,
   type ApplyToolName,
-  type ApplyProposalParse,
-} from "./apply-tools";
+} from "./tools/tool-list";
+
+export { parseApplyProposal } from "./tools/parse-proposal";
+export { type ApplyProposalParse } from "./tools/argument-values";
 
 export {
   createApplySharedGuidance,

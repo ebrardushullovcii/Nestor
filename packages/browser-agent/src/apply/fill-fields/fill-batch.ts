@@ -3,11 +3,11 @@ import type {
   AgentLoopToolContext,
   AgentLoopToolOutcome,
 } from "@nestor/agent-runtime";
-import type { parseFillFields } from "../apply-tools";
 import { describeView } from "../page/describe-view";
 import type { ApplyRun } from "../run/apply-run";
 import type { DeferredFillRecord } from "../run/run-records";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
+import type { parseFillFields } from "../tools/fill-fields-tool";
 
 type FillFieldsRequest = Extract<
   ReturnType<typeof parseFillFields>,

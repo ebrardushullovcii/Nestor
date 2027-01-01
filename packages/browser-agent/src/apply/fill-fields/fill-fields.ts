@@ -12,8 +12,11 @@ import {
 import { fillEntry } from "./fill-entry";
 import { settlePendingFills } from "./settle-fills";
 import { randomUUID } from "node:crypto";
-import { fillFieldsDefinition, parseFillFields } from "../apply-tools";
 import type { ApplyRun } from "../run/apply-run";
+import {
+  fillFieldsDefinition,
+  parseFillFields,
+} from "../tools/fill-fields-tool";
 
 /** Runs the entries in order, then says how the page took them. */
 export async function fillFields(
