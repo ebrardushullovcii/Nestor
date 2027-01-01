@@ -17,7 +17,7 @@ import {
 } from "../../../shared/fields/profile-form-primitives";
 import { ProfileOptionalSection } from "../profile-optional-section";
 import { ProfileListEditor } from "./profile-list-editor";
-import { EMPLOYMENT_TYPE_VALUES } from "../../preferences/profile-employment-types";
+
 import type {
   ProfileExperienceForm,
   ExperienceEditorRow,
@@ -349,3 +349,18 @@ function ProfileExperienceTimingFields({
     </>
   );
 }
+
+/**
+ * Employment type is a short fixed list. An unrecognised stored value (an
+ * older import, or a value typed before this became a select) is preserved as
+ * its own option instead of being silently dropped.
+ */
+const EMPLOYMENT_TYPE_VALUES = [
+  "Full-time",
+  "Part-time",
+  "Contract",
+  "Internship",
+  "Temporary",
+  "Freelance",
+  "Self-employed",
+] as const;

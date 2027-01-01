@@ -10,7 +10,10 @@ import { useStoredSettings } from "../shared/use-stored-settings";
 import { useStoredProfile } from "./use-stored-profile";
 import { RecoveredProfileDraft } from "./editing/drafts/recovered-profile-draft";
 import { getDefaultProfileRoute } from "../shared/job-finder-utils";
-import { useProfileWorkflow } from "./use-profile-workflow";
+import {
+  useProfileWorkflow,
+  type ProfileWorkflow,
+} from "./use-profile-workflow";
 import { ProfileLeaveGuard } from "./profile-leave-guard";
 import { resumeGuidedSetup } from "./setup/guided-setup";
 import {
@@ -19,7 +22,7 @@ import {
   useStoredProfileLeaveActions,
 } from "./use-stored-profile-leave";
 import { useEnabledSitesSummary } from "./use-enabled-sites-summary";
-import { StoredProfileLoading } from "./stored-profile-loading";
+
 import {
   useProfileRecordPages,
   useProfileRecordEditor,
@@ -35,6 +38,11 @@ import {
   useStoredProfileSaveActions,
 } from "./use-stored-profile-save";
 import { ProfileBulkSiteCheckBar } from "./sites/profile-bulk-site-check-bar";
+import { FormSectionsSkeleton } from "../lists/status/route-skeleton";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { PageHeaderStack } from "../shared/layout/page-header";
+import { ListReadError } from "../lists/index";
+import type { StoredProfile } from "./stored-profile-types";
 
 /** Reads are local to Profile; autosave commits only edited rows and fields. */
 export function StoredProfileScreen() {
@@ -226,5 +234,45 @@ function renderStoredProfileNotices(
         saving={store.saving ? "Profile" : null}
       />
     </>
+  );
+}
+
+function StoredProfileLoading({
+  store,
+  workflow,
+}: {
+  store: StoredProfile;
+  workflow: ProfileWorkflow;
+}) {
+  return (
+    <LockedScreenLayout
+      topContent={
+        <PageHeaderStack
+          title="Profile"
+          description="Everything Job Finder knows about you. Edit any field or ask the assistant."
+        />
+      }
+    >
+      {(store.error ?? workflow.error) ? (
+        <div className="grid place-items-center p-10">
+          <ListReadError
+            error={store.error ?? workflow.error ?? ""}
+            kept={null}
+            onRetry={() => {
+              void store.refresh();
+              void workflow.refresh();
+            }}
+            what="Your profile"
+          />
+        </div>
+      ) : (
+        <>
+          <p className="sr-only" role="status">
+            Loading your profile…
+          </p>
+          <FormSectionsSkeleton tabs={6} />
+        </>
+      )}
+    </LockedScreenLayout>
   );
 }
