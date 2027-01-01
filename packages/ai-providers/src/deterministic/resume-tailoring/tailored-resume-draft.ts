@@ -17,7 +17,7 @@ import {
   filterCandidateFacingResumeKeywords,
   filterGroundedVisibleSkills,
 } from "../resume-skill-grounding";
-import { deriveResumeCoveragePlan } from "../resume-coverage";
+import { deriveResumeCoveragePlan } from "../resume-coverage/resume-coverage-plan";
 import { shouldKeepExperienceSummary } from "./resume-text-quality";
 import {
   formatDateRange,

@@ -1,10 +1,8 @@
 import type { ExtractJobsFromPageInput } from "../shared";
-import { fitsOpenAiCompatibleUserPayload } from "../openai-compatible-request-compaction";
-import {
-  buildJobsExtractionPrompt,
-  normalizeExtractedJobs,
-  prepareExtractionSelectionContext,
-} from "../openai-compatible-jobs";
+import { fitsOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
+import { buildJobsExtractionPrompt } from "../listing-extraction/listing-extraction-prompt";
+import { normalizeExtractedJobs } from "../listing-extraction/listing-response-normalization";
+import { prepareExtractionSelectionContext } from "../listing-extraction/listing-selection-context";
 import { modelConversationKeys } from "../model-request-identity";
 import type { CompatibleClientState } from "./compatible-client-state";
 

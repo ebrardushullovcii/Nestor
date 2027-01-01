@@ -1,10 +1,9 @@
 import type { AgentTaskValidationIssue } from "@nestor/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { withoutLegacyApprovalSettings } from "@nestor/contracts";
-import type { CreateResumeDraftInput } from "../shared";
 import { buildResumeTemplateLayoutFacts } from "../resume-writer-layout";
-import { buildGroundedResumeRewriteModelPayload } from "../resume-generation-grounding";
-import { compactOpenAiCompatibleUserPayload } from "../openai-compatible-request-compaction";
+import { buildGroundedResumeRewriteModelPayload } from "../resume-grounding/resume-rewrite-payload";
+import { compactOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
 import {
   jsonSafe,
   canonicalizeStableJson,

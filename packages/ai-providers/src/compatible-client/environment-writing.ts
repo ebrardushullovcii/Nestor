@@ -6,12 +6,10 @@ import type {
 } from "../shared";
 import type { ProfileCopilotReply } from "@nestor/contracts";
 import { uniqueStrings } from "../deterministic";
-import { logFallbackError, summarizeError } from "../openai-compatible-shared";
-import {
-  runProfileCopilotAgentTask,
-  runResumeEditAgentTask,
-  runResumeGenerationAgentTask,
-} from "../agent-capabilities";
+import { logFallbackError, summarizeError } from "../resume-response/resume-draft-completion";
+import { runProfileCopilotAgentTask } from "../assistant-tasks/profile-copilot-task";
+import { runResumeEditAgentTask } from "../assistant-tasks/resume-edit-task";
+import { runResumeGenerationAgentTask } from "../assistant-tasks/resume-generation-task";
 import { getAiProviderAccessFailure } from "../ai-provider-access-failure";
 import { buildResumeRewriteProposalPrompt } from "./compatible-resume-writing";
 

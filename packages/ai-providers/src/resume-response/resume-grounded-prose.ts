@@ -1,5 +1,5 @@
 import { uniqueStrings } from "../deterministic";
-import { parseEvidenceLinkedText } from "../resume-generation-grounding";
+import { parseEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
 import {
   sanitizeStringArray,
   normalizeNullableString,

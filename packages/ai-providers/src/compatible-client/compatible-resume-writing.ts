@@ -18,12 +18,10 @@ import {
   describeProfileAssistantBehavior,
   PROFILE_RESUME_APPROACH_VOCABULARY,
 } from "../shared";
-import { completeTailoredResumeDraft } from "../openai-compatible-shared";
-import {
-  buildDraftTimelineFacts,
-  buildGroundedResumeRewriteModelPayload,
-  describeAggressiveResumeEditPolicy,
-} from "../resume-generation-grounding";
+import { completeTailoredResumeDraft } from "../resume-response/resume-draft-completion";
+import { buildDraftTimelineFacts } from "../resume-grounding/draft-timeline";
+import { buildGroundedResumeRewriteModelPayload } from "../resume-grounding/resume-rewrite-payload";
+import { describeAggressiveResumeEditPolicy } from "../resume-grounding/listing-requested-skills";
 import { modelConversationKeys } from "../model-request-identity";
 import type { CompatibleClientState } from "./compatible-client-state";
 

@@ -7,7 +7,7 @@ import type {
 } from "../shared";
 import type { BrowserVisualAnalysisInput, Tool } from "@nestor/contracts";
 import type { ChatWithToolsOptions } from "../shared";
-import { logFallbackError } from "../openai-compatible-shared";
+import { logFallbackError } from "../resume-response/resume-draft-completion";
 import type { ModelApiMode } from "../openai-compatible-transport";
 
 import { isOpenCodeBaseUrl } from "../model-request-identity";

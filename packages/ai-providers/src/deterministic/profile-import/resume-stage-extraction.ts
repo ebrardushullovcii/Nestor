@@ -8,7 +8,7 @@ import {
   sanitizeStageCandidates,
   type ResumeImportStageExtractionResult,
 } from "../../resume-import";
-import { buildDeterministicResumeProfileExtraction } from "../resume-parser";
+import { buildDeterministicResumeProfileExtraction } from "./resume-profile-extraction";
 import { buildYearsExperienceEvidenceCandidates } from "./resume-stage-evidence";
 import {
   createCandidate,

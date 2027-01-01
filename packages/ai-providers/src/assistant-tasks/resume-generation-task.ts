@@ -6,7 +6,7 @@ import {
   type CreateResumeDraftInput,
   type TailoredResumeDraft,
 } from "../shared";
-import { completeTailoredResumeDraft } from "../openai-compatible-shared";
+import { completeTailoredResumeDraft } from "../resume-response/resume-draft-completion";
 
 import { modelConversationKeys } from "../model-request-identity";
 import { createModelAdapter } from "./assistant-model-adapter";
@@ -132,10 +132,7 @@ export async function runResumeGenerationAgentTask(input: {
 
   // When a run ends while adjusting layout, preserve its most recent
   // successful render. A cancellation or provider error still propagates.
-  const checkedProposal = renderState.lastRenderedProposal as Record<
-    string,
-    unknown
-  > | null;
+  const checkedProposal = renderState.lastRenderedProposal;
   if (
     result.receipt.stopReason !== "completed" &&
     checkedProposal &&

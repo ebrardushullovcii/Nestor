@@ -10,7 +10,7 @@ import {
   describeProfileAssistantBehavior,
   PROFILE_RESUME_APPROACH_VOCABULARY,
 } from "../shared";
-import { compactOpenAiCompatibleUserPayload } from "../openai-compatible-request-compaction";
+import { compactOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
 import { modelConversationKeys } from "../model-request-identity";
 import {
   jsonSafe,

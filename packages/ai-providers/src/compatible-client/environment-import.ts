@@ -1,6 +1,6 @@
 import type { ExtractResumeImportStageTransportInput } from "../shared";
 import type { AdjudicateResumeImportCandidatesInput } from "../resume-import";
-import { logFallbackError, summarizeError } from "../openai-compatible-shared";
+import { logFallbackError, summarizeError } from "../resume-response/resume-draft-completion";
 
 import type { EnvironmentClientState } from "./environment-client-state";
 

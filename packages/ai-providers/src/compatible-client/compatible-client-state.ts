@@ -19,10 +19,7 @@ import {
   performModelRequest,
   resolveModelProgressIdleTimeoutMs,
 } from "../model-request-transport";
-import {
-  compactOpenAiCompatibleUserPayload,
-  type OpenAiCompatibleJsonOperation,
-} from "../openai-compatible-request-compaction";
+import { compactOpenAiCompatibleUserPayload, type OpenAiCompatibleJsonOperation } from "../request-compaction/model-payload-compaction";
 import {
   buildModelRequestHeaders,
   openAiPromptCacheKey,

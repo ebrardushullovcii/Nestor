@@ -4,7 +4,7 @@ import {
   type ResumeDraftPatch,
 } from "@nestor/contracts";
 import type { ResumeAssistantReply, ReviseResumeDraftInput } from "../shared";
-import { buildDraftTimelineFacts } from "../resume-generation-grounding";
+import { buildDraftTimelineFacts } from "../resume-grounding/draft-timeline";
 import { jsonObject, jsonSafe } from "./assistant-model-adapter";
 import { ContentInputSchema, EmptyInputSchema } from "./resume-task-inputs";
 

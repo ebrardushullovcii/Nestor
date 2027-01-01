@@ -1,9 +1,6 @@
 import { tailoringModeValues } from "@nestor/contracts";
 import { describe, expect, test, vi } from "vitest";
-import {
-  completeTailoredResumeDraft,
-  logFallbackError,
-} from "./openai-compatible-shared";
+import { completeTailoredResumeDraft, logFallbackError } from "./resume-response/resume-draft-completion";
 import {
   createJobPosting,
   createPreferences,

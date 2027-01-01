@@ -10,7 +10,7 @@ import {
   type ResumeImportAdjudicationResult,
 } from "../resume-import";
 import { buildCandidateConfidenceBreakdown } from "../resume-import-helpers";
-import type { OpenAiCompatibleJsonOperation } from "../openai-compatible-request-compaction";
+import type { OpenAiCompatibleJsonOperation } from "../request-compaction/model-payload-compaction";
 import { modelConversationKeys } from "../model-request-identity";
 import { normalizeCandidate } from "./resume-import-candidates";
 import { fetchCompleteResumeImportJson } from "./resume-import-stage-request";

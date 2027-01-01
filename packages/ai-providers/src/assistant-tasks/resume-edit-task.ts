@@ -6,8 +6,8 @@ import {
   type ResumeAssistantReply,
   type ReviseResumeDraftInput,
 } from "../shared";
-import { describeAggressiveResumeEditPolicy } from "../resume-generation-grounding";
-import { compactOpenAiCompatibleUserPayload } from "../openai-compatible-request-compaction";
+import { describeAggressiveResumeEditPolicy } from "../resume-grounding/listing-requested-skills";
+import { compactOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
 import { modelConversationKeys } from "../model-request-identity";
 import {
   jsonSafe,

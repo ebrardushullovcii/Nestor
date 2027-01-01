@@ -333,9 +333,9 @@ test("transport propagates the original fetch AbortError unchanged", async () =>
 
 test("vision providers do not advertise a total deadline for a working connection", async () => {
   const { createResumeVisionProviderFromEnvironment } =
-    await import("./resume-vision");
+    await import("./resume-image-import/resume-image-provider-routes");
   const { createBrowserVisualAnalysisProviderFromEnvironment } =
-    await import("./browser-visual-analysis");
+    await import("./browser-observations/browser-observation-provider");
   const env = {
     NESTOR_AI_API_KEY: "synthetic",
     NESTOR_BROWSER_VISION_TIMEOUT_MS: "2000",

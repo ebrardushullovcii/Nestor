@@ -9,8 +9,8 @@ import {
   composeDeterministicFullText,
   uniqueStrings,
 } from "../deterministic";
-import { buildSavedProjectResumeEntry } from "../deterministic/tailoring";
-import { parseEvidenceLinkedText } from "../resume-generation-grounding";
+import { buildSavedProjectResumeEntry } from "../deterministic/resume-tailoring/tailored-resume-draft";
+import { parseEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
 import {
   parseSkillProposalList,
   alignSkillSources,

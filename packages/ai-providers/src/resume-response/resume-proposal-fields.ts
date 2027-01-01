@@ -1,7 +1,4 @@
-import {
-  parseEvidenceLinkedText,
-  type ParsedEvidenceLinkedText,
-} from "../resume-generation-grounding";
+import { parseEvidenceLinkedText, type ParsedEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
 
 // Keep this set in sync with the reference-only identifier fields on the
 // structured draft payloads validated through TailoredResumeDraftSchema and the

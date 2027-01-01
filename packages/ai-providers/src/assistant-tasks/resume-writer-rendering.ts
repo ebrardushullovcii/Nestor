@@ -7,8 +7,8 @@ import {
   type AgentCapableJobFinderAiClient,
   type CreateResumeDraftInput,
 } from "../shared";
-import { completeTailoredResumeDraft } from "../openai-compatible-shared";
-import { parseEvidenceLinkedText } from "../resume-generation-grounding";
+import { completeTailoredResumeDraft } from "../resume-response/resume-draft-completion";
+import { parseEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
 import { zodIssues } from "./assistant-model-adapter";
 
 export type ResumeWriterInput = {

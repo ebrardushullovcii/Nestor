@@ -27,7 +27,7 @@ import {
   parseConfiguredPositiveInteger,
 } from "./model-request-transport";
 
-import { createBrowserVisualAnalysisProviderFromEnvironment } from "./browser-visual-analysis";
+import { createBrowserVisualAnalysisProviderFromEnvironment } from "./browser-observations/browser-observation-provider";
 
 import {
   AiProviderNotConfiguredError,

@@ -1,6 +1,6 @@
 import type { TailoredResumeDraft } from "../shared";
 import { uniqueStrings } from "../deterministic";
-import { parseEvidenceLinkedText } from "../resume-generation-grounding";
+import { parseEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
 import { normalizeNullableString } from "./resume-proposal-fields";
 import { normalizeComparableText } from "./resume-canonical-dates";
 import {

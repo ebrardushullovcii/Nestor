@@ -12,7 +12,7 @@ import {
   type ResumeImportStageExtractionResult,
 } from "../resume-import";
 import { buildCandidateConfidenceBreakdown } from "../resume-import-helpers";
-import type { OpenAiCompatibleJsonOperation } from "../openai-compatible-request-compaction";
+import type { OpenAiCompatibleJsonOperation } from "../request-compaction/model-payload-compaction";
 import type { ModelReasoningEffort } from "../openai-compatible-transport";
 import { modelConversationKeys } from "../model-request-identity";
 import {

@@ -4,7 +4,7 @@ import type {
   CreateResumeDraftInput,
   TailorResumeInput,
 } from "../shared";
-import type { createBrowserVisualAnalysisProviderFromEnvironment } from "../browser-visual-analysis";
+import type { createBrowserVisualAnalysisProviderFromEnvironment } from "../browser-observations/browser-observation-provider";
 
 export type EnvironmentClientState = {
   browserVisualProvider: ReturnType<
