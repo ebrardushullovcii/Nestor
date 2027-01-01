@@ -1,19 +1,9 @@
 import { runAgentTask } from "@nestor/agent-runtime";
 import {
-  ProfileCopilotPatchGroupSchema,
-  ProfileCopilotPatchOperationSchema,
-  ProfileCompensationPreferencePatchFieldsSchema,
-  ProfileCoreListPatchFieldsSchema,
-  ProfileIdentityPatchFieldsSchema,
-  ProfileProfessionalSummaryPatchFieldsSchema,
-  ProfileSearchPreferencesPatchFieldsSchema,
-  ProfileWorkEligibilityPatchFieldsSchema,
   ProfileCopilotReplySchema,
-  type ProfileCopilotPatchGroup,
-  type ProfileCopilotPatchOperation,
   type ProfileCopilotReply,
 } from "@nestor/contracts";
-import { z } from "zod";
+
 import {
   type AgentCapableJobFinderAiClient,
   type ReviseCandidateProfileInput,
@@ -23,106 +13,20 @@ import {
 import { compactOpenAiCompatibleUserPayload } from "../openai-compatible-request-compaction";
 import { modelConversationKeys } from "../model-request-identity";
 import {
-  jsonObject,
   jsonSafe,
   clientContextWindowTokens,
   createModelAdapter,
   zodIssues,
 } from "./assistant-model-adapter";
+import { withFormattedProofBank } from "./resume-writer-outline";
+
 import {
-  findBulletsOnTwoCards,
-  withFormattedProofBank,
-} from "./resume-writer-outline";
-
-import { ContentInputSchema, EmptyInputSchema } from "./resume-task-inputs";
-
-function profileOperationInputSchema<T extends z.ZodTypeAny>(fields: T) {
-  return z.object({
-    summary: z.string().trim().min(1),
-    fields,
-  });
-}
-
-const IdentityFieldsInputSchema = profileOperationInputSchema(
-  ProfileIdentityPatchFieldsSchema,
-);
-
-const ProfessionalSummaryFieldsInputSchema = profileOperationInputSchema(
-  ProfileProfessionalSummaryPatchFieldsSchema,
-);
-
-const ProfileListFieldsInputSchema = profileOperationInputSchema(
-  ProfileCoreListPatchFieldsSchema,
-);
-
-const SearchPreferenceFieldsInputSchema = profileOperationInputSchema(
-  ProfileSearchPreferencesPatchFieldsSchema,
-);
-
-const CompensationFieldsInputSchema = profileOperationInputSchema(
-  ProfileCompensationPreferencePatchFieldsSchema,
-);
-
-const WorkEligibilityFieldsInputSchema = profileOperationInputSchema(
-  ProfileWorkEligibilityPatchFieldsSchema,
-);
-
-const ResumeApproachInputSchema = z.object({
-  summary: z.string().trim().min(1),
-  approach: z.enum([
-    "original_resume",
-    "conservative",
-    "balanced",
-    "aggressive",
-  ]),
-});
-
-const ProfileOperationsInputSchema = z
-  .object({
-    summary: z.string().trim().min(1),
-    operations: z.array(ProfileCopilotPatchOperationSchema).min(1),
-  })
-  .superRefine((value, context) => {
-    for (const [index, operation] of value.operations.entries()) {
-      let hasCreationIdentity = true;
-      switch (operation.operation) {
-        case "upsert_experience_record":
-          // A new role needs both: an update sent without its card id and
-          // with only a title used to become a second, employer-less card
-          // (splitting "Acme" left the old card untouched and a stray
-          // "Backend Engineer" beside it).
-          hasCreationIdentity = Boolean(
-            operation.record.title && operation.record.companyName,
-          );
-          break;
-        case "upsert_education_record":
-          hasCreationIdentity = Boolean(
-            operation.record.schoolName || operation.record.degree,
-          );
-          break;
-        case "upsert_certification_record":
-          hasCreationIdentity = Boolean(operation.record.name);
-          break;
-        case "upsert_link_record":
-          hasCreationIdentity = Boolean(
-            operation.record.label || operation.record.url,
-          );
-          break;
-        default:
-          continue;
-      }
-      if (operation.record.id === null && !hasCreationIdentity) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["operations", index, "record", "id"],
-          message:
-            operation.operation === "upsert_experience_record"
-              ? "An update to an existing work-history card must include that card's id from read_profile_context. A new work-history card must include both companyName and title (use 'Self-employed' when the person worked for themselves)."
-              : "An update to an existing card must include that card's id. A new card must include identifying details.",
-        });
-      }
-    }
-  });
+  createProfileCopilotToolState,
+  readProfileCopilotTools,
+} from "./profile-copilot-operations";
+import { changeProfileIdentityTools } from "./profile-copilot-identity-tools";
+import { changeProfilePreferencesTools } from "./profile-copilot-preference-tools";
+import { reviewProfileCopilotTools } from "./profile-copilot-review-tools";
 
 export async function runProfileCopilotAgentTask(input: {
   client: AgentCapableJobFinderAiClient;
@@ -132,54 +36,8 @@ export async function runProfileCopilotAgentTask(input: {
     content: "I need to inspect the saved profile before proposing a change.",
     patchGroups: [],
   };
-  const createRuntimeOwnedPatchGroup = (
-    draft: ProfileCopilotReply,
-    summary: string,
-    operations: readonly ProfileCopilotPatchOperation[],
-  ): ProfileCopilotPatchGroup => {
-    const takenIds = new Set(draft.patchGroups.map((group) => group.id));
-    let index = draft.patchGroups.length + 1;
-    while (takenIds.has(`profile_proposal_${index}`)) index += 1;
-    return ProfileCopilotPatchGroupSchema.parse({
-      id: `profile_proposal_${index}`,
-      summary,
-      applyMode: "needs_review",
-      operations: [...operations],
-      createdAt: new Date().toISOString(),
-    });
-  };
-  // A proposal that would leave a bullet on an existing card and copy it to a
-  // new one is refused before it reaches the draft, with the card to update.
-  const ProposeOperationsInputSchema = ProfileOperationsInputSchema.superRefine(
-    (value, context) => {
-      for (const issue of findBulletsOnTwoCards(input.request.profile, [
-        {
-          id: "proposal_check",
-          summary: value.summary,
-          applyMode: "needs_review",
-          operations: value.operations,
-          createdAt: new Date(0).toISOString(),
-        },
-      ])) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: issue.path.slice(2),
-          message: issue.message,
-        });
-      }
-    },
-  );
-  const addOperation = (
-    draft: ProfileCopilotReply,
-    summary: string,
-    operation: ProfileCopilotPatchOperation,
-  ): ProfileCopilotReply => ({
-    ...draft,
-    patchGroups: [
-      ...draft.patchGroups,
-      createRuntimeOwnedPatchGroup(draft, summary, [operation]),
-    ],
-  });
+  const toolState = createProfileCopilotToolState(input.request);
+
   const systemPrompt = [
     "You are the Profile Copilot. Work through the typed tools instead of returning a final JSON object.",
     PROFILE_RESUME_APPROACH_VOCABULARY,
@@ -218,302 +76,10 @@ export async function runProfileCopilotAgentTask(input: {
       { preventRuntimeRetries: true, stableSystem: systemPrompt },
     ),
     tools: [
-      {
-        name: "read_profile_context",
-        description:
-          "Read the saved profile, preferences, context, and review items for this task.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        parallelSafe: true,
-        execute(_toolInput, context) {
-          return {
-            summary: "Saved profile context",
-            value: {
-              ...context.state,
-              profile: withFormattedProofBank(context.state.profile),
-            },
-            progressMade: false,
-          };
-        },
-      },
-      {
-        name: "set_response_content",
-        description: "Set the concise grounded response shown to the user.",
-        inputSchema: ContentInputSchema,
-        parameters: jsonObject({ content: { type: "string" } }, ["content"]),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = ContentInputSchema.parse(toolInput);
-          return {
-            draft: { ...context.draft, content: parsed.content },
-            summary: "Response content updated",
-            progressMade: context.draft.content !== parsed.content,
-          };
-        },
-      },
-      {
-        name: "set_identity_fields",
-        description:
-          "Propose bounded identity changes such as headline, location, portfolio, GitHub, or website fields. Use set_professional_summary_fields for the professional summary shown in Basics. Supply only fields the user requested or evidence supports; proposal metadata is added automatically.",
-        inputSchema: IdentityFieldsInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            fields: {
-              type: "object",
-              additionalProperties: true,
-              description:
-                "Supported examples: headline, currentLocation, streetAddress, postalCode, dateOfBirth (YYYY-MM-DD), citizenshipCountries (array, passport country first), phone, backupPhone, githubUrl, portfolioUrl, personalWebsiteUrl, yearsExperience. For the professional summary shown in Basics, use set_professional_summary_fields with fullSummary.",
-            },
-          },
-          ["summary", "fields"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = IdentityFieldsInputSchema.parse(toolInput);
-          return {
-            draft: addOperation(context.draft, parsed.summary, {
-              operation: "replace_identity_fields",
-              value: parsed.fields,
-            }),
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "set_professional_summary_fields",
-        description:
-          "Propose bounded professional-summary fields such as shortValueProposition, fullSummary, strengths, or careerThemes. The editable Professional summary field in Basics is fullSummary.",
-        inputSchema: ProfessionalSummaryFieldsInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            fields: { type: "object", additionalProperties: true },
-          },
-          ["summary", "fields"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = ProfessionalSummaryFieldsInputSchema.parse(toolInput);
-          return {
-            draft: addOperation(context.draft, parsed.summary, {
-              operation: "replace_professional_summary_fields",
-              value: parsed.fields,
-            }),
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "set_profile_list_fields",
-        description:
-          "Propose complete replacements for profile targetRoles, locations, or skills arrays.",
-        inputSchema: ProfileListFieldsInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            fields: {
-              type: "object",
-              additionalProperties: false,
-              properties: {
-                targetRoles: { type: "array", items: { type: "string" } },
-                locations: { type: "array", items: { type: "string" } },
-                skills: { type: "array", items: { type: "string" } },
-              },
-            },
-          },
-          ["summary", "fields"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = ProfileListFieldsInputSchema.parse(toolInput);
-          return {
-            draft: addOperation(context.draft, parsed.summary, {
-              operation: "replace_profile_list_fields",
-              value: parsed.fields,
-            }),
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "set_search_preferences",
-        description:
-          "Propose bounded search-preference changes such as targetRoles, locations, workModes, employmentTypes, or seniorityLevels. For the resume level (Original, Light, Tailored or Aggressive) use set_resume_approach instead.",
-        inputSchema: SearchPreferenceFieldsInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            fields: { type: "object", additionalProperties: true },
-          },
-          ["summary", "fields"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = SearchPreferenceFieldsInputSchema.parse(toolInput);
-          return {
-            draft: addOperation(context.draft, parsed.summary, {
-              operation: "replace_search_preferences_fields",
-              value: parsed.fields,
-            }),
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "set_resume_approach",
-        description:
-          "Propose the resume level for jobs shortlisted from now on, the same choice as Settings > AI behavior > Resumes: original_resume (Original, the imported file sent unchanged), conservative (Light), balanced (Tailored) or aggressive (Aggressive).",
-        inputSchema: ResumeApproachInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            approach: {
-              type: "string",
-              enum: [
-                "original_resume",
-                "conservative",
-                "balanced",
-                "aggressive",
-              ],
-            },
-          },
-          ["summary", "approach"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = ResumeApproachInputSchema.parse(toolInput);
-          return {
-            draft: addOperation(context.draft, parsed.summary, {
-              operation: "set_resume_approach",
-              value: parsed.approach,
-            }),
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "set_compensation_preferences",
-        description:
-          "Propose compensation fields. Preserve minimum and target ranges separately, use interval hour/day/week/month/year, and never guess currency.",
-        inputSchema: CompensationFieldsInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            fields: { type: "object", additionalProperties: true },
-          },
-          ["summary", "fields"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = CompensationFieldsInputSchema.parse(toolInput);
-          return {
-            draft: addOperation(context.draft, parsed.summary, {
-              operation: "replace_compensation_preferences_fields",
-              value: parsed.fields,
-            }),
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "set_work_eligibility_fields",
-        description:
-          "Propose work-eligibility facts: authorizedWorkCountries (array of countries or regions such as European Union), requiresVisaSponsorship (boolean), remoteEligible, willingToRelocate, willingToTravel (booleans), preferredRelocationRegions (array), noticePeriodDays (number), availableStartDate, securityClearance, workAuthorizationInOwnWords (the person's own statement of where and how they may work, such as remote from home without sponsorship but sponsorship needed to work inside another country; keep their words). Only facts the person stated or their resume states outright. A permit limited to study, training or an internship is not authorization to work in that country.",
-        inputSchema: WorkEligibilityFieldsInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            fields: { type: "object", additionalProperties: true },
-          },
-          ["summary", "fields"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = WorkEligibilityFieldsInputSchema.parse(toolInput);
-          return {
-            draft: addOperation(context.draft, parsed.summary, {
-              operation: "replace_work_eligibility_fields",
-              value: parsed.fields,
-            }),
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "propose_profile_operations",
-        description:
-          "Universal profile proposal path: submit one or more schema-valid profile patch operations of any kind (scalar or list field replacements, record upserts or removals, review resolutions) and the runtime wraps them into a single review-only patch group, assigning the id, needs_review apply mode, and timestamp itself.",
-        inputSchema: ProposeOperationsInputSchema,
-        parameters: jsonObject(
-          {
-            summary: { type: "string" },
-            operations: {
-              type: "array",
-              minItems: 1,
-              items: { type: "object", additionalProperties: true },
-              description:
-                "Each entry carries an operation discriminator (for example replace_identity_fields, upsert_experience_record, reorder_education_records, remove_link_record, remove_profile_list_entries, resolve_review_items, set_resume_approach) plus its payload: value, record, recordId, orderedRecordIds, field with values, or reviewItemIds with resolutionStatus. set_resume_approach takes value original_resume, conservative, balanced or aggressive. To reorder education, pass every existing education id exactly once in orderedRecordIds. To take one skill, saved location, or target role out of a list, use remove_profile_list_entries with the field and the exact entries to remove; never resend the whole list to drop one item, and never remove an entry the person did not name.",
-            },
-          },
-          ["summary", "operations"],
-        ),
-        permission: "draft_write",
-        execute(toolInput, context) {
-          const parsed = ProposeOperationsInputSchema.parse(toolInput);
-          return {
-            draft: {
-              ...context.draft,
-              patchGroups: [
-                ...context.draft.patchGroups,
-                createRuntimeOwnedPatchGroup(
-                  context.draft,
-                  parsed.summary,
-                  parsed.operations,
-                ),
-              ],
-            },
-            summary: parsed.summary,
-            progressMade: true,
-          };
-        },
-      },
-      {
-        name: "validate_profile_draft",
-        description:
-          "Validate the complete temporary profile proposal and return exact repair errors.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        execute(_toolInput, context) {
-          const parsed = ProfileCopilotReplySchema.safeParse(context.draft);
-          return {
-            summary: parsed.success
-              ? "Profile proposal is valid"
-              : "Profile proposal needs repair",
-            validationIssues: parsed.success ? [] : zodIssues(parsed.error),
-            progressMade: false,
-          };
-        },
-      },
-      {
-        name: "finish_task",
-        description: "Finish only after the profile proposal validates.",
-        inputSchema: EmptyInputSchema,
-        parameters: jsonObject({}),
-        permission: "read",
-        execute() {
-          return { summary: "Finish requested", finish: true };
-        },
-      },
+      ...readProfileCopilotTools(),
+      ...changeProfileIdentityTools(toolState),
+      ...changeProfilePreferencesTools(toolState),
+      ...reviewProfileCopilotTools(toolState),
     ],
     validate: (draft) => {
       const parsed = ProfileCopilotReplySchema.safeParse(draft);
