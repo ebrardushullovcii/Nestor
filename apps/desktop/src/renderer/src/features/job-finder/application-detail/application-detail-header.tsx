@@ -3,14 +3,14 @@ import type {
   applicationDetailState,
   applicationRelatedLinks,
 } from "./application-detail-state";
-import type { useApplicationTrackerActions } from "./timeline/use-application-tracker-actions";
+import type { useApplicationTrackerActions } from "./tracking/use-application-tracker-actions";
 
 import { Archive } from "lucide-react";
 import { ActionMenu, type MenuAction } from "../shared/tools/action-menu";
-import { isQuietAppliedRow } from "./timeline/tracker-format";
+import { isQuietAppliedRow } from "./tracking/tracker-format";
 import { type EventOutcomeTarget } from "./timeline/event-outcome";
 import type { ApplicationDetailProps } from "./application-detail-props";
-import { isArchivableStatus } from "./timeline/tracker-status-actions";
+import { isArchivableStatus } from "./tracking/tracker-status-actions";
 
 import { ApplicationTitle } from "./application-title";
 import { StageStatus } from "./handoff/application-stage-status";

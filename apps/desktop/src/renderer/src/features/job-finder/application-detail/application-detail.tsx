@@ -16,12 +16,12 @@ import {
 import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
 import { useApplyActions } from "./actions/apply-actions";
-import { TrackerBadge } from "./timeline/tracker-badge";
+import { TrackerBadge } from "./tracking/tracker-badge";
 import { DetailFold, DetailFolds } from "./detail-fold";
 import { ApplicationSoFar } from "./record/application-so-far";
 import { ApplicationTimeline } from "./timeline/application-timeline";
 import { useApplicationDraft } from "./timeline/application-event-draft";
-import { useApplicationTrackerActions } from "./timeline/use-application-tracker-actions";
+import { useApplicationTrackerActions } from "./tracking/use-application-tracker-actions";
 import { useId } from "react";
 import { useNavigate } from "react-router-dom";
 import { useDeviceOffline } from "../shared/notices/use-device-offline";
@@ -57,7 +57,7 @@ import { ApplicationRecordSummary } from "./application-record-summary";
 import { ApplicationWorkRecord } from "./handoff/application-work";
 
 import { ApplicationTags } from "./application-tags";
-import { formatDay } from "./timeline/tracker-format";
+import { formatDay } from "./tracking/tracker-format";
 
 /** One application: where it stands, what is next, and its history. */
 export function ApplicationDetail(props: ApplicationDetailProps) {
@@ -329,11 +329,11 @@ function OpenInShortlisted({ jobId }: { jobId: number }) {
   );
 }
 
-export { useTrackerChangeToast } from "./timeline/tracker-change-toast";
+export { useTrackerChangeToast } from "./tracking/tracker-change-toast";
 export {
   useSetStatus,
   useSetArchived,
-} from "./timeline/tracker-status-actions";
+} from "./tracking/tracker-status-actions";
 
 function ArchivedApplicationBanner({
   row,

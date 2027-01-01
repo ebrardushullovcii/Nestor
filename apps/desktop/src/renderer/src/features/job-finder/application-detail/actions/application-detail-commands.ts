@@ -2,10 +2,10 @@ import { type JobDetail, type TrackerChange } from "@nestor/contracts";
 
 import { type FormEvent } from "react";
 import type { useToast } from "@renderer/components/ui/toast";
-import { type eventScheduleInput, eventDateFields } from "../timeline/tracker-format";
+import { type eventScheduleInput, eventDateFields } from "../tracking/tracker-format";
 
 import { describeError } from "../use-application";
-import type { useTrackerChangeToast } from "../timeline/tracker-change-toast";
+import type { useTrackerChangeToast } from "../tracking/tracker-change-toast";
 import {
   type useApplicationDraft,
   type ApplicationDraft,

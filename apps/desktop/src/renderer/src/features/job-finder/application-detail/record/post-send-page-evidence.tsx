@@ -5,7 +5,7 @@ import type {
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { CopyButton } from "../../shared/tools/copy-button";
 import { evidenceDestination } from "./receipt-basis";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 import { pageHost } from "./record-description";
 
 interface PostSendPageEvidenceItem {

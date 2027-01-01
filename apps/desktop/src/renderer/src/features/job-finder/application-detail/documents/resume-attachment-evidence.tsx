@@ -3,7 +3,7 @@ import type {
   ApplicationReviewAttachment,
   SentResume,
 } from "@nestor/contracts";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 
 const RESUME_PROVENANCE_LABEL = {
   verified_sent_pdf: "Archived PDF matches the form attachment",

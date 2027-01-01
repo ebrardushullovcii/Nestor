@@ -11,7 +11,7 @@ import { describeError } from "../../application-detail/use-application";
 import {
   DateTimeFields,
   DEFAULT_TIME,
-} from "../../application-detail/timeline/schedule-event-fields";
+} from "../../application-detail/tracking/schedule-event-fields";
 import {
   addDays,
   dueDate,
@@ -23,7 +23,7 @@ import {
   shortDayTime,
   toDateInput,
   toTimeInput,
-} from "../../application-detail/timeline/schedule-model";
+} from "../../application-detail/tracking/schedule-model";
 
 /**
  * Moves an entry: `+1 day` and `Next Mon` save at once (Undo in the toast);

@@ -7,7 +7,7 @@ import {
 import { useId } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { OPEN_STATUSES } from "../timeline/tracker-format";
+import { OPEN_STATUSES } from "../tracking/tracker-format";
 import { eventStatusLabel, isTrackedRoundKind } from "../timeline/event-outcome";
 
 type StageStatusProps = {

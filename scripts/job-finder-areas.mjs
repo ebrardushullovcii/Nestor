@@ -52,6 +52,7 @@ export const JOB_FINDER_AREA_PARTS = {
     "timeline",
     "handoff",
     "documents",
+    "tracking",
   ],
   shortlisted: [
     "editor/entries",

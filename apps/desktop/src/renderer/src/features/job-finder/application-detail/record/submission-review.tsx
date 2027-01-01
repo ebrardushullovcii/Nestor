@@ -3,7 +3,7 @@ import { DetailFold } from "../detail-fold";
 import { plural } from "../../lists";
 import type { ApplicationDetails } from "@nestor/contracts";
 import { receiptBasis } from "./receipt-basis";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 import type { describeRecord } from "./record-description";
 import { SendHistory } from "./send-history";
 import { PostSendPageEvidence } from "./post-send-page-evidence";

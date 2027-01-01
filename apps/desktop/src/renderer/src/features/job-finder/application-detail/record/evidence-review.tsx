@@ -13,7 +13,7 @@ import { JobPosting } from "../job-posting";
 import { StatusBadge } from "../../shared/notices/status-badge";
 import { LEVEL_LABEL } from "../../shared/resume/resume-format";
 import { receiptBasis } from "./receipt-basis";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 import { isSharedProfileResume } from "../documents/resume-attachment-evidence";
 import { describeRecord, pageHost } from "./record-description";
 import { ResumeFile } from "../documents/recorded-resume";

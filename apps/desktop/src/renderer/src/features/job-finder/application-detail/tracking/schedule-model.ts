@@ -7,7 +7,7 @@ import {
   effectiveEventStatus,
   eventStatusLabel,
   isTrackedRoundKind,
-} from "./event-outcome";
+} from "../timeline/event-outcome";
 import { dayName, dayNameInSentence } from "@renderer/lib/day-names";
 import { formatTime } from "@renderer/lib/format-date";
 import {

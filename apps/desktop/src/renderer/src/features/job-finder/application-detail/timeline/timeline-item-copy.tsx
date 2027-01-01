@@ -4,8 +4,8 @@ import { type TrackerEvent, type TrackerEventStatus } from "@nestor/contracts";
 import { ClipboardList, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { shortDayTime } from "./schedule-model";
-import { formatEventDue } from "./tracker-format";
+import { shortDayTime } from "../tracking/schedule-model";
+import { formatEventDue } from "../tracking/tracker-format";
 
 import { ADD_LABEL } from "./application-event-draft";
 import type { TimelineItemProps } from "./timeline-item-props";

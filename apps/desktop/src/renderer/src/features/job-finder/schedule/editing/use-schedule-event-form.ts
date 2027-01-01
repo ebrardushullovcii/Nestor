@@ -9,7 +9,7 @@ import {
 import {
   DEFAULT_TIME,
   type ScheduleApplicationRef,
-} from "../../application-detail/timeline/schedule-event-fields";
+} from "../../application-detail/tracking/schedule-event-fields";
 import {
   addDays,
   dayKey,
@@ -22,7 +22,7 @@ import {
   toDateInput,
   toTimeInput,
   type ScheduleKind,
-} from "../../application-detail/timeline/schedule-model";
+} from "../../application-detail/tracking/schedule-model";
 import { describeError } from "../../application-detail/use-application";
 import type { ScheduleDialogRequest } from "./schedule-dialog-request";
 

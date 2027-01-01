@@ -18,7 +18,7 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { useStoreList } from "../../lists";
-import { TrackerBadge } from "../../application-detail/timeline/tracker-badge";
+import { TrackerBadge } from "../../application-detail/tracking/tracker-badge";
 import { cn } from "@renderer/lib/cn";
 
 import { useSetStatus } from "../../application-detail/application-detail";
@@ -31,7 +31,7 @@ import {
   OPEN_STATUSES,
   STAGE_DOT,
   STAGE_GROUPS,
-} from "../../application-detail/timeline/tracker-format";
+} from "../../application-detail/tracking/tracker-format";
 
 type Group = (typeof STAGE_GROUPS)[number];
 

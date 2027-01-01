@@ -6,7 +6,7 @@ import {
   hasFinalSubmitRequest,
   originalSentAtForReceipt,
 } from "./send-receipt";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 
 function recordedForm(work: ApplicationDetails | null) {
   const earlier = work?.earlierSendForm;

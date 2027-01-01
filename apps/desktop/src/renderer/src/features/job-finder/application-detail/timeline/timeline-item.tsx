@@ -1,8 +1,8 @@
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { useToast } from "@renderer/components/ui/toast";
-import { formatDay } from "./tracker-format";
+import { formatDay } from "../tracking/tracker-format";
 import type { TimelineItemProps } from "./timeline-item-props";
-import { useTrackerChangeToast } from "./tracker-change-toast";
+import { useTrackerChangeToast } from "../tracking/tracker-change-toast";
 import {
   useTimelineEditDraft,
   useTimelineItemFocus,

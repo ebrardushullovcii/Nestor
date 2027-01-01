@@ -13,14 +13,14 @@ import {
 } from "@nestor/contracts";
 
 import type { useToast } from "@renderer/components/ui/toast";
-import { isScheduleKind } from "./schedule-model";
-import { eventDateFields, eventScheduleInput } from "./tracker-format";
+import { isScheduleKind } from "../tracking/schedule-model";
+import { eventDateFields, eventScheduleInput } from "../tracking/tracker-format";
 import { effectiveEventStatus, isTrackedRoundKind } from "./event-outcome";
 import { describeError } from "../use-application";
 import type { TimelineItemProps } from "./timeline-item-props";
 import type { ApplicationDraft } from "./application-event-draft";
 import { revealInDetail } from "./reveal-in-detail";
-import type { useTrackerChangeToast } from "./tracker-change-toast";
+import type { useTrackerChangeToast } from "../tracking/tracker-change-toast";
 
 export function useTimelineEditDraft({
   event,

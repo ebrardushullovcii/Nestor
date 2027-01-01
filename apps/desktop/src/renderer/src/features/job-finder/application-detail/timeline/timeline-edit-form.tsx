@@ -1,5 +1,5 @@
 import { isTrackedRoundKind, EventStatusSelect } from "./event-outcome";
-import { isScheduleKind } from "./schedule-model";
+import { isScheduleKind } from "../tracking/schedule-model";
 import {
   type Dispatch,
   type SetStateAction,

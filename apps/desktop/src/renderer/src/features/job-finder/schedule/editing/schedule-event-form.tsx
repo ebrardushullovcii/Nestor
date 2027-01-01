@@ -12,12 +12,12 @@ import {
   ApplicationPicker,
   DateTimeFields,
   DEFAULT_TIME,
-} from "../../application-detail/timeline/schedule-event-fields";
+} from "../../application-detail/tracking/schedule-event-fields";
 import {
   KIND_LABEL,
   SCHEDULE_KINDS,
   type ScheduleKind,
-} from "../../application-detail/timeline/schedule-model";
+} from "../../application-detail/tracking/schedule-model";
 import type { ScheduleDialogRequest } from "./schedule-dialog-request";
 import { useScheduleEventForm } from "./use-schedule-event-form";
 

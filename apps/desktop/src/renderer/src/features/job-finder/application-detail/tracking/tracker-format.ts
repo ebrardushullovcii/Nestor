@@ -17,7 +17,7 @@ import {
   formatTime,
 } from "@renderer/lib/format-date";
 import type { BadgeTone } from "../../shared/job-finder-types";
-import { eventStatusLabel, isTrackedRoundKind } from "./event-outcome";
+import { eventStatusLabel, isTrackedRoundKind } from "../timeline/event-outcome";
 import { dayName, dayNameInSentence } from "@renderer/lib/day-names";
 import { describeDue } from "./tracker-due-labels";
 

@@ -5,9 +5,9 @@ import {
   type TrackerEventStatus,
 } from "@nestor/contracts";
 
-import { type DateTimeValue } from "./schedule-date-input";
-import { isScheduleKind } from "./schedule-model";
-import { eventDateFields, eventScheduleInput } from "./tracker-format";
+import { type DateTimeValue } from "../tracking/schedule-date-input";
+import { isScheduleKind } from "../tracking/schedule-model";
+import { eventDateFields, eventScheduleInput } from "../tracking/tracker-format";
 import { isTrackedRoundKind } from "./event-outcome";
 
 export type AddKind = AddTrackerEventInput["kind"];

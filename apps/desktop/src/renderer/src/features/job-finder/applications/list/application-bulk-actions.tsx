@@ -11,7 +11,7 @@ import type {
   useSetArchived,
   useSetStatus,
 } from "../../application-detail/application-detail";
-import { OPEN_STATUSES } from "../../application-detail/timeline/tracker-format";
+import { OPEN_STATUSES } from "../../application-detail/tracking/tracker-format";
 import type { FilterState } from "./application-list-filter";
 
 export function ApplicationBulkActions({

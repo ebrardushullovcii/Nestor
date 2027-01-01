@@ -13,7 +13,7 @@ import {
   receiptCheckedBy,
   unavailableReceiptSources,
 } from "./receipt-basis";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 import { pageHost } from "./record-description";
 
 // The ledger's outcome, as recorded. What it rests on is the timing line and

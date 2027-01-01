@@ -12,7 +12,7 @@ import {
   describeWorkModes,
 } from "../lists";
 
-import { formatDay } from "./timeline/tracker-format";
+import { formatDay } from "./tracking/tracker-format";
 import { formatEmploymentType } from "../shared/format-employment-type";
 
 /** "jobs.example.com/roles/123": enough of an address to know where it goes. */

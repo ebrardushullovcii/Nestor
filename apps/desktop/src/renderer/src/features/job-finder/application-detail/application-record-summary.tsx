@@ -18,12 +18,12 @@ import {
 
 import { EvidenceReview } from "./record/evidence-review";
 import { RecordJumps } from "./record/record-jumps";
-import { isScheduleKind } from "./timeline/schedule-model";
+import { isScheduleKind } from "./tracking/schedule-model";
 import {
   describeDue,
   describeDueDateOnly,
   describeDueTime,
-} from "./timeline/tracker-format";
+} from "./tracking/tracker-format";
 
 /** What stands in the way or comes next, and how sure the send is. */
 export function ApplicationRecordSummary({

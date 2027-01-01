@@ -4,7 +4,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useAiAccountRefusals } from "../../shared/notices/use-ai-account-needs";
 import { JOB_FINDER_SETTINGS_AI_HREF } from "../../shared/navigation/job-finder-route-hrefs";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 import {
   evidenceSource,
   isReopenedForCheck,

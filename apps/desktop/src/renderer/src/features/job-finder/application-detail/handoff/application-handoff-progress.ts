@@ -1,7 +1,7 @@
 import { type ApplicationDetails } from "@nestor/contracts";
 import { formProgress } from "../record/form-progress";
 import { receiptCheckedBy } from "../record/receipt-basis";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;

@@ -11,7 +11,7 @@ import {
   startOfMonth,
   type ScheduleScope,
   type ScheduleTypeFilter,
-} from "../../application-detail/timeline/schedule-model";
+} from "../../application-detail/tracking/schedule-model";
 import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 import { type MiniMonthProps } from "./schedule-mini-month";
 import type { useSchedule } from "../use-schedule";

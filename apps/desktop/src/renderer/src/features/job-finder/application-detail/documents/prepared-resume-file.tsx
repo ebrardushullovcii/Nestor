@@ -8,7 +8,7 @@ import { Button } from "@renderer/components/ui/button";
 import { StatusBadge } from "../../shared/notices/status-badge";
 import { LEVEL_HINT, LEVEL_LABEL } from "../../shared/resume/resume-format";
 import { cn } from "@renderer/lib/cn";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 import {
   isDocxFileName,
   AttachmentNote,

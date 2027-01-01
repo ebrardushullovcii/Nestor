@@ -3,7 +3,7 @@ import { dayName } from "@renderer/lib/day-names";
 import { memo } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
-import { TrackerBadge } from "../../application-detail/timeline/tracker-badge";
+import { TrackerBadge } from "../../application-detail/tracking/tracker-badge";
 import {
   LIST_ROW_SELECT_PAD_CLASS,
   ListRowCheck,
@@ -19,7 +19,7 @@ import {
   describeNext,
   describeStatus,
   formatDay,
-} from "../../application-detail/timeline/tracker-format";
+} from "../../application-detail/tracking/tracker-format";
 import type { Column, Density } from "./application-view-preferences";
 
 import { applicationRowGridClassName } from "./application-row-columns";

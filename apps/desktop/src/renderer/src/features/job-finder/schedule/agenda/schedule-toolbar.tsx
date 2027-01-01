@@ -10,7 +10,7 @@ import {
 import type {
   ScheduleScope,
   ScheduleTypeFilter,
-} from "../../application-detail/timeline/schedule-model";
+} from "../../application-detail/tracking/schedule-model";
 
 const TYPE_OPTIONS: readonly { value: ScheduleTypeFilter; label: string }[] = [
   { value: "all", label: "All types" },

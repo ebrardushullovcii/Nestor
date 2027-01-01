@@ -8,7 +8,7 @@ import {
   type TrackerRow,
 } from "@nestor/contracts";
 
-import { describeStatus } from "./timeline/tracker-format";
+import { describeStatus } from "./tracking/tracker-format";
 import {
   describeApplyReason,
   describeStructuredFailure,

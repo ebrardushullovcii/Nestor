@@ -6,7 +6,7 @@ import {
   ADD_HINT,
 } from "./application-event-draft";
 import { isTrackedRoundKind, EventStatusSelect } from "./event-outcome";
-import { isScheduleKind } from "./schedule-model";
+import { isScheduleKind } from "../tracking/schedule-model";
 import { type FormEvent } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";

@@ -2,9 +2,9 @@ import { type TrackerEvent } from "@nestor/contracts";
 import { useId } from "react";
 import { Input } from "@renderer/components/ui/input";
 import { cn } from "@renderer/lib/cn";
-import { DateTimeFields } from "./schedule-event-fields";
-import type { DateTimeValue } from "./schedule-date-input";
-import { type ScheduleKind } from "./schedule-model";
+import { DateTimeFields } from "../tracking/schedule-event-fields";
+import type { DateTimeValue } from "../tracking/schedule-date-input";
+import { type ScheduleKind } from "../tracking/schedule-model";
 
 /**
  * The place field takes the rest of the When line only while it still has

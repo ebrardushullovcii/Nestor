@@ -3,7 +3,7 @@ import type { ApplicationDetails } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { cn } from "@renderer/lib/cn";
-import { formatWhen } from "../timeline/tracker-format";
+import { formatWhen } from "../tracking/tracker-format";
 import type { RecordedCoverLetterProps } from "./recorded-cover-letter-props";
 
 /** Letter text, a few lines first: the whole of it is one press away. */

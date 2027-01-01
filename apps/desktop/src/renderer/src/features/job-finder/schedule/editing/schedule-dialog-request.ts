@@ -1,6 +1,6 @@
 import type { ScheduleEventItem } from "@nestor/contracts";
-import { type ScheduleApplicationRef } from "../../application-detail/timeline/schedule-event-fields";
-import { type ScheduleKind } from "../../application-detail/timeline/schedule-model";
+import { type ScheduleApplicationRef } from "../../application-detail/tracking/schedule-event-fields";
+import { type ScheduleKind } from "../../application-detail/tracking/schedule-model";
 
 export type ScheduleDialogRequest =
   | {
