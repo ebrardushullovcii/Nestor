@@ -63,7 +63,7 @@ function ProfileSiteCheckSummary({
       ? `${otherAttentionCount} other enabled ${otherAttentionCount === 1 ? "site needs" : "sites need"} sign-in or setup.`
       : null,
     enabledSites.unguided.length > 0
-      ? `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site is" : "sites are"} not checked yet.`
+      ? `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} to check.`
       : "Every enabled site has been checked.",
     "Use the Site filter below to view Needs attention or Unchecked sites.",
   ]
@@ -94,7 +94,7 @@ function ProfileSiteCheckSummary({
                 ·
               </span>
               <HintTip
-                content={`Nestor hasn’t checked how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled sites. Click to show only these.`}
+                content={`Nestor still has to check how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled sites. Click to show only these.`}
               >
                 <button
                   className="inline-flex min-h-6 max-w-full items-center truncate rounded-(--radius-small) text-foreground-soft underline decoration-foreground-muted/60 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground focus-ring"
@@ -106,7 +106,7 @@ function ProfileSiteCheckSummary({
                   }
                   type="button"
                 >
-                  {`${enabledSites.unguided.length} not checked yet`}
+                  {`${enabledSites.unguided.length} to check`}
                 </button>
               </HintTip>
             </>
@@ -127,7 +127,7 @@ function ProfileSiteCheckSummary({
                 </>
               ) : null}
               <HintTip
-                content={`Nestor hasn’t checked how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled sites. Click to show only these.`}
+                content={`Nestor still has to check how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled sites. Click to show only these.`}
               >
                 <button
                   className="inline-flex min-h-6 max-w-full items-center truncate rounded-(--radius-small) text-foreground underline decoration-foreground-muted/60 underline-offset-2 transition-colors hover:decoration-foreground focus-ring"
@@ -140,8 +140,8 @@ function ProfileSiteCheckSummary({
                   type="button"
                 >
                   {enabledSites.total > enabledSites.unguided.length
-                    ? `${enabledSites.unguided.length} not checked yet`
-                    : `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} not checked yet`}
+                    ? `${enabledSites.unguided.length} to check`
+                    : `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} to check`}
                 </button>
               </HintTip>
             </>
@@ -291,7 +291,7 @@ function getBulkSiteCheckCopy(
     enabledSites.unguided.length > 0
       ? widespreadSiteOutage
         ? `Check how to search ${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} once your connection is back.`
-        : "Work out how to search each enabled site that has not been checked yet."
+        : "Work out how to search each enabled site that still needs a check."
       : widespreadSiteOutage && enabledSites.unreachable.length > 0
         ? `Re-check ${enabledSites.unreachable.length} unreachable ${enabledSites.unreachable.length === 1 ? "site" : "sites"} once your connection is back.`
         : "Every enabled site has been checked.";

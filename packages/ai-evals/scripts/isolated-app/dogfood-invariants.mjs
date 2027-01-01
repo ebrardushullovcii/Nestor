@@ -6637,20 +6637,22 @@ export function evaluateBoardDragOutcome({ drag = null, isSyntheticSeed = true }
 
 /**
  * Drags one card onto a folded, empty stage of the Applications board with
- * the mouse, then puts it back. The list is filtered to that one role first,
+ * the mouse, then puts it back with Undo. The list is filtered to that one role first,
  * so every other stage is empty and folded.
  */
 async function dragCardToEmptyStage(page) {
   const card = await page.evaluate(async () => {
-    const { rows } = await window.nestor.tracker.run("list_applications", {
+    const list = (input) => window.nestor.tracker.run("list_applications", input);
+    const { rows } = await list({
       statuses: ["applied", "replied", "interview"],
-      limit: 200,
+      limit: 50,
     });
-    const titles = rows.map((row) => row.title);
-    const row = rows.find(
-      ({ title }) => titles.filter((other) => other.includes(title)).length === 1,
-    );
-    return row ? { id: row.id, title: row.title, status: row.status } : null;
+    // The board's own search decides: this role alone answers to its title.
+    for (const { id, title, status } of rows) {
+      const found = await list({ text: title, limit: 2 });
+      if (found.rows.length === 1 && found.rows[0].id === id) return { id, title, status };
+    }
+    return null;
   });
   if (!card) return { reason: "no sent application with a title of its own" };
   const view = (label) =>
@@ -6662,9 +6664,7 @@ async function dragCardToEmptyStage(page) {
   const savedStatus = () =>
     page.evaluate(
       async (id) =>
-        (
-          await window.nestor.tracker.run("list_applications", { limit: 200, statuses: [] })
-        ).rows.find((row) => row.id === id)?.status ?? null,
+        (await window.nestor.tracker.run("get_application", { jobId: id }))?.row.status ?? null,
       card.id,
     );
   await view(/^Board$/i).click({ timeout: 5_000 });
@@ -6690,11 +6690,12 @@ async function dragCardToEmptyStage(page) {
       .evaluate((el) => el.closest("[data-board-stage]")?.getAttribute("data-board-stage"))
       .catch(() => null);
     const savedAs = await savedStatus();
-    await page.evaluate(
-      ({ id, status }) =>
-        window.nestor.tracker.run("set_status", { selection: { ids: [id] }, status }),
-      { id: card.id, status: card.status },
-    );
+    // The app's own Undo leaves the history as it was, as a second move would not.
+    await page.getByRole("button", { name: "Undo", exact: true }).last().click({ timeout: 5_000 }).catch(() => {});
+    await cardOnBoard
+      .and(page.locator(`[data-board-stage="${card.status}"] [data-board-card-id]`))
+      .waitFor({ state: "visible", timeout: 5_000 })
+      .catch(() => {});
     const restored = (await savedStatus()) === card.status;
     return { cardId: card.id, source: card.status, target, shownIn, savedAs, restored, ms };
   } finally {
@@ -24329,7 +24330,8 @@ export async function runGateE_OutputAudit({
   writeFileSync(samplesPath, sampleSections.join("\n"), "utf8");
 
   let auditStatus = "PASS";
-  if (allFailures.length > 0) {
+  // The resume this run asked for was not written: another one must not hide it.
+  if (allFailures.length > 0 || writeError) {
     auditStatus = "FAIL";
   } else if (freshPdfs.length === 0 || extractedCount === 0) {
     auditStatus = "UNEXERCISED";
@@ -24354,8 +24356,10 @@ export async function runGateE_OutputAudit({
       detail:
         allFailures.length > 0
           ? `FAIL: ${allFailures.slice(0, 6).map((f) => `${f.file}: ${f.rule} ("${f.excerpt}")`).join("; ")}`
+          : writeError
+            ? `FAIL: the resume asked for this audit was not written (${writeError})`
           : freshPdfs.length === 0 || extractedCount === 0
-            ? `UNEXERCISED: ${writeError ? `no resume could be written for the audit (${writeError}); ` : ""}0 fresh app-generated PDFs after run start (${generatedPdfs.length} older generated, ${allPdfs.length - generatedPdfs.length} imported/base ignored)`
+            ? `UNEXERCISED: 0 fresh app-generated PDFs after run start (${generatedPdfs.length} older generated, ${allPdfs.length - generatedPdfs.length} imported/base ignored)`
             : `Scanned ${extractedCount}/${freshPdfs.length} fresh app-generated PDFs (${renderedPageCount} page PNGs); 0 hard failures, 0 ligature splits, ${allFlags.length} council review flag(s)`,
       evidence: samplesPath,
     }),

@@ -863,7 +863,11 @@ if (options.soak) {
   const file = path.join(outDir, "soak.json");
   writeFileSync(file, JSON.stringify({ at, result }, null, 2));
   console.log(`\nfull results: ${file}`);
-  process.exit(0);
+  const broken =
+    result.samplerError !== null ||
+    result.crashes.length > 0 ||
+    result.turns.some((turn) => !turn.finished || turn.problems.length > 0);
+  process.exit(options.failOnTargets && broken ? 1 : 0);
 }
 if (options.load || options.chromium || options.observe) {
   const load = await import("./perf-load.mjs");
