@@ -12,9 +12,18 @@ import {
   DISCOVERY_READER_LOST_ERROR,
 } from "@nestor/contracts";
 import { PUBLIC_API_RESPONSE_ADAPTERS } from "./public-provider-payload";
-import { getDiscoveryFeedExecutor } from "./discovery-feed-executor";
+import {
+  getDiscoveryFeedExecutor,
+  rememberPreparedDiscoveryPosting,
+} from "./discovery-feed-executor";
 import { preparePublicProviderFeed } from "./public-provider-feed-preparation";
-import { rememberFeedPreparations } from "./public-provider-feed-cache";
+
+import {
+  rememberPreparedListingContent,
+  rememberPreparedJobIdentity,
+} from "../../matching/job-identity";
+import { rememberPreparedBodySalaryRange } from "../../matching/discovery-posting-preparation";
+import { rememberDiscoveryListingFingerprints } from "../../matching/workspace-discovery-ledger";
 
 export async function collectPublicProviderJobs(
   input: PublicProviderCollectionInput,
@@ -135,4 +144,32 @@ function skippedProviderJobsWarning(
 
 function rethrowAbortedFeed(signal: AbortSignal | undefined, error: unknown) {
   if (signal?.aborted) throw error;
+}
+
+export function rememberFeedPreparations(
+  parsedPublicApiRecords: DiscoveryFeedResult,
+) {
+  const { jobs, preparations } = parsedPublicApiRecords;
+  for (const [position, preparation] of preparations.entries()) {
+    const raw = jobs[position]!;
+    const job = { ...raw, ...preparation.normalized };
+    rememberPreparedDiscoveryPosting(raw, job);
+    rememberPreparedListingContent(job, preparation.content);
+    rememberPreparedListingContent(raw, preparation.screeningContent);
+    rememberPreparedJobIdentity(job, preparation.keys);
+    rememberPreparedJobIdentity(raw, preparation.screeningKeys);
+    rememberPreparedBodySalaryRange(job, preparation.bodySalaryRange);
+    rememberPreparedBodySalaryRange(raw, preparation.screeningBodySalaryRange);
+    rememberDiscoveryListingFingerprints(
+      job,
+      preparation.fingerprints,
+      preparation.matchAssessmentPostingFingerprint,
+    );
+    rememberDiscoveryListingFingerprints(
+      raw,
+      preparation.screeningFingerprints,
+      preparation.screeningMatchAssessmentPostingFingerprint,
+    );
+  }
+  return jobs;
 }
