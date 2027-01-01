@@ -1,5 +1,5 @@
 import { SavedFormAnswerChangeSchema } from "@nestor/contracts";
-import type { AnswerChangeState } from "./answer-change-state";
+
 import type { createRowUndo } from "../../../shared/row-undo";
 import type { JobStore } from "../../../shared/store";
 import { ensureFactsSnapshot } from "./answer-facts-snapshot";
@@ -43,4 +43,8 @@ export function createSavedAnswerUndo(context: {
         return result;
       }),
   };
+}
+
+export interface AnswerChangeState {
+  current: ReturnType<ReturnType<typeof createRowUndo>["begin"]> | null;
 }

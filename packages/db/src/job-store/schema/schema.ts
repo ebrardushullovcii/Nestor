@@ -31,8 +31,11 @@ import { SENT_POSTING_INDEX_SCHEMA } from "../sends/ledger/send-ledger-revisions
 import { SEND_REVIEW_REVISION_SCHEMA } from "../sends/records/application-send-review";
 import { PREPARED_FORMS_SCHEMA } from "../applications/preparation/prepared-forms";
 import { TRACKER_SCHEMA } from "./tables/tracker-schema";
-import { APPLICATION_SCHEMA } from "./tables/application-schema";
-import { OWN_SEND_REPORT_SCHEMA } from "./tables/own-send-report-schema";
+import {
+  APPLICATION_SCHEMA,
+  OWN_SEND_REPORT_SCHEMA,
+} from "./tables/application-schema";
+
 import { SEEN_CARDS_SCHEMA } from "../jobs/found/seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "../jobs/found/listing-card-evidence";
 import { PROOF_BANK_BACKFILL_SCHEMA } from "./migrations/proof-bank-backfill";

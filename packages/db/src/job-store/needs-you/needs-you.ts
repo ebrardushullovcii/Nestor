@@ -11,8 +11,7 @@ import {
   validateAnswer,
 } from "./questions/reuse/question-format";
 import { splitLegacyApplicationAccess } from "./cards/access-migration";
-import type { AnswerChangeState } from "./answers/saved/answer-change-state";
-import { createCorrectedAnswers } from "./answers/saved/corrected-answers";
+
 import { createTaskReads } from "./cards/task-reads";
 import { createAnswerRecordReads } from "./answers/saved/answer-record-reads";
 import { createQuestionLinks } from "./questions/reuse/question-links";
@@ -28,7 +27,10 @@ import { createRememberedAnswer } from "./questions/reuse/remembered-answer";
 import { createQuestionDetails } from "./questions/question-details";
 import { createSavedAnswerQueries } from "./answers/saved/saved-answer-queries";
 import { createTaskSelection } from "./cards/task-selection";
-import { createSavedAnswerEdits } from "./answers/saved/saved-answer-edits";
+import {
+  createSavedAnswerEdits,
+  createCorrectedAnswers,
+} from "./answers/saved/saved-answer-edits";
 import { createQuestionAnswers } from "./questions/question-answers";
 import { createQuestionReuseReview } from "./questions/reuse/question-reuse-review";
 import { createQuestionRequest } from "./questions/requests/question-request";
@@ -36,7 +38,10 @@ import { createQuestionAnswer } from "./questions/question-answer";
 import { createAccessQuestions } from "./questions/requests/access-questions";
 import { createApplicationFieldAnswers } from "./questions/requests/application-field-answers";
 import { createEmployerAnswerRecall } from "./employers/employer-answer-recall";
-import { createSavedAnswerUndo } from "./answers/saved/saved-answer-undo";
+import {
+  createSavedAnswerUndo,
+  type AnswerChangeState,
+} from "./answers/saved/saved-answer-undo";
 const notifySavedAnswers = (store: JobStore) =>
   store.notify({
     cause: "saved_answers",

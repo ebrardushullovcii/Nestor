@@ -4,10 +4,7 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { Statements } from "../../shared/statements";
-import {
-  SEND_REVIEW_STATES_SQL,
-  SEND_REVIEW_VERSION_SQL,
-} from "./send-review-sql";
+
 import { effectiveLedgerOutcomes } from "../ledger/effective-ledger-outcomes";
 import { sentPostingRevision } from "../ledger/send-ledger-revisions";
 
@@ -51,6 +48,13 @@ export interface SendReview {
  */
 export const ledgerConfirmsSend = (review: SendReview) =>
   review.uncertainCount === 0 && review.receipt?.outcome === "submitted";
+
+/**
+ * The states whose sends the ledger reviews (application-send-review.ts): an
+ * application that stopped, failed or was left unsure of a send. Kept here
+ * for the same reason as the version above.
+ */
+export const SEND_REVIEW_STATES_SQL = "('stopped','failed','uncertain')";
 
 const REVIEW_STATES = SEND_REVIEW_STATES_SQL;
 export const REVIEWABLE_APPLICATION = `submitted_at IS NULL AND state IN ${REVIEW_STATES}`;
@@ -193,3 +197,12 @@ export function applicationSendReviews(sql: Statements) {
   if (version !== undefined) cache.set(sql, { version, reviews });
   return reviews;
 }
+
+/**
+ * The version of the send reviews (application-send-review.ts) as one SQL
+ * value: its revision table, plus what another connection committed. Kept in
+ * this leaf file so the reviews and the status rule, which import each
+ * other's neighbours, read the very same expression.
+ */
+export const SEND_REVIEW_VERSION_SQL = `(SELECT revision || ':' || data_version
+  FROM temp.send_review_revision, pragma_data_version)`;

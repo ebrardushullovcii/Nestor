@@ -8,7 +8,8 @@ import {
 } from "@nestor/contracts";
 import type { JobStore } from "../../../shared/store";
 import { validateAnswer } from "../../questions/reuse/question-format";
-import type { AnswerChangeState } from "./answer-change-state";
+
+import type { AnswerChangeState } from "./saved-answer-undo";
 
 export function createAnswerRecords(context: {
   sql: JobStore["sql"];

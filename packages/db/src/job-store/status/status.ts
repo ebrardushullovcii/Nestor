@@ -18,12 +18,11 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   applicationSendReviewsAt,
   ledgerConfirmsSend,
-} from "../sends/records/application-send-review";
-import type { Statements } from "../shared/statements";
-import {
   SEND_REVIEW_STATES_SQL,
   SEND_REVIEW_VERSION_SQL,
-} from "../sends/records/send-review-sql";
+} from "../sends/records/application-send-review";
+import type { Statements } from "../shared/statements";
+
 import { RECEIPT_CHECK_PENDING } from "./application-row-sql";
 import {
   APPLICATION_AWAITS_APPROVAL,

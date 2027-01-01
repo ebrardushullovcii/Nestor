@@ -14,7 +14,7 @@ import { effectiveLedgerOutcomes } from "../../sends/ledger/effective-ledger-out
 
 /**
  * Keeping and taking back the person's own "I sent it myself" report
- * (`application_own_send_reports`, see `own-send-report-schema.ts`).
+ * (`application_own_send_reports`, see `application-schema.ts`).
  *
  * The report moves a row Apply had left unsent to Applied on the person's
  * word. Undo puts the row, its job and its tracker entry back as they were,
