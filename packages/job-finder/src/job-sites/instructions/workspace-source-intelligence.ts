@@ -7,7 +7,10 @@ import {
   type JobDiscoveryTarget,
 } from "@nestor/contracts";
 import type { BuildSourceIntelligenceInput } from "./source-intelligence-input";
-import { isSourceDebugRunDiagnostic } from "./source-instruction-evidence";
+import {
+  isSourceDebugRunDiagnostic,
+  isRuntimeStopNotice,
+} from "./source-instruction-evidence";
 import { extractDetailRoutePatterns } from "../route-evidence/source-detail-route-evidence";
 import {
   extractSameHostUrls,
@@ -23,10 +26,14 @@ import {
   extractConciseControlNames,
   extractSelectorFingerprints,
 } from "../route-evidence/source-control-evidence";
-import { collectListingMarkers } from "../route-evidence/source-listing-markers";
+
 import { collectApplyEvidence } from "../route-evidence/source-apply-evidence";
 import { uniqueStrings } from "../../shared/job-finder-text-and-ids";
 import { inferApplyPath } from "../route-evidence/source-apply-path";
+import {
+  deduplicateTopicLines,
+  stripGuidanceLabelPrefix,
+} from "./source-guidance-topics";
 
 function inferPreferredCollectionMethod(
   provider: SourceIntelligenceArtifact["provider"],
@@ -342,4 +349,31 @@ function rankCollectionMethods({
         value !== null,
     ),
   );
+}
+
+const LISTING_MARKER_PATTERN =
+  /\b(?:card|cards|listing|listings|result list|results|pagination|load more|infinite scroll|detail (?:page|frame|view)|job (?:link|row|item|card))\b/iu;
+
+export function collectListingMarkers(
+  input: BuildSourceIntelligenceInput,
+  orderedAttempts: readonly SourceDebugWorkerAttempt[],
+  stableControlNames: readonly string[],
+) {
+  const listingMarkers = deduplicateTopicLines([
+    ...(
+      input.currentArtifact?.intelligence.collection.listingMarkers ?? []
+    ).filter((line) => !isRuntimeStopNotice(line)),
+    ...stableControlNames.filter((value) =>
+      /job|listing|result|card/i.test(value),
+    ),
+    ...orderedAttempts.flatMap((attempt) =>
+      attempt.confirmedFacts
+        .filter(
+          (fact) =>
+            !/^apply note:/i.test(fact) && LISTING_MARKER_PATTERN.test(fact),
+        )
+        .map(stripGuidanceLabelPrefix),
+    ),
+  ]);
+  return listingMarkers;
 }
