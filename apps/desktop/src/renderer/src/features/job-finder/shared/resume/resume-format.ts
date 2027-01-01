@@ -120,7 +120,7 @@ export function describeResumeFailure(failure: ResumeFailure): {
 }
 
 /** What a row and the resume header say about where a resume is. */
-export function describeResume(
+function describeResume(
   resume: (ResumeStatus & { level: ResumeLevel }) | null,
   canApply: boolean,
   onDemand = false,
