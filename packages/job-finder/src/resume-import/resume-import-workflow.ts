@@ -4,28 +4,28 @@ import type {
   ResumeImportWorkflowResult,
   ImportTiming,
   ImportRunState,
-} from "./resume-import-workflow-types";
+} from "./workflow/resume-import-workflow-types";
 import {
   readSupersededBaseResume,
   RESUME_IMPORT_SUPERSEDED_MESSAGE,
-} from "./resume-import-finalization";
-import { prepareImportSource, createParsingRun } from "./resume-import-source";
+} from "./workflow/resume-import-finalization";
+import { prepareImportSource, createParsingRun } from "./workflow/resume-import-source";
 import { isUntouchedFreshStartProfile } from "./resume-import-reconciliation";
 import {
   readResumeSourceHistory,
   findCompatibleResumeAnalysisCacheEntry,
-} from "./resume-analysis-cache";
-import { replayCachedImport } from "./resume-import-cache-replay";
-import { throwIfImportStopped } from "./resume-import-branch-waits";
-import { replaceReadArtifacts } from "./resume-import-read-artifacts";
-import { readFreshResume } from "./resume-import-fresh-reading";
+} from "./reading/resume-analysis-cache";
+import { replayCachedImport } from "./workflow/resume-import-cache-replay";
+import { throwIfImportStopped } from "./workflow/resume-import-branch-waits";
+import { replaceReadArtifacts } from "./reading/resume-import-read-artifacts";
+import { readFreshResume } from "./reading/resume-import-fresh-reading";
 
-export { applyResolvedResumeImportCandidatesToWorkspace } from "./resume-import-apply";
+export { applyResolvedResumeImportCandidatesToWorkspace } from "./applying/resume-import-apply";
 export {
   countResumeImportCandidates,
   hasBlockingResumeImportCandidates,
   summarizeCandidateWarnings,
-} from "./resume-import-candidate-utils";
+} from "./adjudication/resume-import-candidate-utils";
 
 /**
  * Imports running in this process, per workspace repository. A run that is
@@ -127,5 +127,5 @@ async function runResumeImportWorkflowInProcess(
   });
 }
 
-export { NO_USABLE_RESUME_MESSAGE } from "./resume-import-workflow-errors";
-export { describeResumeImportStageFallback } from "./resume-import-stage-fallback";
+export { NO_USABLE_RESUME_MESSAGE } from "./workflow/resume-import-workflow-errors";
+export { describeResumeImportStageFallback } from "./reading/resume-import-stage-fallback";

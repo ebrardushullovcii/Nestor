@@ -1,5 +1,5 @@
-import { CheckboxField } from "../../shared/checkbox-field";
-import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/profile-import-suggestion-navigation";
+import { CheckboxField } from "../../shared/fields/checkbox-field";
+import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/suggestions/profile-import-suggestion-navigation";
 
 const EMPLOYMENT_TYPES = [
   "Full-time",

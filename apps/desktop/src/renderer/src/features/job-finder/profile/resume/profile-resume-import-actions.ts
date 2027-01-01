@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { ResumeImportProgressEvent } from "@nestor/contracts";
-import type { WorkflowReader } from "../use-profile-workflow-reader";
-import type { RunProfileWorkflow } from "../use-profile-workflow-runner";
+import type { WorkflowReader } from "../workspace/use-profile-workflow-reader";
+import type { RunProfileWorkflow } from "../workspace/use-profile-workflow-runner";
 
 export function useProfileResumeImportState() {
   const [importError, setImportError] = useState<string | null>(null);

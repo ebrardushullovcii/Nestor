@@ -7,7 +7,6 @@ import {
   type JobSearchPreferences,
   type ResumeTemplateDefinition,
 } from "@nestor/contracts";
-import { markValidatedSearchPreferences } from "./validated-search-preferences";
 
 /** Validate the small goal record; sites have their own row store. */
 export function normalizeSearchPreferences(
@@ -45,4 +44,17 @@ export function normalizeJobFinderSettings(
       ? settings.resumeTemplateId
       : fallbackTemplateId,
   });
+}
+
+// Preferences hold every source, hundreds of them. One workspace read used to
+// validate the same preferences four times on their way through
+// normalization, setup state and plan reconciliation.
+const validated = new WeakSet<JobSearchPreferences>();
+
+/** Records a value this read just produced from the schema. */
+function markValidatedSearchPreferences(
+  value: JobSearchPreferences,
+): JobSearchPreferences {
+  validated.add(value);
+  return value;
 }

@@ -4,7 +4,7 @@ import { Button } from "@renderer/components/ui/button";
 import type { Dispatch, SetStateAction } from "react";
 import type { ListSelection, useDetailSheet } from "../../lists";
 import { NO_SELECTION } from "../../lists";
-import { PageHeader } from "../../shared/page-header";
+import { PageHeader } from "../../shared/layout/page-header";
 import type { NeedsViewProps } from "../needs-view-props";
 import { NeedsYouTabs, SavedAnswersLink } from "../needs-view-tabs";
 import type { useTriage } from "../workbench/use-triage";

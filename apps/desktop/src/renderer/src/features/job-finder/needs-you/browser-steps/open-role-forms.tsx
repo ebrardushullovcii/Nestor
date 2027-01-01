@@ -1,7 +1,7 @@
 import type { NeedsYouDetails } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import type { ToastInput } from "@renderer/components/ui/toast";
-import { openPreparedApplication } from "../../application-detail/open-application";
+import { openPreparedApplication } from "../../application-detail/actions/open-application";
 
 export function OpenRoleForms({
   pageRoles,

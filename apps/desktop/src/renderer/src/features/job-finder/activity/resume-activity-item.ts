@@ -6,8 +6,8 @@ import {
   LEVEL_HINT,
   LEVEL_LABEL,
   POSTING_LABEL,
-} from "../shared/resume-format";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
+} from "../shared/resume/resume-format";
+import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
 
 import type { ActivityItem, ActivityStatus } from "./activity-item-type";
 import { plainDetail, tone } from "./activity-copy";

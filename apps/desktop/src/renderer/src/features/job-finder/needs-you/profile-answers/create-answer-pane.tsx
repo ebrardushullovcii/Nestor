@@ -7,7 +7,7 @@ import { useListDetailRegionId } from "../../lists";
 import {
   fallbackProblem,
   OptionFallbackField,
-} from "../answers/option-fallback-field";
+} from "../answers/fields/option-fallback-field";
 import { describeError } from "../task/task-answer-copy";
 
 export function CreateAnswerPane(props: {

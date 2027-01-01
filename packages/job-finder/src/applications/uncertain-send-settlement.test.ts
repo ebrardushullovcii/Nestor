@@ -21,15 +21,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { currentSendOutcomes } from "../applying/current-send-outcomes";
+import { currentSendOutcomes } from "../applying/sending/current-send-outcomes";
 import { createSeed } from "../test-fixtures";
 import {
   applicationIdentity,
   createApplicationService,
   createApplyHistoryReader,
 } from "./application-service";
-import { settleAllUnsettledApplicationSends } from "./uncertain-send-settlement";
-import { reopenConfirmedSend } from "./reopen-confirmed-send";
+import { settleAllUnsettledApplicationSends } from "./receipts/uncertain-send-settlement";
+import { reopenConfirmedSend } from "./page-handoffs/reopen-confirmed-send";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {

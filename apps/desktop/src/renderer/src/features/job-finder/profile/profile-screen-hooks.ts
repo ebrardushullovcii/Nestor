@@ -1,26 +1,26 @@
-import type { ProfileScreenFormInput } from "./editing/profile-form-types";
+import type { ProfileScreenFormInput } from "./editing/fields/profile-form-types";
 import {
   useProfileFormNotices,
   useClearProfileValidation,
-} from "./editing/use-profile-form-notices";
+} from "./editing/fields/use-profile-form-notices";
 import {
   useCanonicalFormBaselines,
   discardProfileDraft,
-} from "./editing/use-profile-form-baselines";
+} from "./editing/drafts/use-profile-form-baselines";
 import {
   useProfileEditorForms,
   useProfileFormDraft,
   usePreferencesFormDraft,
   useProfileDraftChanges,
-} from "./editing/use-profile-form-drafts";
-import { useProfileDraftSignal } from "./editing/use-profile-draft-signal";
+} from "./editing/drafts/use-profile-form-drafts";
+import { useProfileDraftSignal } from "./editing/drafts/use-profile-draft-signal";
 import {
   useProfileFieldArrays,
   wrapProfileArrays,
-} from "./editing/use-profile-field-arrays";
-import { useProfileFormProgress } from "./editing/use-profile-form-progress";
-import { useCanonicalProfileSync } from "./editing/use-canonical-profile-sync";
-import { useCanonicalPreferencesSync } from "./editing/use-canonical-preferences-sync";
+} from "./editing/fields/use-profile-field-arrays";
+import { useProfileFormProgress } from "./editing/fields/use-profile-form-progress";
+import { useCanonicalProfileSync } from "./editing/drafts/use-canonical-profile-sync";
+import { useCanonicalPreferencesSync } from "./editing/drafts/use-canonical-preferences-sync";
 
 export function useProfileScreenForms(input: ProfileScreenFormInput) {
   const notices = useProfileFormNotices();
@@ -137,4 +137,4 @@ export function useProfileScreenForms(input: ProfileScreenFormInput) {
   };
 }
 
-export { buildCanonicalAwareProfilePayload } from "./editing/profile-form-payload";
+export { buildCanonicalAwareProfilePayload } from "./editing/drafts/profile-form-payload";

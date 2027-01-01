@@ -7,12 +7,12 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { ArrowRight, ChartColumn, Check } from "lucide-react";
 import { plural } from "../lists";
-import { AiConnectionStatus } from "../shared/ai-connection-status";
-import { JOB_FINDER_SETTINGS_AI_HREF } from "../shared/job-finder-route-hrefs";
-import { pausedSearch, stoppedSearch } from "../shared/paused-search";
-import type { NextStep } from "./home-next-step";
+import { AiConnectionStatus } from "../shared/notices/ai-connection-status";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "../shared/navigation/job-finder-route-hrefs";
+import { pausedSearch, stoppedSearch } from "../shared/notices/paused-search";
+import type { NextStep } from "./queue/home-next-step";
 import { PANEL } from "./home-panel";
-import { UpcomingHeader } from "./home-upcoming";
+import { UpcomingHeader } from "./queue/home-upcoming";
 import { WarningDot } from "./home-warning-dot";
 
 /** The path to a first application, in order, with where the person is on it. */

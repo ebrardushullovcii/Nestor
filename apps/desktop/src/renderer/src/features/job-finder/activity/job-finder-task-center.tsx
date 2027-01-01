@@ -21,12 +21,12 @@ import {
   HEADER_TOOL_CORNER_COUNT_END_PAD_CLASS,
   HEADER_TOOL_ICON_CLASS,
   HEADER_TOOL_LABEL_CLASS,
-} from "../shared/header-tool";
-import { HeaderToolCount } from "../shared/header-tool-count";
-import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
+} from "../shared/tools/header-tool";
+import { HeaderToolCount } from "../shared/tools/header-tool-count";
+import { isImeComposingEvent } from "../shared/navigation/job-finder-shortcuts";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
 import { readActivityFeedNow, useActivityFeed } from "./use-activity-feed";
-import { useDeviceOffline } from "../shared/use-device-offline";
+import { useDeviceOffline } from "../shared/notices/use-device-offline";
 import { listedRunningCount } from "./activity-running";
 
 const ActivityPanel = lazy(async () => ({

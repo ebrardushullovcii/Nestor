@@ -1,4 +1,4 @@
-import { useSitePage } from "../job-sites/use-site-page";
+import { useSitePage } from "../job-sites/details/use-site-page";
 
 import { useMemo } from "react";
 
@@ -19,7 +19,7 @@ import {
 
 import { formatProfileSetupStepLabel } from "../profile/setup/profile-setup-steps";
 
-import type { useSetupStepActions } from "./use-setup-step-actions";
+import type { useSetupStepActions } from "./drafts/use-setup-step-actions";
 export function useSetupReadiness(
   {
     draftProfile,

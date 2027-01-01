@@ -3,7 +3,7 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog, DialogGround } from "@renderer/components/ui/dialog";
 import { cn } from "@renderer/lib/cn";
-import { useJobFinderOverlayOwnership } from "../../shared/job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../../shared/navigation/job-finder-overlay-ownership";
 
 const title = "Applications continued from Needs you";
 

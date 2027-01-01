@@ -3,14 +3,14 @@ import { JobFinderRegisteredActionInputSchema } from "@nestor/contracts";
 import {
   JOB_FINDER_ACTIONS,
   jobFinderActionToolName,
-} from "../action-registry";
-import { assistantToolParameters } from "../command-tools";
+} from "../actions/action-registry";
+import { assistantToolParameters } from "../actions/command-tools";
 import {
   AssistantToolError,
   defineTool,
   type AssistantToolContext,
   type AssistantToolDefinition,
-} from "../tool-kit";
+} from "../turns/tool-kit";
 
 function compactResult(value: unknown): unknown {
   // Legacy mutation return values are display payloads, never a read source.

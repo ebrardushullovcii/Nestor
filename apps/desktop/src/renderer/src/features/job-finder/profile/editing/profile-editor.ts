@@ -11,13 +11,13 @@ import {
   parseTokenListInput,
   selectToBoolean,
 } from "../../shared/job-finder-utils";
-import type { ProfileEditorValues } from "./profile-editor-types";
-import { mainSkillsInput } from "./profile-editor-values";
-import { validateProfileEditorFields } from "./profile-editor-validation";
+import type { ProfileEditorValues } from "./fields/profile-editor-types";
+import { mainSkillsInput } from "./fields/profile-editor-values";
+import { validateProfileEditorFields } from "./fields/profile-editor-validation";
 import {
   buildTimelineRecords,
   buildSupportingRecords,
-} from "./profile-payload-records";
+} from "./drafts/profile-payload-records";
 
 export function buildProfilePayload(
   profile: CandidateProfile,
@@ -227,9 +227,9 @@ function buildProfileNarrative(
 export type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "./profile-editor-types";
+} from "./fields/profile-editor-types";
 
-export { createProfileEditorValues } from "./profile-editor-values";
+export { createProfileEditorValues } from "./fields/profile-editor-values";
 
 export {
   createSearchPreferencesEditorValues,
@@ -239,16 +239,16 @@ export {
 export {
   hasProfileDraftChanges,
   hasSearchPreferencesDraftChanges,
-} from "./profile-draft-fingerprint";
+} from "./drafts/profile-draft-fingerprint";
 
 export {
   getProfileEmailValidationMessage,
   getProfileLinkValidationMessage,
-} from "./profile-editor-validation";
+} from "./fields/profile-editor-validation";
 
-export { formatProofBankExperienceOptions } from "../background/proof-bank-experience-options";
+export { formatProofBankExperienceOptions } from "../background/proof/proof-bank-experience-options";
 
-export type { ProofBankExperienceOption } from "../background/proof-bank-experience-options";
+export type { ProofBankExperienceOption } from "../background/proof/proof-bank-experience-options";
 
 function buildProfileLocation(
   profile: CandidateProfile,

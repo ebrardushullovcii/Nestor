@@ -1,7 +1,7 @@
 import type { ActivityFeed } from "@nestor/contracts";
 import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 
 import type { ActivityItem, ActivityStatus } from "./activity-item-type";
 import { plainDetail, plural, tone } from "./activity-copy";

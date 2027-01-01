@@ -1,16 +1,16 @@
 import { applicationIdentity } from "./application-identity";
-import type { ApplicationServiceDeps } from "./application-service-deps";
-import { createApplicationQueuePump } from "./application-queue-pump";
-import { createApplicationLifecycle } from "./application-lifecycle";
-import { createApplicationReviewCommands } from "./application-review-commands";
-import { createApplicationStopCommand } from "./application-stop-command";
-import { createReopenApplication } from "./reopen-application";
-import { createReceiptCheckResume } from "./receipt-check-resume";
-import { createUncertainSendCheckWorker } from "./uncertain-send-check-worker";
-import { createUncertainSendInvestigation } from "./uncertain-send-investigation";
+import type { ApplicationServiceDeps } from "./admission/application-service-deps";
+import { createApplicationQueuePump } from "./queue/application-queue-pump";
+import { createApplicationLifecycle } from "./run/application-lifecycle";
+import { createApplicationReviewCommands } from "./preparation/application-review-commands";
+import { createApplicationStopCommand } from "./queue/application-stop-command";
+import { createReopenApplication } from "./page-handoffs/reopen-application";
+import { createReceiptCheckResume } from "./receipts/receipt-check-resume";
+import { createUncertainSendCheckWorker } from "./receipts/uncertain-send-check-worker";
+import { createUncertainSendInvestigation } from "./receipts/uncertain-send-investigation";
 
-import { createApplicationServiceSetup } from "./application-service-setup";
-import { createApplicationServiceWorkers } from "./application-service-workers";
+import { createApplicationServiceSetup } from "./admission/application-service-setup";
+import { createApplicationServiceWorkers } from "./queue/application-service-workers";
 
 /** Store rows own admission and progress; the existing engine owns the form and send guards. */
 export function createApplicationService(deps: ApplicationServiceDeps) {
@@ -177,6 +177,6 @@ function createApplicationCommands(
 }
 export type ApplicationService = ReturnType<typeof createApplicationService>;
 export { applicationIdentity };
-export type { ApplicationServiceDeps } from "./application-service-deps";
-export { createApplyHistoryReader } from "./application-history";
-export { PERSON_SEND_INSTRUCTION } from "./application-form-instructions";
+export type { ApplicationServiceDeps } from "./admission/application-service-deps";
+export { createApplyHistoryReader } from "./send-evidence/application-history";
+export { PERSON_SEND_INSTRUCTION } from "./run/application-form-instructions";

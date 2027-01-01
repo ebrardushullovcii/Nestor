@@ -1,7 +1,7 @@
 import type { CandidateAsset, CandidateAssetKind } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { FormSelect } from "../../shared/form-select";
+import { FormSelect } from "../../shared/fields/form-select";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import { kindOptions } from "./profile-file-kinds";
 import { useProfileFiles } from "./use-profile-files";

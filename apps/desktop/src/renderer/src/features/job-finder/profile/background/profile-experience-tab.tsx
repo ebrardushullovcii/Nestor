@@ -1,14 +1,14 @@
 import { Button } from "@renderer/components/ui/button";
-import { EmptyState } from "../../shared/empty-state";
+import { EmptyState } from "../../shared/notices/empty-state";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";
+import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
 import {
   buildExperienceFormFingerprint,
   getProfileFormRecordOrigin,
-} from "../editing/profile-editor-review-candidates";
-import { useRevealedSuggestionRows } from "../resume/use-revealed-suggestion-rows";
-import type { ProfileExperienceTabProps } from "./profile-experience-types";
-import { renderProfileExperienceRow } from "./profile-experience-record";
+} from "../editing/review/profile-editor-review-candidates";
+import { useRevealedSuggestionRows } from "../resume/suggestions/use-revealed-suggestion-rows";
+import type { ProfileExperienceTabProps } from "./records/profile-experience-types";
+import { renderProfileExperienceRow } from "./records/profile-experience-record";
 
 export function ProfileExperienceTab({
   isProfileSetupPending = false,
@@ -139,4 +139,4 @@ export function ProfileExperienceTab({
   );
 }
 
-export { formatRecordMonth } from "./profile-experience-record";
+export { formatRecordMonth } from "./records/profile-experience-record";

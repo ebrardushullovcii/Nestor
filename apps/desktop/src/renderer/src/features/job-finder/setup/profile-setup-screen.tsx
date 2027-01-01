@@ -1,16 +1,16 @@
-import { ListReadError } from "../lists/list-read-error";
+import { ListReadError } from "../lists/status/list-read-error";
 
 import { useNavigate } from "react-router-dom";
 
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 
-import { buildCopilotStarterQuestion } from "../profile/editing/profile-copilot-prompts";
+import { buildCopilotStarterQuestion } from "../profile/editing/review/profile-copilot-prompts";
 
-import { ProfileSetupStepFooter } from "./profile-setup-step-footer";
+import { ProfileSetupStepFooter } from "./step-editor/profile-setup-step-footer";
 
 import type { ProfileSetupScreenProps } from "./profile-setup-props";
-import { useSetupStepActions } from "./use-setup-step-actions";
-import { useSetupImportStatus } from "./use-setup-import-status";
+import { useSetupStepActions } from "./drafts/use-setup-step-actions";
+import { useSetupImportStatus } from "./import-review/use-setup-import-status";
 import { useSetupReadiness } from "./use-setup-readiness";
 import {
   useSetupAssistantContext,
@@ -24,10 +24,10 @@ import { ProfileSetupPath } from "./profile-setup-path";
 import {
   SetupFirstRun,
   SetupLastImportNotice,
-} from "./profile-setup-import-header";
-import { ProfileSetupEditorPane } from "./profile-setup-editor-pane";
-import { ProfileSetupCurrentStep } from "./profile-setup-current-step";
-import { ProfileSetupCurrentReview } from "./profile-setup-current-review";
+} from "./import-review/profile-setup-import-header";
+import { ProfileSetupEditorPane } from "./step-editor/profile-setup-editor-pane";
+import { ProfileSetupCurrentStep } from "./step-editor/profile-setup-current-step";
+import { ProfileSetupCurrentReview } from "./import-review/profile-setup-current-review";
 
 export function ProfileSetupScreen(props: ProfileSetupScreenProps) {
   const { profile, profileSetupState, isProfileSetupPending } = props;

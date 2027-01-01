@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { buildProfileSetupPayload } from "./build-setup-profile-payload";
-import { useSetupReviewFocus } from "./use-setup-review-focus";
+import { buildProfileSetupPayload } from "./drafts/build-setup-profile-payload";
+import { useSetupReviewFocus } from "./import-review/use-setup-review-focus";
 import type {
   CandidateProfile,
   JobSearchPreferences,
@@ -13,7 +13,7 @@ import type {
   SearchPreferencesEditorValues,
 } from "../profile/editing/profile-editor";
 import { buildSearchPreferencesPayload } from "../profile/editing/profile-editor";
-import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
 
 import {
   PROFILE_SETUP_VALIDATION_ALERT_ID,

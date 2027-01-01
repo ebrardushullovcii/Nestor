@@ -12,7 +12,7 @@ import {
   prepareJobIdentity,
   prepareListingContent,
   rememberPreparedListingContent,
-} from "./job-identity";
+} from "@nestor/job-list-policy/identity";
 import { createDiscoveryListingFingerprints } from "./workspace-discovery-ledger";
 
 /** Call at creation; unchanged copies carry the same prepared facts. */

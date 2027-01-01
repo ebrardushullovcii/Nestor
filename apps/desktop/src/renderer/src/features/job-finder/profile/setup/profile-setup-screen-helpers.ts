@@ -5,12 +5,12 @@ import {
   isUnsavedRecordSuggestion,
   getCurrentTargetValue,
   hasCurrentTargetValue,
-} from "./profile-setup-review-target-value";
-import { summarizeValue } from "./profile-setup-review-value-copy";
+} from "./review/profile-setup-review-target-value";
+import { summarizeValue } from "./review/profile-setup-review-value-copy";
 import type {
   ProfileSetupReviewItem,
   ProfileSetupReviewItemDisplay,
-} from "./profile-setup-review-types";
+} from "./review/profile-setup-review-types";
 
 /** Stable id of the single canonical setup validation alert element. */
 export const PROFILE_SETUP_VALIDATION_ALERT_ID =
@@ -157,7 +157,7 @@ export {
   getReviewItemEditHint,
   getReviewItemEditActionLabel,
   formatProfileSetupRequiredItemCount,
-} from "./profile-setup-review-copy";
+} from "./review/profile-setup-review-copy";
 
 export {
   isEmptyImportSuggestionItem,
@@ -167,16 +167,16 @@ export {
   isOptionalPendingReviewItem,
   canConfirmReviewItem,
   canClearReviewItem,
-} from "./profile-setup-review-status";
+} from "./review/profile-setup-review-status";
 
 export {
   getReviewItemFormRecordId,
   isUnsavedRecordSuggestion,
-} from "./profile-setup-review-target-value";
+} from "./review/profile-setup-review-target-value";
 
-export { formatProfileSetupReviewValue } from "./profile-setup-review-value-copy";
+export { formatProfileSetupReviewValue } from "./review/profile-setup-review-value-copy";
 
 export type {
   ProfileSetupReviewItem,
   ProfileSetupReviewItemDisplay,
-} from "./profile-setup-review-types";
+} from "./review/profile-setup-review-types";

@@ -4,11 +4,15 @@ import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
 } from "../editing/profile-editor";
-import { JOB_FINDER_SETTINGS_RESUME_LEVEL_HREF } from "../../shared/job-finder-route-hrefs";
+import { JOB_FINDER_SETTINGS_RESUME_LEVEL_HREF } from "../../shared/navigation/job-finder-route-hrefs";
 import { ProfilePreferencesEligibilitySection } from "./profile-preferences-eligibility-section";
-import { ProfilePreferencesTargetingSection } from "./profile-preferences-sections";
+
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
+import { ProfileTargetRoleFields } from "./profile-target-role-fields";
+import { ProfileTargetLocationFields } from "./profile-target-location-fields";
+import { ProfileTargetCompanyFields } from "./profile-target-company-fields";
+import { ProfileTargetHoursFields } from "./profile-target-hours-fields";
 
 interface ProfilePreferencesTabProps {
   busy: boolean;
@@ -48,5 +52,47 @@ export function ProfilePreferencesTab({
         </Link>
       </section>
     </div>
+  );
+}
+
+function ProfilePreferencesTargetingSection(props: {
+  preferencesForm: UseFormReturn<SearchPreferencesEditorValues>;
+}) {
+  const { control, register, setValue, watch } = props.preferencesForm;
+  const listFieldOptions = {
+    shouldDirty: true,
+    shouldTouch: true,
+    shouldValidate: true,
+  } as const;
+
+  return (
+    <section className="grid content-start gap-(--gap-card)">
+      <ProfileSectionHeader
+        eyebrow="Job targets"
+        title="Job preferences"
+        description="Use this section to specify the roles, locations, and companies to focus on."
+      />
+
+      <ProfileTargetRoleFields
+        setValue={setValue}
+        listFieldOptions={listFieldOptions}
+        watch={watch}
+        register={register}
+      />
+
+      <ProfileTargetLocationFields
+        setValue={setValue}
+        listFieldOptions={listFieldOptions}
+        watch={watch}
+      />
+
+      <ProfileTargetCompanyFields
+        setValue={setValue}
+        listFieldOptions={listFieldOptions}
+        watch={watch}
+      />
+
+      <ProfileTargetHoursFields control={control} props={props} />
+    </section>
   );
 }

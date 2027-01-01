@@ -1,17 +1,77 @@
 import type { AssistantScreen } from "@nestor/contracts";
 import { z } from "zod";
-import type { AssistantToolDefinition, AssistantToolGroup } from "../tool-kit";
-import { assistantToolGroupValues, defineTool, json } from "../tool-kit";
+import type {
+  AssistantToolDefinition,
+  AssistantToolGroup,
+} from "../turns/tool-kit";
+import { assistantToolGroupValues, defineTool, json } from "../turns/tool-kit";
 import { applicationTools } from "./application-tools";
-import { browserTools } from "./browser-tools";
+import { browserTools } from "./browser/browser-tools";
 import { jobsTools } from "./jobs-tools";
-import { fileTools, profileTools } from "./profile-tools";
-import { recommendJobSourcesTool } from "./recommend-job-sources";
-import { registeredActionTools } from "./registered-action-tools";
-import { settingsTools } from "./settings-tools";
-import { workspaceTools } from "./workspace-tools";
 
-export { undoReceipt } from "./undo-profile-change";
+import { registeredActionTools } from "./registered-action-tools";
+import { settingsTools } from "./workspace/settings-tools";
+import { workspaceTools } from "./workspace/workspace-tools";
+import {
+  AssistantRecommendedSourceSchema,
+  AssistantRecommendedSourcesPartSchema,
+} from "@nestor/contracts";
+import { assistantToolParameters } from "../actions/command-tools";
+import { plural } from "./job-and-tool-display";
+import { readProfileTool } from "./profile/read-profile";
+import { editProfileTool } from "./profile/edit-profile";
+import {
+  finishProfileSetupTool,
+  reviewImportSuggestionsTool,
+} from "./profile/profile-setup-tools";
+import { undoChangeTool } from "./profile/undo-profile-change";
+import {
+  listDocumentsTool,
+  readDocumentTool,
+  importResumeTool,
+} from "./profile/profile-document-tools";
+
+export { undoReceipt } from "./profile/undo-profile-change";
+
+const recommendJobSourcesInput = AssistantRecommendedSourcesPartSchema.omit({
+  type: true,
+}).extend({
+  sources: z
+    .array(AssistantRecommendedSourceSchema.omit({ provider: true }))
+    .min(1),
+});
+
+const recommendJobSourcesTool = defineTool({
+  name: "recommend_job_sources",
+  group: "jobs",
+  effect: "read",
+  description:
+    "Show job sites for the person to compare and select without adding them. Summarize the search, give public HTTP(S) job-page URLs, labels, reasons (in plain human English stating where the evidence came from — e.g. 'active direct ATS feed' vs careers page vs browser check — and openings posted in the last 30 days vs older than 30 days and total raw listings when observed; never include raw JSON camelCase keys like activeFeedVerified, recent30d, olderThan30d, or unsavedRecent30d) and regions, and include a linked example only when observed, with its posted date when the page shows one. Prefer fresh (posted in the last 30 days), open, relevant openings outside saved jobs (from probe_job_sources readFreshUnsaved); never cite an older-than-30-days or expired posting as active hiring. Explain overlap, staleness and uncertainty plainly. Showing the card does not verify sites or openings. The person can compare openings, save specific postings to Found, or optionally add/undo selected sites.",
+  input: recommendJobSourcesInput,
+  parameters: assistantToolParameters(recommendJobSourcesInput),
+  label: () => "Showing recommended job sites",
+  execute({ summary, sources }, { session }) {
+    session.assertCurrent();
+    return Promise.resolve({
+      summary: `Presented ${plural(sources.length, "job site")} for selection. No sites added.`,
+      parts: [{ type: "recommended_sources", summary, sources }],
+    });
+  },
+});
+
+const profileTools = [
+  readProfileTool,
+  editProfileTool,
+  finishProfileSetupTool,
+  undoChangeTool,
+  reviewImportSuggestionsTool,
+];
+
+const fileTools = [
+  listDocumentsTool,
+  readDocumentTool,
+  importResumeTool,
+];
 
 /**
  * The tool catalog (plan §6). Every group is present in a fixed order so the

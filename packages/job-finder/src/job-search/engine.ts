@@ -1,14 +1,16 @@
 import { type ModelTokenUsage } from "@nestor/contracts";
-import { coalesceScreening } from "./coalesce-screening";
-import { type JobSearchEngine } from "./engine-contract";
-import { createEnginePageReader } from "./engine-page-reader";
-import { bindCardScreening } from "./engine-screening";
-import { bindSourceCollection } from "./engine-source-collection";
-import { bindListingReads } from "./engine-listing-reads";
-import { bindFitJudging } from "./engine-fit-judging";
-import { type ListingSearchEngineDeps } from "./engine-dependencies";
 
-export type { JobSearchEngine } from "./engine-contract";
+import { type JobSearchEngine } from "./discovery/engine-contract";
+import { createEnginePageReader } from "./posting-reads/engine-page-reader";
+import { bindCardScreening } from "./discovery/engine-screening";
+import { bindSourceCollection } from "./inventory/engine-source-collection";
+import { bindListingReads } from "./posting-reads/engine-listing-reads";
+import { bindFitJudging } from "./fit-queue/engine-fit-judging";
+import { type ListingSearchEngineDeps } from "./discovery/engine-dependencies";
+import { createHash } from "node:crypto";
+import type { JobFinderAiClient } from "@nestor/ai-providers";
+
+export type { JobSearchEngine } from "./discovery/engine-contract";
 
 export function createListingSearchEngine(
   deps: ListingSearchEngineDeps,
@@ -35,5 +37,39 @@ export function createListingSearchEngine(
     wakeBrowserQueue() {
       pages.browser.wake();
     },
+  };
+}
+
+type Chat = NonNullable<JobFinderAiClient["chatWithTools"]>;
+
+/** Identical concurrent questions in one search share a turn, not a remembered answer. */
+function coalesceScreening(chat: Chat): Chat {
+  const searches = new WeakMap<AbortSignal, Map<string, ReturnType<Chat>>>();
+  return (messages, tools, options) => {
+    if (options?.reasoningTask !== "listing_screen" || !options.signal)
+      return chat(messages, tools, options);
+    options.signal.throwIfAborted();
+    let pending = searches.get(options.signal);
+    if (!pending) {
+      pending = new Map();
+      searches.set(options.signal, pending);
+    }
+    const key = createHash("sha256")
+      .update(JSON.stringify([messages, tools, options]))
+      .digest("hex");
+    const existing = pending.get(key);
+    if (existing)
+      return existing.then((reply) => {
+        // Provider usage belongs to the original turn, rather than each waiter.
+        const shared = { ...reply };
+        delete shared.usage;
+        return shared;
+      });
+    const requests = pending;
+    const request = chat(messages, tools, options).finally(() =>
+      requests.delete(key),
+    );
+    requests.set(key, request);
+    return request;
   };
 }

@@ -16,7 +16,7 @@ import {
   type JobFinderLeaveConfirmation,
 } from "@renderer/pages/job-finder-unsaved-changes-dialog";
 import { applyJobFinderWindowCloseGuard } from "@renderer/pages/job-finder-window-close-guard";
-import type { SettingsDirtySection } from "./settings-dirty-sections";
+import type { SettingsDirtySection } from "./sections/settings-dirty-sections";
 
 /** Hash-only jumps inside Settings keep the popup open with its drafts. */
 function keepsSettingsScreen(current: Location, next: Location): boolean {

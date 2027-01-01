@@ -16,8 +16,8 @@ import {
   shortlistedBadge,
   LEVEL_HINT,
   LEVEL_LABEL,
-} from "../../shared/resume-format";
-import { ApprovedSettledStatus } from "../../shared/calm-status";
+} from "../../shared/resume/resume-format";
+import { ApprovedSettledStatus } from "../../shared/notices/calm-status";
 import { describeEmployerPacingHint } from "../../lists/job-format";
 
 const TAB_NAMES: ReadonlySet<string> = new Set(["To review", "Approved"]);

@@ -3,9 +3,9 @@ import {
   type NeedsYouAlsoWaiting,
   type NeedsYouTask,
 } from "@nestor/contracts";
-import { plainText } from "./handoff-text";
+import { plainText } from "./notices/handoff-text";
 
-export const DAY_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** Waiting this long, an item moves to "Older waiting" below the fresh ones. */
 export const OLDER_DAYS = 4;
 

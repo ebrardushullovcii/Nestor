@@ -11,7 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@renderer/lib/cn";
-import type { SettingsPaneId } from "./settings-section-anchor";
+import type { SettingsPaneId } from "./sections/settings-section-anchor";
 
 const PANES: readonly {
   id: SettingsPaneId;

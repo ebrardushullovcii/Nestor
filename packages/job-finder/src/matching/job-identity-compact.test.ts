@@ -9,7 +9,7 @@ import {
   prepareListingContent,
   prepareJobIdentity,
   type JobIdentityInput,
-} from "./job-identity";
+} from "@nestor/job-list-policy/identity";
 
 const posting: JobIdentityInput = {
   source: "target_site",

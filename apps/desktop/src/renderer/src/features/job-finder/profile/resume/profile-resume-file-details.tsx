@@ -1,7 +1,7 @@
 import { RefreshCw, Upload } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
-import { ProfileTextarea } from "../../shared/profile-form-primitives";
+import { ProfileTextarea } from "../../shared/fields/profile-form-primitives";
 import { ResumeImportProgress } from "./resume-import-progress";
 import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
 import type { ResumePanelPresentation } from "./profile-resume-presentation";

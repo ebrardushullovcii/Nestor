@@ -5,8 +5,8 @@ import {
   type Ref,
   type SetStateAction,
 } from "react";
-import type { ListRowState } from "./list-row-placement";
-import { type ListSelection } from "./list-selection";
+import type { ListRowState } from "./rows/list-row-placement";
+import { type ListSelection } from "./selection/list-selection";
 
 export interface ListPaneProps<Row extends { id: number }> {
   label: string;

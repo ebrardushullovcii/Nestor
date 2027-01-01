@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import { Sparkles } from "lucide-react";
-import { unclearReceiptCheck } from "../../application-detail/receipt-basis";
+import { unclearReceiptCheck } from "../../application-detail/record/receipt-basis";
 import { plural } from "../../shared/triage-format";
 import { SubmissionLink } from "../browser-steps/submission-link";
 import { ReceiptNote, UncertainCheckedCue } from "./uncertain-receipt";

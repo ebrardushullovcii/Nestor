@@ -1,18 +1,18 @@
-import { SettingsAiBehaviorSection } from "./settings-ai-behavior-section";
-import { SettingsAiProviderSection } from "./settings-ai-provider-section";
-import { SettingsAppDeviceSection } from "./settings-app-device-section";
-import { SettingsApplicationDefaultsSection } from "./settings-application-defaults-section";
-import { SettingsApplyModeSection } from "./settings-apply-mode-section";
-import { SettingsApplyingWritingSection } from "./settings-applying-writing-section";
+import { SettingsAiBehaviorSection } from "./ai/settings-ai-behavior-section";
+import { SettingsAiProviderSection } from "./ai/settings-ai-provider-section";
+import { SettingsAppDeviceSection } from "./sections/settings-app-device-section";
+import { SettingsApplicationDefaultsSection } from "./applying/settings-application-defaults-section";
+import { SettingsApplyModeSection } from "./applying/settings-apply-mode-section";
+import { SettingsApplyingWritingSection } from "./applying/settings-applying-writing-section";
 
 import { SettingsRuntimeSummary } from "./settings-runtime-summary";
 
-import { SettingsSectionHeading } from "./settings-section-heading";
-import { SettingsSupportControls } from "./settings-support-controls";
+import { SettingsSectionHeading } from "./sections/settings-section-heading";
+import { SettingsSupportControls } from "./sections/settings-support-controls";
 
 import type { SettingsScreenProps } from "./settings-screen-props";
-import { SettingsWorkspaceControls } from "./settings-workspace-controls";
-import { WorkflowPresetPicker } from "./workflow-preset-picker";
+import { SettingsWorkspaceControls } from "./sections/settings-workspace-controls";
+import { WorkflowPresetPicker } from "./workflow/workflow-preset-picker";
 
 /** A section below another in the same pane: a hairline, never a box. */
 const NEXT_SECTION_CLASS =

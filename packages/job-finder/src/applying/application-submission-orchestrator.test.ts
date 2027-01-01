@@ -13,13 +13,13 @@ import {
 import { createHash } from "node:crypto";
 import { describe, expect, test, vi } from "vitest";
 
-import { runSyntheticApplicationSubmission } from "./application-submission-orchestrator";
+import { runSyntheticApplicationSubmission } from "./sending/application-submission-orchestrator";
 import {
   type RunSyntheticApplicationSubmissionInput,
   type SyntheticSubmissionAuthorityRepository,
   type SyntheticSubmissionExecutor,
   type SyntheticSubmissionExecutorResult,
-} from "./submission-records-and-results";
+} from "./sending/submission-records-and-results";
 
 const NOW = "2026-08-27T10:00:00.000Z";
 const EXPIRES_AT = "2026-08-27T11:00:00.000Z";

@@ -3,15 +3,15 @@ import {
   type ProfileSetupStep,
 } from "@nestor/contracts";
 
-import { flattenDirtyFields } from "../shared/assistant-context-capture";
+import { flattenDirtyFields } from "../shared/tools/assistant-context-capture";
 
 import { ProfileSetupPathCard } from "../profile/setup/profile-setup-screen-sections";
 
-import { formatUnreadImportStepLabel } from "./profile-setup-import-sections";
+import { formatUnreadImportStepLabel } from "./import-review/profile-setup-import-sections";
 
-import type { useSetupStepActions } from "./use-setup-step-actions";
+import type { useSetupStepActions } from "./drafts/use-setup-step-actions";
 import type { useSetupReadiness } from "./use-setup-readiness";
-import type { useSetupImportStatus } from "./use-setup-import-status";
+import type { useSetupImportStatus } from "./import-review/use-setup-import-status";
 
 export function ProfileSetupPath({
   profileSetupState,

@@ -4,13 +4,13 @@ import type {
   ResumeStore,
   ResumeWriteLease,
 } from "@nestor/db/job-store";
-import type { createResumeBookkeeping } from "./resume-writer-state";
-import { GateDeferredError } from "./resume-writer-state";
+import type { createResumeBookkeeping } from "./writing/resume-writer-state";
+import { GateDeferredError } from "./writing/resume-writer-state";
 import {
   createResumeListingReader,
   hasPostingText,
 } from "./read-resume-listing";
-import { createBrowserPostingReader } from "../job-search/browser-posting-reader";
+import { createBrowserPostingReader } from "../job-search/posting-reads/browser-posting-reader";
 import {
   readFitCompanyApplicationHistory,
   readSameUrlSendLedgerMatches,
@@ -21,8 +21,8 @@ import {
   normalizeEmployerKey,
   AiBehaviorPreferenceSchema,
 } from "@nestor/contracts";
-import { requireJob } from "./resume-write-job";
-import { hasExpiredPostingDeadline } from "../job-search/fit-input";
+import { requireJob } from "./writing/resume-write-job";
+import { hasExpiredPostingDeadline } from "../job-search/fit-queue/fit-input";
 import { withModelUsageContext, parseUsageSiteId } from "@nestor/ai-providers";
 
 export function createResumeListingVerification({

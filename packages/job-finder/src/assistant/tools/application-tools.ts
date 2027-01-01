@@ -5,9 +5,9 @@ import {
   type AssistantInstructionGrant,
 } from "@nestor/contracts";
 import { z } from "zod";
-import { checkGrantTargets, narrowGrant } from "../grants";
-import { AssistantToolError, defineTool, json } from "../tool-kit";
-import { plural } from "./format";
+import { checkGrantTargets, narrowGrant } from "../actions/grants";
+import { AssistantToolError, defineTool, json } from "../turns/tool-kit";
+import { plural } from "./job-and-tool-display";
 const Id = NonEmptyStringSchema.max(200);
 
 /** The most jobs one saved grant holds (AssistantInstructionGrant.jobIds). */

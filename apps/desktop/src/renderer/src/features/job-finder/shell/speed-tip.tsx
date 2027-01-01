@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Gauge, X } from "lucide-react";
 import { hasCustomSpeedLimits, speedLevelOf } from "@nestor/contracts";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@renderer/components/ui/tooltip";
-import { afterFirstScreen } from "../shared/after-first-screen";
+import { afterFirstScreen } from "../shared/layout/after-first-screen";
 
 const SPEED_TIP_SEEN_KEY = "nestor.speed-tip-seen-v1";
 // Windows reports a 16 GB PC as about 15.8 GB, so 15 counts as 16.

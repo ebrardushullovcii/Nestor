@@ -5,15 +5,15 @@ import { Loader2, MailCheck } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { NO_SELECTION, SELECTING } from "../lists";
-import { ApplicationViewMenu } from "./application-view-menu";
-import type { useSavedApplicationViews } from "./use-applications-filters";
+import { ApplicationViewMenu } from "./list/application-view-menu";
+import type { useSavedApplicationViews } from "./list/use-applications-filters";
 import { ReplyTracking } from "../replies/reply-tracking";
 import type {
   Layout,
   useApplicationsView,
-} from "./application-view-preferences";
+} from "./list/application-view-preferences";
 
-import type { useApplicationsSelection } from "./use-applications-selection";
+import type { useApplicationsSelection } from "./list/use-applications-selection";
 
 export function ApplicationsHeaderActions({
   view,

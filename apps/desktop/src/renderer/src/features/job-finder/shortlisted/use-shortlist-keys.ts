@@ -14,8 +14,8 @@ import {
   toggleSelection,
   useListKeys,
 } from "../lists";
-import { hasOpenJobFinderOverlays } from "../shared/job-finder-overlay-ownership";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { hasOpenJobFinderOverlays } from "../shared/navigation/job-finder-overlay-ownership";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 interface ShortlistKeysInput {
   list: ReturnType<typeof useShortlistTab>["list"];

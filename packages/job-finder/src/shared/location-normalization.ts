@@ -1,4 +1,4 @@
-import { normalizeText } from "./shared";
+import { normalizeText } from "./job-finder-text-and-ids";
 
 type AdministrativeAreaDefinition = {
   country: "Canada" | "United States";

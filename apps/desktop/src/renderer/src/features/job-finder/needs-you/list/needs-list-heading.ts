@@ -1,6 +1,6 @@
 import type { NeedsYouCounts } from "@nestor/contracts";
 import { needsYouWorkload } from "@nestor/contracts";
-import { countOpenNeedsYouTasks } from "../../shared/use-needs-you-count";
+import { countOpenNeedsYouTasks } from "../../shared/notices/use-needs-you-count";
 import type { useApplicationNeeds } from "../use-application-needs";
 
 export function needsListHeading({

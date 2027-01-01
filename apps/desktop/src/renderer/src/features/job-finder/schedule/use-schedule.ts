@@ -6,7 +6,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { describeError } from "../application-detail/use-application";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 interface ScheduleData {
   /** Open entries (overdue ones included), earliest first. */

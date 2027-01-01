@@ -1,6 +1,6 @@
 import { useShortlistAssistantContext } from "../use-shortlist-assistant-context";
 import { useShortlistActionTarget } from "../apply/use-shortlist-action-target";
-import { useShortlistApproval } from "../apply/use-shortlist-approval";
+import { useShortlistApproval } from "../apply/approval/use-shortlist-approval";
 import { useShortlistApplyNotices } from "../apply/use-shortlist-apply-notices";
 import { useShortlistApply } from "../apply/use-shortlist-apply";
 import { useShortlistMoveBack } from "./use-shortlist-move-back";

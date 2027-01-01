@@ -21,6 +21,7 @@ import {
   JOB_FINDER_AREA_PARTS,
   JOB_FINDER_AREAS,
   JOB_FINDER_CORE_AREAS,
+  JOB_FINDER_CORE_PARTS,
   JOB_STORE_AREAS,
 } from "./job-finder-areas.mjs";
 
@@ -56,7 +57,12 @@ const PLACES = [
       "source-instruction-review.ts",
       "test-fixtures.ts",
     ],
-    subfolders: ["assistant/tools"],
+    subfolders: [
+      "assistant/tools",
+      ...Object.entries(JOB_FINDER_CORE_PARTS).flatMap(([area, parts]) =>
+        parts.map((part) => `${area}/${part}`),
+      ),
+    ],
     // Its tests check single rules (sends, identity, merging) from outside.
     withTests: true,
   },

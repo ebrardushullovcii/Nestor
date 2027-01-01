@@ -20,7 +20,7 @@ import {
   formatJobFinderShortcutCombo,
   getJobFinderShortcutKeycaps,
   getJobFinderAriaKeyshortcuts,
-} from "../shared/job-finder-shortcuts";
+} from "../shared/navigation/job-finder-shortcuts";
 
 import { WorkspaceBrand } from "@renderer/components/brand/workspace-brand";
 
@@ -29,8 +29,8 @@ import {
   HEADER_TOOL_CLASS,
   HEADER_TOOL_ICON_CLASS,
   HEADER_TOOL_LABEL_CLASS,
-} from "../shared/header-tool";
-import { HeaderToolCount } from "../shared/header-tool-count";
+} from "../shared/tools/header-tool";
+import { HeaderToolCount } from "../shared/tools/header-tool-count";
 
 import type { NavigateFunction, Location } from "react-router-dom";
 

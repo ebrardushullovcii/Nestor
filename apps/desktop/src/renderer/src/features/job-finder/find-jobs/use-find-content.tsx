@@ -1,16 +1,16 @@
-import { useFindEmptyState } from "./find-empty-state";
+import { useFindEmptyState } from "./results/find-empty-state";
 import { useFindHeader } from "./find-header";
-import { useFindBulkActions, useFindToolbar } from "./find-list-actions";
+import { useFindBulkActions, useFindToolbar } from "./results/find-list-actions";
 import {
   renderFindDetail,
   renderFindList,
   useFindLayout,
-} from "./find-results-layout";
-import { useDisplayedFindSummary, useFindSummary } from "./find-summary";
-import { useFindDetailPosition } from "./use-find-detail-position";
-import { useFindDetailActions } from "./use-find-moves";
+} from "./results/find-results-layout";
+import { useDisplayedFindSummary, useFindSummary } from "./results/find-summary";
+import { useFindDetailPosition } from "./detail/use-find-detail-position";
+import { useFindDetailActions } from "./results/use-find-moves";
 import type { useFindRoute } from "./use-find-route";
-import { useFindRows, useFindScoreOverrides } from "./use-find-rows";
+import { useFindRows, useFindScoreOverrides } from "./results/use-find-rows";
 import { useFindTopActions } from "./use-find-top-actions";
 import type { useFindCommands, useFindWorkspace } from "./use-find-workspace";
 

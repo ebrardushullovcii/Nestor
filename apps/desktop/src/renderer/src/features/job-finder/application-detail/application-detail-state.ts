@@ -8,16 +8,16 @@ import {
   type TrackerRow,
 } from "@nestor/contracts";
 
-import { describeStatus } from "./tracker-format";
+import { describeStatus } from "./tracking/tracker-format";
 import {
   describeApplyReason,
   describeStructuredFailure,
   type ApplyReasonCopy,
   type StructuredOutcomeCopy,
-} from "../shared/apply-failure";
+} from "../shared/notices/apply-failure";
 import { isRecordedEmployerForm } from "./job-posting";
-import { isTrackedRoundKind } from "./event-outcome";
-import { describeRecord } from "./record-description";
+import { isTrackedRoundKind } from "./timeline/event-outcome";
+import { describeRecord } from "./record/record-description";
 
 function currentApplyState({
   work,

@@ -16,11 +16,11 @@ import {
 } from "react-router-dom";
 import { HomeScreen } from "@renderer/features/job-finder/home/home-screen";
 import { markGuidedSetupAutoOpenSpent } from "@renderer/features/job-finder/setup/guided-setup-auto-open";
-import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/shared/navigation/job-finder-route-hrefs";
 import {
   createKeptRouteVisibility,
   KeptRouteVisibilityContext,
-} from "@renderer/features/job-finder/shared/kept-route-visibility";
+} from "@renderer/features/job-finder/shared/layout/kept-route-visibility";
 
 import { KeptRouteFrame } from "./job-finder-kept-route-frame";
 export { RetryKeptRoute } from "./job-finder-kept-route-frame";

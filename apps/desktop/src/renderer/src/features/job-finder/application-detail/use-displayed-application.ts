@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useDetailSwitchMotion } from "@renderer/lib/motion";
-import { useApplicationWork } from "./application-work";
+import { useApplicationWork } from "./handoff/application-work";
 import { useApplication } from "./use-application";
 import type { ApplicationDetailProps } from "./application-detail-props";
 

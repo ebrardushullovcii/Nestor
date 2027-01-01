@@ -1,15 +1,15 @@
 import { LoaderCircle } from "lucide-react";
 import { type DesktopBrowserState } from "@nestor/contracts";
 
-import { BrowserPasswordPanel } from "./browser-passwords";
+import { BrowserPasswordPanel } from "./account/browser-passwords";
 import type { BrowserTab } from "./browser-peek-state";
 
-import type { useBrowserCookieImport } from "./use-browser-cookie-import";
+import type { useBrowserCookieImport } from "./account/use-browser-cookie-import";
 
 import type { BrowserBridge, BrowserPeekRefs } from "./browser-peek-types";
 
-import { BrowserWelcome } from "./browser-welcome";
-import { BrowserImportPanel } from "./browser-import-panel";
+import { BrowserWelcome } from "./controls/browser-welcome";
+import { BrowserImportPanel } from "./account/browser-import-panel";
 import type {
   useBrowserPageLoading,
   useBrowserPageCover,

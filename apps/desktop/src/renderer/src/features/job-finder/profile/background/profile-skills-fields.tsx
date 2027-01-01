@@ -10,11 +10,11 @@ import { ProfileOptionalSection } from "./profile-optional-section";
 import {
   ProfileFieldHint,
   ProfileTextarea,
-} from "../../shared/profile-form-primitives";
-import { ProfileListEditor } from "./profile-list-editor";
+} from "../../shared/fields/profile-form-primitives";
+import { ProfileListEditor } from "./records/profile-list-editor";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { buildProfileCoreFieldId } from "../editing/profile-core-field-id";
-import { PROFILE_LATER_SECTION_CLASS } from "../editing/profile-core-field-id";
+import { buildProfileCoreFieldId } from "../editing/fields/profile-core-field-id";
+import { PROFILE_LATER_SECTION_CLASS } from "../editing/fields/profile-core-field-id";
 
 export function ProfileSkillsFields({
   setValue,

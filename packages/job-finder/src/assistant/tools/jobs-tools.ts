@@ -1,10 +1,10 @@
-import { assistantToolParameters } from "../command-tools";
-import { probeJobSourcesTool } from "./job-source-probe";
-import { batchManageJobSourcesTool } from "./manage-job-sources-tool";
+import { assistantToolParameters } from "../actions/command-tools";
+import { probeJobSourcesTool } from "./job-sources/job-source-probe";
+import { batchManageJobSourcesTool } from "./job-sources/manage-job-sources-tool";
 import { NonEmptyStringSchema, type JobDetail } from "@nestor/contracts";
 import { z } from "zod";
-import { defineTool, json } from "../tool-kit";
-import { plural } from "./format";
+import { defineTool, json } from "../turns/tool-kit";
+import { plural } from "./job-and-tool-display";
 
 const Id = NonEmptyStringSchema.max(200);
 

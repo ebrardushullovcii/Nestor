@@ -6,28 +6,32 @@ export {
   type ApplicationServiceDeps,
 } from "./application-service";
 
-export { describeSavedFormAnswer } from "../applying/questions";
+export { describeSavedFormAnswer } from "../applying/review/saved-form-answer";
 export { createNeedsYouCommandRunner } from "./needs-you-commands";
-export { isReadyJobResumeIdentity } from "../applying/ready-job-resume";
+export { isReadyJobResumeIdentity } from "../applying/documents/ready-job-resume";
 export {
   loadOriginalResumeBytes,
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
-} from "../applying/resume-file-identity";
+} from "../applying/documents/resume-file-identity";
+
 export {
   reopenConfirmedSend,
   REOPENED_FOR_CHECK_REASON,
-} from "./reopen-confirmed-send";
+} from "./page-handoffs/reopen-confirmed-send";
+
 export {
   ALREADY_RECORDED_SIBLING_SUMMARY,
   personReportSiblingSummary,
   personSendReportSummary,
-} from "./person-send-report";
+} from "./send-records/application-person-send";
+
 export {
   listUnsettledApplicationSends,
   readPartitionedApplicationSends,
   settleAllUnsettledApplicationSends,
-} from "./uncertain-send-settlement";
+} from "./receipts/uncertain-send-settlement";
+
 export {
   buildPreparedApplicationSnapshot,
   buildPreparedSnapshotSendInstruction,
@@ -37,7 +41,8 @@ export {
   stripPreparedSnapshotCheckpoints,
   toFormReplayPreparedSnapshot,
   type PreparedTabLivenessProbe,
-} from "../applying/prepared-application-snapshot";
-export { verifyPreparedResumeArtifact } from "../applying/prepared-resume-artifact";
+} from "../applying/preparation/prepared-application-snapshot";
+
+export { verifyPreparedResumeArtifact } from "../applying/documents/prepared-resume-artifact";
 // The job's own letter in Shortlisted, by the writer Apply's letters use.
-export { writeJobCoverLetter } from "../applying/agent-application-preparation";
+export { writeJobCoverLetter } from "../applying/preparation/agent-application-preparation";

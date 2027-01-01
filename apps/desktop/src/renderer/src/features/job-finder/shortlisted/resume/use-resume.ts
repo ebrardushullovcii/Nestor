@@ -1,12 +1,19 @@
-import { useResumeViewState } from "./use-resume-view-state";
-import { useResumePersistence } from "../editor/use-resume-persistence";
-import { useResumeLoad } from "./use-resume-load";
-import { useResumeBackgroundSave } from "../editor/use-resume-background-save";
-import { useResumeJobLifecycle } from "./use-resume-job-lifecycle";
-import { useResumeAutosave } from "../editor/use-resume-autosave";
-import { useResumePreviewDrawing } from "./use-resume-preview-drawing";
-import { useResumeEditHistory } from "../editor/use-resume-edit-history";
-import { useResumeFlush } from "../editor/use-resume-flush";
+import {
+  useResumeViewState,
+  type ResumeEditorState,
+} from "./loading/use-resume-view-state";
+
+import { useResumeLoad } from "./loading/use-resume-load";
+import { useResumeBackgroundSave } from "../editor/persistence/use-resume-background-save";
+import { useResumeJobLifecycle } from "./loading/use-resume-job-lifecycle";
+import { useResumeAutosave } from "../editor/persistence/use-resume-autosave";
+import { useResumePreviewDrawing } from "./loading/use-resume-preview-drawing";
+import { useResumeEditHistory } from "../editor/persistence/use-resume-edit-history";
+import { useResumeFlush } from "../editor/persistence/use-resume-flush";
+import type { ResumeDraft, StoredResume } from "@nestor/contracts";
+import { useCallback } from "react";
+import { setPendingCloseSave } from "@renderer/pages/job-finder-window-close-guard";
+import { invalidateResumeCache } from "./loading/resume-view-cache";
 
 /**
  * One shortlisted job's resume in the editor: the saved resume, the draft as
@@ -127,4 +134,45 @@ export function useResume(jobId: number | null) {
     loadSaved,
     refresh,
   };
+}
+
+interface ResumePersistenceInput {
+  reads: ResumeEditorState["reads"];
+  edits: ResumeEditorState["edits"];
+}
+
+function useResumePersistence({ reads, edits }: ResumePersistenceInput) {
+  const { mounted, latest } = reads;
+  const { unsaved, closeKey, saveForClose, conflictedJobs } = edits;
+
+  const syncCloseProtection = useCallback(() => {
+    const unsavedTyping =
+      mounted.current && (unsaved.current.size > 0 || latest.current.dirty);
+    setPendingCloseSave(
+      closeKey,
+      unsavedTyping ? () => saveForClose.current() : null,
+    );
+  }, [closeKey]);
+
+  /** Writes one job's draft; keeps the unsaved copy current either way. */
+  const persist = useCallback(
+    async (id: number, saved: StoredResume, current: ResumeDraft) => {
+      const next = await window.nestor.resumes.run("save_resume", {
+        jobId: id,
+        draft: current,
+        expectedUpdatedAt: saved.updatedAt,
+        allowRemoval: true,
+      });
+      const retained = unsaved.current.get(id);
+      if (retained?.draft === current) unsaved.current.delete(id);
+      else if (retained) unsaved.current.set(id, { ...retained, resume: next });
+      conflictedJobs.current.delete(id);
+      invalidateResumeCache([id]);
+      syncCloseProtection();
+      return next;
+    },
+    [syncCloseProtection],
+  );
+
+  return { syncCloseProtection, persist };
 }

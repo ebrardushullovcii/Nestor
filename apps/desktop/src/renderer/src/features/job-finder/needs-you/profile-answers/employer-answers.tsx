@@ -8,7 +8,7 @@ import { dayName } from "@renderer/lib/day-names";
 import { formatTime } from "@renderer/lib/format-date";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onApplicationChanges } from "../../shared/application-changes";
-import { AnswerField } from "../answers/answer-field";
+import { AnswerField } from "../answers/fields/answer-field";
 import { employerAnswerRowRenderer } from "./employer-answer-row";
 import { describeError } from "../task/task-answer-copy";
 import { runTriage, useUndoableAction } from "../workbench/use-triage";

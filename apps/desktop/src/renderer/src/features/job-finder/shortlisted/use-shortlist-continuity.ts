@@ -1,8 +1,8 @@
 import type { ShortlistQueue } from "./list/use-shortlist-queue";
 import { useRef } from "react";
 import { NO_SELECTION } from "../lists";
-import { useListContinuity } from "../lists/use-list-continuity";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useListContinuity } from "../lists/windowing/use-list-continuity";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 export function useShortlistContinuity(queue: ShortlistQueue) {
   const { navigationKey, saved, requestedTab, requestedStatus } = queue.route;

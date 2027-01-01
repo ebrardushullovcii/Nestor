@@ -13,8 +13,8 @@ import {
   resolveSendResume,
   reviewWithVerifiedUploads,
   selectReviewWithSendSnapshot,
-} from "./verified-upload-receipts";
-import { collectVerifiedUploadReceipts } from "./collect-verified-upload-receipts";
+} from "./documents/verified-upload-receipts";
+import { collectVerifiedUploadReceipts } from "./documents/collect-verified-upload-receipts";
 
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);

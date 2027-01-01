@@ -1,7 +1,7 @@
 import type { NeedsYouTriageItem } from "@nestor/contracts";
 import type { ToastInput } from "@renderer/components/ui/toast";
 import type { Dispatch, SetStateAction } from "react";
-import { workThrough } from "../../shared/work-through";
+import { workThrough } from "../../shared/notices/work-through";
 
 export function pageStepReporting({
   run,

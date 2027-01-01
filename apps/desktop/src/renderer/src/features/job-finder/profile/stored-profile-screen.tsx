@@ -5,36 +5,44 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { ProfileScreen } from "./profile-screen";
-import { ScreenReadWarning } from "../lists/screen-read-warning";
+import { ScreenReadWarning } from "../lists/status/screen-read-warning";
 import { useStoredSettings } from "../shared/use-stored-settings";
-import { useStoredProfile } from "./use-stored-profile";
-import { RecoveredProfileDraft } from "./editing/recovered-profile-draft";
+import { useStoredProfile } from "./workspace/use-stored-profile";
+import { RecoveredProfileDraft } from "./editing/drafts/recovered-profile-draft";
 import { getDefaultProfileRoute } from "../shared/job-finder-utils";
-import { useProfileWorkflow } from "./use-profile-workflow";
+import {
+  useProfileWorkflow,
+  type ProfileWorkflow,
+} from "./workspace/use-profile-workflow";
 import { ProfileLeaveGuard } from "./profile-leave-guard";
 import { resumeGuidedSetup } from "./setup/guided-setup";
 import {
   IMPORT_GUARD,
   useStoredProfileLeaveState,
   useStoredProfileLeaveActions,
-} from "./use-stored-profile-leave";
-import { useEnabledSitesSummary } from "./use-enabled-sites-summary";
-import { StoredProfileLoading } from "./stored-profile-loading";
+} from "./workspace/use-stored-profile-leave";
+import { useEnabledSitesSummary } from "./workspace/use-enabled-sites-summary";
+
 import {
   useProfileRecordPages,
   useProfileRecordEditor,
-} from "./background/use-profile-record-pages";
+} from "./background/records/use-profile-record-pages";
 import {
   getProfilePageControls,
   ProfileRecordPaging,
   ProfileRecordPageStatus,
-} from "./background/profile-record-paging";
+} from "./background/records/profile-record-paging";
 import {
   useProfileWriteState,
   useClearProfileWriteExpectations,
   useStoredProfileSaveActions,
-} from "./use-stored-profile-save";
+} from "./workspace/use-stored-profile-save";
 import { ProfileBulkSiteCheckBar } from "./sites/profile-bulk-site-check-bar";
+import { FormSectionsSkeleton } from "../lists/status/route-skeleton";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { PageHeaderStack } from "../shared/layout/page-header";
+import { ListReadError } from "../lists/index";
+import type { StoredProfile } from "./workspace/stored-profile-types";
 
 /** Reads are local to Profile; autosave commits only edited rows and fields. */
 export function StoredProfileScreen() {
@@ -226,5 +234,45 @@ function renderStoredProfileNotices(
         saving={store.saving ? "Profile" : null}
       />
     </>
+  );
+}
+
+function StoredProfileLoading({
+  store,
+  workflow,
+}: {
+  store: StoredProfile;
+  workflow: ProfileWorkflow;
+}) {
+  return (
+    <LockedScreenLayout
+      topContent={
+        <PageHeaderStack
+          title="Profile"
+          description="Everything Job Finder knows about you. Edit any field or ask the assistant."
+        />
+      }
+    >
+      {(store.error ?? workflow.error) ? (
+        <div className="grid place-items-center p-10">
+          <ListReadError
+            error={store.error ?? workflow.error ?? ""}
+            kept={null}
+            onRetry={() => {
+              void store.refresh();
+              void workflow.refresh();
+            }}
+            what="Your profile"
+          />
+        </div>
+      ) : (
+        <>
+          <p className="sr-only" role="status">
+            Loading your profile…
+          </p>
+          <FormSectionsSkeleton tabs={6} />
+        </>
+      )}
+    </LockedScreenLayout>
   );
 }

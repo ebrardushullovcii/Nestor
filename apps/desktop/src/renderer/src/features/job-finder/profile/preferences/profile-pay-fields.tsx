@@ -2,12 +2,12 @@ import { useId } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { Controller } from "react-hook-form";
 import { FieldLabel } from "@renderer/components/ui/field";
-import { FormSelect } from "../../shared/form-select";
+import { FormSelect } from "../../shared/fields/form-select";
 import type { SearchPreferencesEditorValues } from "../editing/profile-editor";
 import {
   ProfileInput,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 
 /**
  * The saved pay range and what it means: before or after tax, base or OTE,

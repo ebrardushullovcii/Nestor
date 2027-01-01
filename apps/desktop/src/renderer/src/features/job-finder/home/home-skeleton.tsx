@@ -1,5 +1,5 @@
 import { cn } from "@renderer/lib/cn";
-import { PageHeader } from "../shared/page-header";
+import { PageHeader } from "../shared/layout/page-header";
 import { PANEL } from "./home-panel";
 
 function Bar(props: { className: string }) {

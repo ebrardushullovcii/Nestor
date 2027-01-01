@@ -3,11 +3,11 @@ import type { ToastInput } from "@renderer/components/ui/toast";
 import type { Dispatch, SetStateAction } from "react";
 import type { ListSelection } from "../../lists";
 import { isSelected } from "../../lists";
-import { describeFailure } from "../../shared/describe-failure";
+import { describeFailure } from "../../shared/notices/describe-failure";
 import { failureToast } from "../needs-action-error";
 import { plural } from "../../shared/triage-format";
 import type { useNeedsSelection } from "./use-needs-selection";
-import type { useNeedsSiteRows } from "./use-needs-site-rows";
+import type { useNeedsSiteRows } from "./rows/use-needs-site-rows";
 import type { useNeedsTaskPage } from "../task/use-needs-task-page";
 
 export function NeedsListBulkActions({

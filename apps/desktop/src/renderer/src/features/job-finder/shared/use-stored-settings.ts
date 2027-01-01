@@ -1,4 +1,4 @@
-import { valueAtPath } from "./value-at-path";
+import { valueAtPath } from "./fields/value-at-path";
 import type {
   JobFinderSettings,
   PatchSettingsInput,
@@ -14,7 +14,7 @@ import {
   SettingsListsSchema,
 } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useEffectWhileKeptRouteShown } from "./kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "./layout/kept-route-visibility";
 
 /** Only supplied setting leaves cross IPC; untouched siblings never become a save payload. */
 function settingPatch(

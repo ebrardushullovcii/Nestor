@@ -5,8 +5,8 @@ import {
   checking,
   unavailable,
   type ApplicationNotice as Notice,
-} from "../application-detail/application-outcome";
-import { describeFailure } from "../shared/describe-failure";
+} from "../application-detail/handoff/application-outcome";
+import { describeFailure } from "../shared/notices/describe-failure";
 
 type Check = {
   tabId: string;

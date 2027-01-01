@@ -1,14 +1,14 @@
 import type { NeedsYouDetails } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 import { useEffect, useLayoutEffect, useState } from "react";
-import { captchaFormUrl } from "../../application-detail/action-needed";
+import { captchaFormUrl } from "../../application-detail/handoff/action-needed";
 import { useListDetailRegionId } from "../../lists";
-import { HOLD_MS } from "../../lists/use-store-list";
-import { useWorkThrough } from "../../shared/work-through";
+import { HOLD_MS } from "../../lists/windowing/use-store-list";
+import { useWorkThrough } from "../../shared/notices/work-through";
 import { createTaskAnswerAction, taskAnswerScope } from "./task-answer";
 import { describeError } from "./task-answer-copy";
 import { useTaskDraftSaving, useTaskPaneDraft } from "./use-task-pane-draft";
-import { useWaitingApplication } from "../list/use-waiting-application";
+import { useWaitingApplication } from "../list/detail/use-waiting-application";
 
 import type { TaskPaneProps } from "./task-pane-props";
 export function useTaskPaneFlow(props: TaskPaneProps) {

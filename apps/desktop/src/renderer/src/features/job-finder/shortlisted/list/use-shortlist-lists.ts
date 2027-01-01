@@ -2,7 +2,7 @@ import { ShortlistStatusSchema, type ShortlistStatus } from "@nestor/contracts";
 import { useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { type ShortlistedSort, type Tab } from "./use-shortlist-tab";
-import { readListView } from "../../lists/use-list-continuity";
+import { readListView } from "../../lists/windowing/use-list-continuity";
 
 function parseShortlistStatusParam(
   value: string | null,

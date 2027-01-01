@@ -1,7 +1,7 @@
 import type { NeedsYouKind } from "@nestor/contracts";
 import { useCallback, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { KIND_FILTER_LABEL } from "./needs-list-items";
+import { KIND_FILTER_LABEL } from "./rows/needs-list-items";
 
 export function useNeedsListFilter() {
   const [tab, setTab] = useState<"tasks" | "saved">("tasks");

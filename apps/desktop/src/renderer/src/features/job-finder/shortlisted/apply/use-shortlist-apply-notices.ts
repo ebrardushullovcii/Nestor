@@ -2,8 +2,8 @@ import type { useToast } from "@renderer/components/ui/toast";
 import type { ApplicationLaneStatus } from "@nestor/contracts";
 import { useCallback, useEffect, useRef } from "react";
 import { plural } from "../../lists";
-import { applyFailureLine } from "../../shared/apply-failure";
-import { aiAccessStep } from "../../shared/ai-access-wait";
+import { applyFailureLine } from "../../shared/notices/apply-failure";
+import { aiAccessStep } from "../../shared/notices/ai-access-wait";
 
 export function useShortlistApplyNotices({
   dismissToast,

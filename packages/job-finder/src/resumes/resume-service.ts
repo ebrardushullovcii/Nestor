@@ -6,25 +6,25 @@ import {
   createResumeLifecycle,
   createResumeSettingsState,
   createResumeAccessState,
-} from "./resume-writer-state";
+} from "./writing/resume-writer-state";
 import { APP_AI_ACCESS } from "../shared/ai-access-watch";
-import type { ResumePipelineActions } from "./resume-pipeline-actions";
-import { createResumeStageGates } from "./resume-stage-gates";
-import { createResumeStagePermit } from "./resume-stage-permit";
-import { createResumeWriterSettings } from "./resume-writer-settings";
-import { createResumeWriteRun } from "./resume-write-run";
+import type { ResumePipelineActions } from "./writing/resume-pipeline-actions";
+import { createResumeStageGates } from "./writing/resume-stage-gates";
+import { createResumeStagePermit } from "./writing/resume-stage-permit";
+import { createResumeWriterSettings } from "./writing/resume-writer-settings";
+import { createResumeWriteRun } from "./writing/resume-write-run";
 import { createResumeListingVerification } from "./resume-verify-listing";
-import { createResumeWriteFailure } from "./resume-write-failure";
-import { createResumeWriteQueue } from "./resume-write-queue";
-import { createResumeAccessRecovery } from "./resume-access-recovery";
-import { createResumeEditActions } from "./resume-edit-actions";
-import { createResumeDocumentActions } from "./resume-document-actions";
-import { createResumeWriterLifecycle } from "./resume-writer-lifecycle";
+import { createResumeWriteFailure } from "./writing/resume-write-failure";
+import { createResumeWriteQueue } from "./writing/resume-write-queue";
+import { createResumeAccessRecovery } from "./writing/resume-access-recovery";
+import { createResumeEditActions } from "./editing/resume-edit-actions";
+import { createResumeDocumentActions } from "./documents/resume-document-actions";
+import { createResumeWriterLifecycle } from "./writing/resume-writer-lifecycle";
 import { createResumeCommandReads } from "./resume-command-reads";
 
 export type ResumeService = ReturnType<typeof createResumeService>;
 
-export { resumeWriterWaitingForProfile } from "./resume-writer-profile-wait";
+export { resumeWriterWaitingForProfile } from "./writing/resume-writer-profile-wait";
 
 /**
  * Writes a resume for every shortlisted job, several at once, and owns the

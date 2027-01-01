@@ -4,17 +4,17 @@ import type {
   UseFormRegister,
 } from "react-hook-form";
 import { ProfileHoursField } from "./profile-hours-field";
-import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/profile-import-suggestion-navigation";
+import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/suggestions/profile-import-suggestion-navigation";
 import type { SearchPreferencesEditorValues } from "../editing/profile-editor";
 import { joinListInput, parseListInput } from "../../shared/job-finder-utils";
 import {
   ProfileInput,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import {
   parseProfileLocationDraft,
   ProfileListEditor,
-} from "../background/profile-list-editor";
+} from "../background/records/profile-list-editor";
 
 export function ProfileTargetRoleFields({
   setValue,

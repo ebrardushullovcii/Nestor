@@ -1,10 +1,17 @@
-import { isStepHandoverPrompt } from "@nestor/contracts";
-import { TaskAnswerFooter } from "./task-answer-footer";
+import {
+  isStepHandoverPrompt,
+  type NeedsYouTask,
+  type WorkbenchDraft,
+  ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER,
+} from "@nestor/contracts";
+
 import { TaskPaneError } from "./task-pane-error";
 
 import { TaskPaneContent } from "./task-pane-content";
 import type { TaskPaneProps } from "./task-pane-props";
 import { useTaskPaneFlow } from "./use-task-pane-flow";
+import { Button } from "@renderer/components/ui/button";
+import { eligibilityOption } from "../../shared/triage-format";
 /** Each mounted editor belongs to one task. Async reads and saves cannot retarget it. */
 export function TaskPane(props: TaskPaneProps) {
   const flow = useTaskPaneFlow(props);
@@ -57,5 +64,45 @@ export function TaskPane(props: TaskPaneProps) {
         <TaskAnswerFooter {...editor} {...scope} {...actions} task={task} />
       ) : null}
     </section>
+  );
+}
+
+function TaskAnswerFooter({
+  busy,
+  needsRole,
+  draft,
+  act,
+  answer,
+  answered,
+  task,
+}: {
+  busy: boolean;
+  needsRole: boolean;
+  draft: WorkbenchDraft;
+  act: (action: () => Promise<void>) => Promise<void>;
+  answer: () => Promise<void>;
+  answered: boolean;
+  task: NeedsYouTask;
+}) {
+  return (
+    <div
+      className="shrink-0 border-t border-(--surface-panel-border) bg-(--surface-panel-shell) px-5 py-2.5"
+      data-task-pane-footer
+    >
+      <Button
+        disabled={busy || needsRole || !draft.answer.trim()}
+        onClick={() => void act(answer)}
+        variant="primary"
+      >
+        {busy
+          ? answered
+            ? "Saved"
+            : "Saving…"
+          : task.eligibilityContinuation &&
+              draft.answer === ELIGIBILITY_CONFLICT_ALWAYS_APPLY_ANSWER
+            ? eligibilityOption(task, draft.answer)
+            : "Save and continue"}
+      </Button>
+    </div>
   );
 }

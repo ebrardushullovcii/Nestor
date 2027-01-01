@@ -1,16 +1,16 @@
 import { Button } from "@renderer/components/ui/button";
-import { ProfileReadyBanner } from "./profile-ready-banner";
-import type { useProfileAutosave } from "./editing/use-profile-autosave";
+import { ProfileReadyBanner } from "./workspace/profile-ready-banner";
+import type { useProfileAutosave } from "./editing/drafts/use-profile-autosave";
 import { useProfileSetupStatusItem } from "./setup/profile-setup-reminder";
-import { PageHeaderStack } from "../shared/page-header";
-import type { PageStatusItem } from "../shared/page-header";
-import { AskAssistantButton } from "../shared/ask-assistant-button";
+import { PageHeaderStack } from "../shared/layout/page-header";
+import type { PageStatusItem } from "../shared/layout/page-header";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
 import type { ProfileSetupReviewItem } from "./setup/profile-setup-screen-helpers";
 import type {
   ProfileScreenProps,
   ProfileScreenForms,
 } from "./profile-screen-props";
-import type { ProfileEditorAssistant } from "./editing/use-profile-editor-assistant";
+import type { ProfileEditorAssistant } from "./editing/review/use-profile-editor-assistant";
 
 export function useProfileStatusItems(
   {

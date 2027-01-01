@@ -1,6 +1,6 @@
 import type { UseFormReturn } from "react-hook-form";
 import { Button } from "@renderer/components/ui/button";
-import { EmptyState } from "../../shared/empty-state";
+import { EmptyState } from "../../shared/notices/empty-state";
 import type { ProfileEditorValues } from "../editing/profile-editor";
 import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
 import {
@@ -10,20 +10,20 @@ import {
   ProfileBackgroundSupportingDetailSection,
 } from "./profile-background-sections";
 import { formatRecordMonth } from "./profile-experience-tab";
-import { ProfileRemoveMenu } from "./profile-remove-menu";
-import { ProfileRecordCard } from "./profile-record-card";
+import { ProfileRemoveMenu } from "./records/profile-remove-menu";
+import { ProfileRecordCard } from "./records/profile-record-card";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";
+import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
 import {
   buildEducationFormFingerprint,
   getProfileFormRecordOrigin,
-} from "../editing/profile-editor-review-candidates";
+} from "../editing/review/profile-editor-review-candidates";
 import {
   SUGGESTION_STATUS_LABEL,
   useRevealedSuggestionRows,
-} from "../resume/use-revealed-suggestion-rows";
-import { ProfileEducationFields } from "./profile-education-fields";
-import { ProfileCertificationFields } from "./profile-certification-fields";
+} from "../resume/suggestions/use-revealed-suggestion-rows";
+import { ProfileEducationFields } from "./records/profile-education-fields";
+import { ProfileCertificationFields } from "./records/profile-certification-fields";
 
 interface ProfileBackgroundTabProps {
   backgroundArrays: ProfileBackgroundArrays;

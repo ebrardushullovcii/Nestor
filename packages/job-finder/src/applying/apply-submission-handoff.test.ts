@@ -1,6 +1,6 @@
 import type { ApplyAgentResult } from "@nestor/browser-agent";
 
-import type { ApplicationSubmissionRuntimeInput } from "./application-submission-runtime";
+import type { ApplicationSubmissionRuntimeInput } from "./sending/application-submission-runtime";
 import {
   ApplicationAuthorityEnvelopeSchema,
   serializeApplicationAuthorityDecisionPolicyForDigest,
@@ -17,7 +17,7 @@ import {
   selectSubmissionAttemptIds,
   sendPreparedApplication,
   SITE_UNREACHABLE_REASON,
-} from "./apply-submission-handoff";
+} from "./sending/apply-submission-handoff";
 
 /**
  * What happens to a filled-in application, mode by mode.

@@ -5,4 +5,4 @@ export type {
   JobSearchContext,
   JobSearchRunner,
   JobSearchRunnerDeps,
-} from "./types";
+} from "./discovery/job-search-runner-contracts";

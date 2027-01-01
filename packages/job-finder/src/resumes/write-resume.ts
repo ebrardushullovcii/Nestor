@@ -17,19 +17,19 @@ import {
 } from "@nestor/contracts";
 import { withTraceScope } from "@nestor/core/run-trace";
 
-import { buildResumeRenderDocument } from "./resume-render-document";
+import { buildResumeRenderDocument } from "./documents/resume-render-document";
 import {
   hasUntranslatedResumeSourceProse,
   ResumeTighteningOutputError,
   tightenLocalizedResumeLanguage,
   writeResumeLanguage,
-} from "./resume-workspace-language";
-import { prepareResumeWriter } from "./resume-writer-request";
-import { buildResumeWriterReview } from "./resume-writer-review";
-import { extractCleanRoleTitle } from "./resume-target-headline";
+} from "./editing/resume-workspace-language";
+import { prepareResumeWriter } from "./writing/resume-writer-request";
+import { buildResumeWriterReview } from "./review/resume-writer-review";
+import { extractCleanRoleTitle } from "./content/resume-target-headline";
 import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
 import { annotateDraftWithChangeReasons } from "./resume-change-diff";
-import { recordAppliedRevision } from "./resume-rewrite-note";
+import { recordAppliedRevision } from "./review/resume-rewrite-note";
 
 /** What every resume is written from: the person's profile and settings. */
 export interface ResumeWriterInputs {

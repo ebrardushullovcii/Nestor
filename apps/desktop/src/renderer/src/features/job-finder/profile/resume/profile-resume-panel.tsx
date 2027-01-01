@@ -1,6 +1,6 @@
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
 import { formatProfileSetupReviewValue } from "../setup/profile-setup-screen-helpers";
-import { useAiAccountRefusals } from "../../shared/use-ai-account-needs";
+import { useAiAccountRefusals } from "../../shared/notices/use-ai-account-needs";
 import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
 import {
   buildResumeSourceSummary,

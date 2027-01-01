@@ -1,18 +1,24 @@
-import { useToast } from "@renderer/components/ui/toast";
-import { useEffect } from "react";
-import { useAiAccountNeeds } from "../../shared/use-ai-account-needs";
+import { useToast, type ToastInput } from "@renderer/components/ui/toast";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import { useAiAccountNeeds } from "../../shared/notices/use-ai-account-needs";
 import {
   refreshNeedsYouCounts,
   useNeedsYouCounts,
   useSiteProfileSteps,
-} from "../../shared/use-needs-you-count";
+} from "../../shared/notices/use-needs-you-count";
 import {
   splitEmployerAnswers,
   useEmployerAnswers,
 } from "../profile-answers/employer-answers";
-import { createForgetAnswers } from "../profile-answers/forget-answers";
+
 import { needsListHeading } from "./needs-list-heading";
-import { siteHeaderRenderer } from "./needs-list-sections";
+import { siteHeaderRenderer } from "./rows/needs-list-sections";
 import { needsListSummary } from "./needs-list-summary";
 import type { NeedsViewProps } from "../needs-view-props";
 import { taskPaneRenderer } from "../task/task-pane-renderer";
@@ -21,16 +27,20 @@ import { useNeedsAnswerReceipts } from "../progress/use-needs-answer-receipts";
 import {
   useNeedsDetailSelection,
   type NeedsDetailSelection,
-} from "./use-needs-detail-selection";
+} from "./detail/use-needs-detail-selection";
 import { useNeedsListActions } from "./use-needs-list-actions";
 import { useNeedsListApplications } from "./use-needs-list-applications";
-import { useNeedsListDetailState } from "./use-needs-list-detail";
+
 import { useNeedsListFilter } from "./use-needs-list-filter";
-import { useNeedsSiteRows } from "./use-needs-site-rows";
+import { useNeedsSiteRows } from "./rows/use-needs-site-rows";
 import { useNeedsTaskPage } from "../task/use-needs-task-page";
-import { useOpenNeedsRow } from "./use-open-needs-row";
+import { useOpenNeedsRow } from "./rows/use-open-needs-row";
 import type { useTriage } from "../workbench/use-triage";
-import { useWalkSelectedNeeds } from "../workbench/use-walk-selected-needs";
+import { useWalkSelectedNeeds } from "../workbench/selection/use-walk-selected-needs";
+import { useNavigate } from "react-router-dom";
+import { type ListSelection, NO_SELECTION } from "../../lists/index";
+import type { AnswerReceipt } from "../progress/answer-receipt";
+import { plural } from "../../shared/triage-format";
 
 type Props = NeedsViewProps & { workbench: ReturnType<typeof useTriage> };
 
@@ -244,4 +254,73 @@ function useNeedsListReads({
     ready,
     uncertain,
   };
+}
+
+function useNeedsListDetailState() {
+  const [activeId, setActiveId] = useState<number | null>(null);
+  // A filled form picked from "Ready to send" (its application id). While
+  // set, the details pane shows that application, not a Needs you item.
+  const [readyId, setReadyId] = useState<number | null>(null);
+  const [selection, setSelection] = useState<ListSelection>(NO_SELECTION);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const navigateTo = useNavigate();
+  const pinned = useRef<number | null>(null);
+  // Undo can return to the answered question after automatic advancement.
+  // Leave the person where they are once they choose or edit something else.
+  const returnToAnswer = useRef<AnswerReceipt | null>(null);
+  return {
+    activeId,
+    setActiveId,
+    readyId,
+    setReadyId,
+    selection,
+    setSelection,
+    editing,
+    setEditing,
+    busy,
+    setBusy,
+    creating,
+    setCreating,
+    navigateTo,
+    pinned,
+    returnToAnswer,
+  };
+}
+
+function createForgetAnswers({
+  text,
+  selection,
+  list,
+  setActiveId,
+  setSelection,
+  setEditing,
+  showToast,
+}: {
+  text: string;
+  selection: ListSelection;
+  list: ReturnType<typeof useNeedsTaskPage>["list"];
+  setActiveId: Dispatch<SetStateAction<number | null>>;
+  setSelection: Dispatch<SetStateAction<ListSelection>>;
+  setEditing: Dispatch<SetStateAction<boolean>>;
+  showToast: (toast: ToastInput) => void;
+}) {
+  async function forget(ids: number[], everything = false) {
+    const { forgotten } = await window.nestor.needsYou.run(
+      "forget_form_answers",
+      everything ? { filter: { text }, except: [...selection.ids] } : { ids },
+    );
+    const gone = new Set(ids);
+    list.removeRows((id) => gone.has(id));
+    setActiveId(null);
+    setSelection(NO_SELECTION);
+    setEditing(false);
+    showToast({
+      title: `Forgot ${plural(forgotten, "saved answer", "saved answers")}`,
+      tone: "success",
+    });
+    void list.refresh();
+  }
+  return { forget };
 }

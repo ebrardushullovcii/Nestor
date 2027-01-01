@@ -16,9 +16,9 @@ import {
   comparablePhone,
   extractCanonicalResumeIdentity,
   deriveResumeNameParts,
-} from "./resume-source-identity";
-export { deriveResumeNameParts } from "./resume-source-identity";
-export { isLikelyPersonName } from "./resume-source-identity";
+} from "./saved-profile/resume-source-identity";
+export { deriveResumeNameParts } from "./saved-profile/resume-source-identity";
+export { isLikelyPersonName } from "./saved-profile/resume-source-identity";
 
 interface ResumeIdentityResolution {
   /** The one identity snapshot used by resume generation and rendering. */
