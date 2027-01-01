@@ -16,11 +16,11 @@ import {
 } from "./content/resume-tailoring-metadata";
 
 import {
+  annotateEntry,
   MAX_REASON_TERMS,
   normalizeCompare,
   buildTextChangeReason,
-} from "./comparison/resume-wording-change-reason";
-import { annotateEntry } from "./comparison/resume-entry-change-reasons";
+} from "./comparison/resume-entry-change-reasons";
 
 function isLanguageSkillsSection(section: ResumeDraftSection): boolean {
   return (
