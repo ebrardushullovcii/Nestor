@@ -1,7 +1,7 @@
 import type { ApplicationRow } from "@nestor/contracts";
 import type { JobStore } from "@nestor/db/job-store";
 import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
-import type { createBrowserPostingReader } from "../../job-search/browser-posting-reader";
+import type { createBrowserPostingReader } from "../../job-search/posting-reads/browser-posting-reader";
 
 export function readPriorApplicationVerdict(state: {
   jobs: JobStore;

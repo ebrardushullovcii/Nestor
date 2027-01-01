@@ -3,29 +3,29 @@ import {
   createSearchSourcesStore,
   createSourceAccessStore,
 } from "@nestor/db/job-store";
-import { errorMessage } from "./async";
+import { errorMessage } from "./discovery/async";
 import type {
   BeginSearch,
   FitRecoveryState,
   RunnerFitState,
   RunnerSession,
   SearchProgressEffects,
-} from "./search-runner-context";
-import type { JobSearchRunner, JobSearchRunnerDeps } from "./types";
+} from "./run/search-runner-context";
+import type { JobSearchRunner, JobSearchRunnerDeps } from "./discovery/types";
 
-import { createSearchExecution } from "./search-run-execution";
-import { createSearchPlanning } from "./search-run-planning";
-import { createSearchStart } from "./search-run-start";
-import { createParkedSearch } from "./search-runner-access";
+import { createSearchExecution } from "./run/search-run-execution";
+import { createSearchPlanning } from "./run/search-run-planning";
+import { createSearchStart } from "./run/search-run-start";
+import { createParkedSearch } from "./run/search-runner-access";
 import {
   createSearchCommands,
   createSearchStopCommands,
-} from "./search-runner-commands";
-import { createRunnerFitRuntime } from "./search-runner-fit-runtime";
-import { FIT_RETRY_INITIAL_MS } from "./search-runner-fit-schedule";
-import { createSearchRateLimitContinuation } from "./search-runner-rate-limit";
-import { createSearchRunStatus } from "./search-runner-status";
-import { subscribeSearchStore } from "./search-runner-store-events";
+} from "./run/search-runner-commands";
+import { createRunnerFitRuntime } from "./fit-queue/search-runner-fit-runtime";
+import { FIT_RETRY_INITIAL_MS } from "./fit-queue/search-runner-fit-schedule";
+import { createSearchRateLimitContinuation } from "./run/search-runner-rate-limit";
+import { createSearchRunStatus } from "./run/search-runner-status";
+import { subscribeSearchStore } from "./run/search-runner-store-events";
 
 export function createJobSearchRunner(
   deps: JobSearchRunnerDeps,

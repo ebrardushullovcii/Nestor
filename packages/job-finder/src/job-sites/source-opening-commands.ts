@@ -1,12 +1,12 @@
-import { searchForJobCommand } from "../job-search/job-search-commands";
+import { searchForJobCommand } from "../job-search/run/job-search-commands";
 import type { JobCommandOutputs } from "@nestor/contracts";
 import { siteComparisonKey } from "@nestor/contracts";
 import type { createJobSitesStore, JobStore } from "@nestor/db/job-store";
-import { savePageJobs } from "../job-search/save-page-jobs";
+import { savePageJobs } from "../job-search/discovery/save-page-jobs";
 import type {
   JobCommandHandlers,
   JobSearchControl,
-} from "../job-search/job-command-contracts";
+} from "../job-search/run/job-command-contracts";
 import { createSourceLeadReader } from "./source-leads";
 import { providerBoardKeyForUrl } from "./source-probe-address";
 import { probeJobSources } from "./source-probe";

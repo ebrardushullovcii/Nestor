@@ -11,7 +11,7 @@ import {
 import type { JobSitesStore } from "@nestor/db/job-store";
 import { z } from "zod";
 import { providerBoardKeyForUrl } from "./source-probe-address";
-import { hasListingName } from "../job-search/known-postings";
+import { hasListingName } from "../job-search/known-postings/known-postings";
 
 type Query = z.output<typeof JOB_COMMANDS.list_source_leads.input>;
 type Page = JobCommandOutputs["list_source_leads"];

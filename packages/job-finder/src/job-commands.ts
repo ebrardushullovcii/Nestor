@@ -9,17 +9,17 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import { createProfileCommandHandlers } from "./profile/profile-commands";
-import { createJobSearchCommandHandlers } from "./job-search/job-search-commands";
+import { createJobSearchCommandHandlers } from "./job-search/run/job-search-commands";
 import type {
   JobCommandHandlers,
   JobSearchControl,
-} from "./job-search/job-command-contracts";
+} from "./job-search/run/job-command-contracts";
 import { createSourceOpeningHandlers } from "./job-sites/source-opening-commands";
 import { createJobSiteCommandHandlers } from "./job-sites/job-site-commands";
 import type { SiteProfileService } from "./job-sites/site-profile-service";
 
-export type { JobSearchControl } from "./job-search/job-command-contracts";
-export { savePageJobs } from "./job-search/save-page-jobs";
+export type { JobSearchControl } from "./job-search/run/job-command-contracts";
+export { savePageJobs } from "./job-search/discovery/save-page-jobs";
 
 export type RunJobCommand = <K extends JobCommandName>(
   name: K,

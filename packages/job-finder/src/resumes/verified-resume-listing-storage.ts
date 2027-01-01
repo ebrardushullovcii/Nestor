@@ -1,7 +1,7 @@
 import type { JobDetail } from "@nestor/contracts";
 import type { JobStore } from "@nestor/db/job-store";
-import type { PostingReader } from "../job-search/browser-posting-reader";
-import { recordEmployerPageLocation } from "../job-search/employer-page-location";
+import type { PostingReader } from "../job-search/posting-reads/browser-posting-reader";
+import { recordEmployerPageLocation } from "../job-search/posting-reads/employer-page-location";
 
 type ReadPosting = Awaited<ReturnType<PostingReader>>;
 type ListingStore = Pick<

@@ -12,7 +12,7 @@ import type {
   ClaimableApplication,
 } from "@nestor/db/applications";
 import { applicationPostingKeys } from "../application-identity";
-import { abortable } from "../../job-search/async";
+import { abortable } from "../../job-search/discovery/async";
 
 /** A redirect or auxiliary tab can reveal a shared form only at press time. */
 export function createFormSendReservations() {

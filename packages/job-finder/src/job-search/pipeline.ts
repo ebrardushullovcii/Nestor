@@ -1,23 +1,23 @@
 import { createSearchSourcesStore } from "@nestor/db/job-store";
-import { abortable, concurrency } from "./async";
-import { createCardWaves } from "./card-waves";
-import type { PipelineInput } from "./pipeline-context";
-import { type SourceWork } from "./source-work";
+import { abortable, concurrency } from "./discovery/async";
+import { createCardWaves } from "./discovery/card-waves";
+import type { PipelineInput } from "./discovery/pipeline-context";
+import { type SourceWork } from "./run/source-work";
 
-import { createPipelineCardAcceptance } from "./pipeline-card-acceptance";
-import { createPipelineCollection } from "./pipeline-collection";
-import { createPipelineDirectories } from "./pipeline-directories";
-import { createCardEvidenceState } from "./pipeline-listing-evidence";
-import { createPipelineListingReads } from "./pipeline-listing-reads";
-import { createPipelineReadQueue } from "./pipeline-read-queue";
-import { createPipelineReadRequeue } from "./pipeline-read-requeue";
-import { createFinishRead } from "./pipeline-read-results";
-import { createPipelineSave } from "./pipeline-save";
-import { createPipelineScreening } from "./pipeline-screening";
+import { createPipelineCardAcceptance } from "./discovery/pipeline-card-acceptance";
+import { createPipelineCollection } from "./discovery/pipeline-collection";
+import { createPipelineDirectories } from "./discovery/pipeline-directories";
+import { createCardEvidenceState } from "./discovery/pipeline-listing-evidence";
+import { createPipelineListingReads } from "./discovery/pipeline-listing-reads";
+import { createPipelineReadQueue } from "./discovery/pipeline-read-queue";
+import { createPipelineReadRequeue } from "./discovery/pipeline-read-requeue";
+import { createFinishRead } from "./discovery/pipeline-read-results";
+import { createPipelineSave } from "./discovery/pipeline-save";
+import { createPipelineScreening } from "./discovery/pipeline-screening";
 import {
   createKnownSightings,
   createMissingSourceReport,
-} from "./pipeline-sightings";
+} from "./discovery/pipeline-sightings";
 
 /** Each source keeps ordered waves while other sources and fit advance independently. */
 export function createSearchPipeline(input: PipelineInput) {

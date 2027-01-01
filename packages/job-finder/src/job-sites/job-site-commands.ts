@@ -4,7 +4,7 @@ import {
   type createJobSitesStore,
   type JobStore,
 } from "@nestor/db/job-store";
-import type { JobCommandHandlers } from "../job-search/job-command-contracts";
+import type { JobCommandHandlers } from "../job-search/run/job-command-contracts";
 import type { SiteProfileService } from "./site-profile-service";
 import {
   detectProviderKeyForUrl,

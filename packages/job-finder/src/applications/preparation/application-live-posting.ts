@@ -17,7 +17,7 @@ import {
   PostingIneligibleError,
   PostingMismatchError,
 } from "../../resumes/read-resume-listing";
-import { createBrowserPostingReader } from "../../job-search/browser-posting-reader";
+import { createBrowserPostingReader } from "../../job-search/posting-reads/browser-posting-reader";
 import { readPriorApplicationVerdict } from "../send-records/prior-application-verdict";
 
 import type { RefreshApplicationPostingAndResumeInput } from "./application-posting-refresh-input";

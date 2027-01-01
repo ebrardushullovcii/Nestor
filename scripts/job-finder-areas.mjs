@@ -244,6 +244,13 @@ export const BROWSER_AGENT_AREAS = {
 
 /** Smaller folders within the package behind the screens. */
 export const JOB_FINDER_CORE_PARTS = {
+  "job-search": [
+    "discovery",
+    "fit-queue",
+    "known-postings",
+    "posting-reads",
+    "run",
+  ],
   "daily-run": ["cycle", "lifecycle", "resume-wave", "search"],
   assistant: [
     "actions",

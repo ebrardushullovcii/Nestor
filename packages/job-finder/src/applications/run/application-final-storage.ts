@@ -1,4 +1,4 @@
-import { recordEmployerPageLocation } from "../../job-search/employer-page-location";
+import { recordEmployerPageLocation } from "../../job-search/posting-reads/employer-page-location";
 import type {
   ApplicationRow,
   JobDetail,

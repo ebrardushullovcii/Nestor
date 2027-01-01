@@ -21,5 +21,5 @@ export { describeApplicationPreparationProgress } from "./applying/application-p
 export * from "./assistant";
 
 export { savedResumeDigestMatches } from "./resumes/resume-file-integrity";
-export { readJobFromBrowserPage } from "./job-search/browser-page-job";
+export { readJobFromBrowserPage } from "./job-search/posting-reads/browser-page-job";
 export * from "./replies";
