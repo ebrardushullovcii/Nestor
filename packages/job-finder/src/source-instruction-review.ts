@@ -1,6 +1,6 @@
-export { reviewSourceInstructionArtifactWithAi } from "./job-sites/source-instruction-review";
-export { synthesizeSourceInstructionArtifact } from "./job-sites/workspace-source-instruction-synthesis";
+export { reviewSourceInstructionArtifactWithAi } from "./job-sites/instructions/source-instruction-review";
+export { synthesizeSourceInstructionArtifact } from "./job-sites/instructions/workspace-source-instruction-synthesis";
 export type {
   SourceInstructionFinalReviewPhaseContext,
   SourceInstructionReviewOverride,
-} from "./job-sites/source-instruction-types";
+} from "./job-sites/instructions/source-instruction-types";

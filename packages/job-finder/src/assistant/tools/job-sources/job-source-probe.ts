@@ -1,4 +1,4 @@
-import { type JobSourceProbeResult } from "../../../job-sites/source-probe-evidence";
+import { type JobSourceProbeResult } from "../../../job-sites/probing/source-probe-evidence";
 import { sourcePreview } from "./job-source-previews";
 import { readAllExistingSites } from "./existing-job-sites";
 import { type AssistantHandleStore, defineTool } from "../../turns/tool-kit";
@@ -6,7 +6,7 @@ import { canonicalJobSiteUrl } from "@nestor/contracts";
 import { z } from "zod";
 import { assistantToolParameters } from "../../actions/command-tools";
 import { plural } from "../format";
-import { probeJobSources } from "../../../job-sites/source-probe";
+import { probeJobSources } from "../../../job-sites/probing/source-probe";
 
 interface ProbedSourceFacts {
   canonicalUrl: string;

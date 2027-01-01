@@ -7,5 +7,5 @@ export {
   resolveSourceDebugPhases,
   resolveSourceDebugCompletion,
   shouldFinishSourceDebugEarly,
-} from "./workspace-source-debug-helpers";
-export { synthesizeSourceInstructionArtifact } from "./workspace-source-instruction-synthesis";
+} from "./debugging/workspace-source-debug-helpers";
+export { synthesizeSourceInstructionArtifact } from "./instructions/workspace-source-instruction-synthesis";

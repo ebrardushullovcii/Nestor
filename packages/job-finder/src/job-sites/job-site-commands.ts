@@ -9,7 +9,7 @@ import type { SiteProfileService } from "./site-profile-service";
 import {
   detectProviderKeyForUrl,
   providerBoardKeyForUrl,
-} from "./source-probe-address";
+} from "./probing/source-probe-address";
 
 export function createJobSiteCommandHandlers(
   store: JobStore,

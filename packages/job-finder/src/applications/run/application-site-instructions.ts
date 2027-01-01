@@ -7,7 +7,7 @@ import { uniqueStrings } from "../../shared/shared";
 import {
   buildInstructionGuidance,
   resolveActiveSourceInstructionArtifact,
-} from "../../job-sites/source-instruction-versions";
+} from "../../job-sites/instructions/source-instruction-versions";
 
 export function instructionsFor(
   site: JobSite | null,

@@ -59,8 +59,8 @@ export { profilePatchReceipts } from "./actions/profile-patch-receipts";
 export {
   probeJobSources,
   type ProbeJobSourcesInput,
-} from "../job-sites/source-probe";
+} from "../job-sites/probing/source-probe";
 export type {
   JobSourceProbeResult,
   ProbeEvidence,
-} from "../job-sites/source-probe-evidence";
+} from "../job-sites/probing/source-probe-evidence";

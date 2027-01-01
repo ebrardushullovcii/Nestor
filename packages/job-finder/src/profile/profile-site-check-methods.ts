@@ -9,8 +9,8 @@ import {
 
 import type { ProfileContext } from "../shared/profile-context";
 
-import { createWorkspaceSourceDebugStoreMethods } from "../job-sites/workspace-source-debug-store-methods";
-import { runSourceDebugWorkflow } from "../job-sites/workspace-source-debug-workflow";
+import { createWorkspaceSourceDebugStoreMethods } from "../job-sites/debugging/workspace-source-debug-store-methods";
+import { runSourceDebugWorkflow } from "../job-sites/debugging/workspace-source-debug-workflow";
 
 import type { ProfileServiceOptions } from "./profile-service-options";
 

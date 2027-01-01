@@ -14,7 +14,7 @@ import type {
   JobCommandHandlers,
   JobSearchControl,
 } from "./job-search/run/job-command-contracts";
-import { createSourceOpeningHandlers } from "./job-sites/source-opening-commands";
+import { createSourceOpeningHandlers } from "./job-sites/openings/source-opening-commands";
 import { createJobSiteCommandHandlers } from "./job-sites/job-site-commands";
 import type { SiteProfileService } from "./job-sites/site-profile-service";
 

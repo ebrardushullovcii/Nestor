@@ -3,7 +3,7 @@ const DAY_MS = 86_400_000;
 
 import { type AssistantHandleStore } from "../../turns/tool-kit";
 
-import { type JobSourceProbeResult } from "../../../job-sites/source-probe-evidence";
+import { type JobSourceProbeResult } from "../../../job-sites/probing/source-probe-evidence";
 
 /** Parses an ISO date/timestamp or relative posting age ("3 days ago", "2mo") into epoch ms. */
 function parseObservedPostedAtMs(

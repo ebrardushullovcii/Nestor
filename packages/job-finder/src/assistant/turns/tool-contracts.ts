@@ -29,8 +29,8 @@ import type {
   AssistantPersonalState,
   RunAssistantReadCommand,
 } from "../session-state/store-reads";
-import type { JobSourceProbeResult } from "../../job-sites/source-probe-evidence";
-import type { ProbeJobSourcesInput } from "../../job-sites/source-probe";
+import type { JobSourceProbeResult } from "../../job-sites/probing/source-probe-evidence";
+import type { ProbeJobSourcesInput } from "../../job-sites/probing/source-probe";
 
 export const assistantToolGroupValues = [
   "workspace",

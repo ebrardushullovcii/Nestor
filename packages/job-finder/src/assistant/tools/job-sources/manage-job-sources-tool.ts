@@ -4,7 +4,7 @@ import { lookupProbedJobSource } from "./job-source-probe";
 import {
   detectProviderKeyForUrl,
   providerBoardKeyForUrl,
-} from "../../../job-sites/source-probe-address";
+} from "../../../job-sites/probing/source-probe-address";
 
 import {
   BatchJobSourceEntrySchema,
