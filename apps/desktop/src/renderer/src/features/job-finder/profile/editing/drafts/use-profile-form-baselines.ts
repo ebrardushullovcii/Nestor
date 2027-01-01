@@ -3,13 +3,13 @@ import type { CandidateProfile, JobSearchPreferences } from "@nestor/contracts";
 import {
   createProfileEditorValues,
   createSearchPreferencesEditorValues,
-} from "./profile-editor";
+} from "../profile-editor";
 import type {
   ProfileScreenFormInput,
   ProfileForm,
   PreferencesForm,
-} from "./profile-form-types";
-import type { ProfileFormNotices } from "./use-profile-form-notices";
+} from "../fields/profile-form-types";
+import type { ProfileFormNotices } from "../fields/use-profile-form-notices";
 import type { RunWithoutDraftEditSignal } from "./use-profile-draft-signal";
 
 export function buildOrderedContentFingerprint(value: unknown): string {

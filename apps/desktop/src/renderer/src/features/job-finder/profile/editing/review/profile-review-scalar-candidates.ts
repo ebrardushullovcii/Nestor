@@ -3,7 +3,7 @@ import type {
   CandidateProfile,
   ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
-import type { ProfileEditorValues } from "./profile-editor-types";
+import type { ProfileEditorValues } from "../fields/profile-editor-types";
 
 const PROFILE_FRESH_START_ID = "candidate_fresh_start";
 

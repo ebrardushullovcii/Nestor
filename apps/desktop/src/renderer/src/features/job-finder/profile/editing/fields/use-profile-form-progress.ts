@@ -1,12 +1,12 @@
-import { useSitePage } from "../../job-sites/details/use-site-page";
+import { useSitePage } from "../../../job-sites/details/use-site-page";
 import { useMemo } from "react";
 import { evaluateProfileSetupReadiness } from "@nestor/contracts";
 import type { CandidateProfile, JobSearchPreferences } from "@nestor/contracts";
-import { buildProfileScreenViewModel } from "../profile-screen-view-model";
+import { buildProfileScreenViewModel } from "../../profile-screen-view-model";
 import type {
   ProfileFormDraft,
   PreferencesFormDraft,
-} from "./use-profile-form-drafts";
+} from "../drafts/use-profile-form-drafts";
 
 export function useProfileFormProgress(
   profileDraft: ProfileFormDraft,

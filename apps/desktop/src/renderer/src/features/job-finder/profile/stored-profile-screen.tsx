@@ -8,7 +8,7 @@ import { ProfileScreen } from "./profile-screen";
 import { ScreenReadWarning } from "../lists/status/screen-read-warning";
 import { useStoredSettings } from "../shared/use-stored-settings";
 import { useStoredProfile } from "./use-stored-profile";
-import { RecoveredProfileDraft } from "./editing/recovered-profile-draft";
+import { RecoveredProfileDraft } from "./editing/drafts/recovered-profile-draft";
 import { getDefaultProfileRoute } from "../shared/job-finder-utils";
 import { useProfileWorkflow } from "./use-profile-workflow";
 import { ProfileLeaveGuard } from "./profile-leave-guard";

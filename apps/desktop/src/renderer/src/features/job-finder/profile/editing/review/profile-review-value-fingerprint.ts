@@ -1,7 +1,7 @@
 import type {
   EducationFormEntry,
   ExperienceFormEntry,
-} from "../../shared/job-finder-types";
+} from "../../../shared/job-finder-types";
 
 const monthNumberByName: Record<string, string> = {
   jan: "01",

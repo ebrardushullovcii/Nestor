@@ -1,7 +1,7 @@
 import type { UseFieldArrayReturn, UseFormReturn } from "react-hook-form";
 import type { ProfileEditorValues } from "../editing/profile-editor";
 import type { ProfileFieldArrayKeyName } from "../basics/profile-field-array-types";
-import type { getProfileFormRecordOrigin } from "../editing/profile-editor-review-candidates";
+import type { getProfileFormRecordOrigin } from "../editing/review/profile-editor-review-candidates";
 
 export interface ProfileExperienceTabProps {
   isProfileSetupPending?: boolean;

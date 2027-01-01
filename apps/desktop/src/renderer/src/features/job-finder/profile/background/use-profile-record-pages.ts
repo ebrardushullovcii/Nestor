@@ -7,7 +7,7 @@ import {
   useProfileProjectChoices,
 } from "../use-stored-profile";
 import { formatProofBankExperienceOptions } from "../editing/profile-editor";
-import { editorProfile } from "../editing/profile-edits";
+import { editorProfile } from "../editing/drafts/profile-edits";
 import type {
   StoredProfile,
   SavedProfileRecords,

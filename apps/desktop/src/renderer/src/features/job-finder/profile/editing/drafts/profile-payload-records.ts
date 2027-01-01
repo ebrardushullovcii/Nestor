@@ -1,11 +1,11 @@
 import { normalizePublicLinkUrl } from "@nestor/contracts";
-import { parseListInput } from "../../shared/job-finder-utils";
+import { parseListInput } from "../../../shared/job-finder-utils";
 import {
   buildComparableValueFingerprint,
   buildEducationFormFingerprint,
   buildExperienceFormFingerprint,
-} from "./profile-editor-review-candidates";
-import type { ProfileEditorValues } from "./profile-editor-types";
+} from "../review/profile-editor-review-candidates";
+import type { ProfileEditorValues } from "../fields/profile-editor-types";
 
 function shouldPersistReviewCandidateEntry(input: {
   sourceCandidateId?: string | null | undefined;

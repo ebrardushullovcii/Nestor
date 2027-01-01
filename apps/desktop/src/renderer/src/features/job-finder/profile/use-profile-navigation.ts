@@ -4,8 +4,8 @@ import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
 import {
   focusProfileDeepLink,
   resetProfileSectionScroll,
-} from "./editing/profile-deep-link-focus";
-import type { ProfileDeepLinkFocus } from "./editing/profile-deep-link-focus";
+} from "./editing/fields/profile-deep-link-focus";
+import type { ProfileDeepLinkFocus } from "./editing/fields/profile-deep-link-focus";
 import {
   focusProfileImportSuggestion,
   getImportSuggestionFormRecordId,

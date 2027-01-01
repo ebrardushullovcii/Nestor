@@ -1,7 +1,7 @@
 import { useFieldArray } from "react-hook-form";
-import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
+import type { ProfileBackgroundArrays } from "../../basics/profile-field-array-types";
 import type { ProfileForm } from "./profile-form-types";
-import type { useProfileDraftSignal } from "./use-profile-draft-signal";
+import type { useProfileDraftSignal } from "../drafts/use-profile-draft-signal";
 
 export function useProfileFieldArrays(profileForm: ProfileForm) {
   const limitedPermissionArray = useFieldArray({

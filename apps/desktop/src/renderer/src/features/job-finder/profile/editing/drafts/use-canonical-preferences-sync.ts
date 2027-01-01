@@ -2,13 +2,13 @@ import { useEffect } from "react";
 import {
   buildSearchPreferencesPayload,
   createSearchPreferencesEditorValues,
-} from "./profile-editor";
-import type { SearchPreferencesEditorValues } from "./profile-editor";
+} from "../profile-editor";
+import type { SearchPreferencesEditorValues } from "../profile-editor";
 import {
   backgroundMergedNoticeMessage,
   backgroundConflictNoticeMessage,
   resolvedBackgroundMergeNotice,
-} from "./use-profile-form-notices";
+} from "../fields/use-profile-form-notices";
 import {
   mergeDirtyEditorValues,
   conflictsWithDirtyEdit,
@@ -17,8 +17,8 @@ import { buildOrderedContentFingerprint } from "./use-profile-form-baselines";
 import type {
   ProfileScreenFormInput,
   PreferencesForm,
-} from "./profile-form-types";
-import type { ProfileFormNotices } from "./use-profile-form-notices";
+} from "../fields/profile-form-types";
+import type { ProfileFormNotices } from "../fields/use-profile-form-notices";
 import type { CanonicalFormBaselines } from "./use-profile-form-baselines";
 import type { RunWithoutDraftEditSignal } from "./use-profile-draft-signal";
 

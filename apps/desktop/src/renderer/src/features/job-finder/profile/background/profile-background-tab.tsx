@@ -13,11 +13,11 @@ import { formatRecordMonth } from "./profile-experience-tab";
 import { ProfileRemoveMenu } from "./profile-remove-menu";
 import { ProfileRecordCard } from "./profile-record-card";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";
+import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
 import {
   buildEducationFormFingerprint,
   getProfileFormRecordOrigin,
-} from "../editing/profile-editor-review-candidates";
+} from "../editing/review/profile-editor-review-candidates";
 import {
   SUGGESTION_STATUS_LABEL,
   useRevealedSuggestionRows,

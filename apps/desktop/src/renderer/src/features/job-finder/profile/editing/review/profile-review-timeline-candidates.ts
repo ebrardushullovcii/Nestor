@@ -9,8 +9,8 @@ import {
 import type {
   EducationFormEntry,
   ExperienceFormEntry,
-} from "../../shared/job-finder-types";
-import { joinListInput } from "../../shared/job-finder-utils";
+} from "../../../shared/job-finder-types";
+import { joinListInput } from "../../../shared/job-finder-utils";
 import {
   isObject,
   normalizeIdentityText,

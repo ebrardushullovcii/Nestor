@@ -5,7 +5,7 @@ import {
   parseListInput,
   parseRequiredNonNegativeInteger,
 } from "../../shared/job-finder-utils";
-import type { SearchPreferencesEditorValues } from "../editing/profile-editor-types";
+import type { SearchPreferencesEditorValues } from "../editing/fields/profile-editor-types";
 
 export function createSearchPreferencesEditorValues(
   searchPreferences: JobSearchPreferences,

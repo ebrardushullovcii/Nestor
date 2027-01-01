@@ -7,7 +7,7 @@ import type {
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "./profile-editor";
+} from "../profile-editor";
 
 export type ProfileScreenFormInput = {
   latestResumeImportReviewCandidates: readonly ResumeImportFieldCandidateSummary[];

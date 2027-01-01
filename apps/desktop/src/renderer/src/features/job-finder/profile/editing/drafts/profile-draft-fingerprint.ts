@@ -1,5 +1,5 @@
 import type { CandidateProfile, JobSearchPreferences } from "@nestor/contracts";
-import { buildComparableValueFingerprint } from "./profile-editor-review-candidates";
+import { buildComparableValueFingerprint } from "../review/profile-editor-review-candidates";
 
 // The saved profile and preferences are the same object until the workspace
 // changes them, and fingerprinting about 900 job sources each time a tab

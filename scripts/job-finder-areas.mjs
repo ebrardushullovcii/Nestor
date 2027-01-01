@@ -74,6 +74,9 @@ export const JOB_FINDER_AREA_PARTS = {
     "profile-answers",
   ],
   profile: [
+    "editing/drafts",
+    "editing/review",
+    "editing/fields",
     "basics",
     "background",
     "preferences",

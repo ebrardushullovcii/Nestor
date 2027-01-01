@@ -7,17 +7,17 @@ import {
   createSearchPreferencesEditorValues,
   hasProfileDraftChanges,
   hasSearchPreferencesDraftChanges,
-} from "./profile-editor";
+} from "../profile-editor";
 import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
-} from "./profile-editor";
+} from "../profile-editor";
 import { buildCanonicalAwareProfilePayload } from "./profile-form-payload";
 import type {
   ProfileScreenFormInput,
   ProfileForm,
   PreferencesForm,
-} from "./profile-form-types";
+} from "../fields/profile-form-types";
 
 export function useProfileEditorForms(input: ProfileScreenFormInput) {
   // Rebuilt only when the saved values change, not on every render.

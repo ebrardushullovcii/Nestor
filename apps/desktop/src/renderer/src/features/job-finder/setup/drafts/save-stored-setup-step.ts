@@ -10,7 +10,7 @@ import { describeFailure } from "../../shared/notices/describe-failure";
 
 import { requestFirstSearch } from "../../shared/navigation/first-search";
 
-import { profileEdits } from "../../profile/editing/profile-edits";
+import { profileEdits } from "../../profile/editing/drafts/profile-edits";
 import {
   hasProfileEdits,
   nextSetupState,

@@ -5,8 +5,8 @@ import type {
 import {
   buildProfilePayload,
   createProfileEditorValues,
-} from "./profile-editor";
-import type { ProfileEditorValues } from "./profile-editor";
+} from "../profile-editor";
+import type { ProfileEditorValues } from "../profile-editor";
 import {
   mergeDirtyEditorValues,
   profileEditorDirtyFields,

@@ -7,7 +7,7 @@ import { ProfileSetupScreen } from "./profile-setup-screen";
 import { GuidedSetupSkeleton } from "../lists/status/route-skeleton";
 
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
-import { editorProfile } from "../profile/editing/profile-edits";
+import { editorProfile } from "../profile/editing/drafts/profile-edits";
 import { resumeGuidedSetup } from "../profile/setup/guided-setup";
 import { ProfileLeaveGuard } from "../profile/profile-leave-guard";
 import { useStoredProfile } from "../profile/use-stored-profile";

@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 
-import { buildCopilotStarterQuestion } from "../profile/editing/profile-copilot-prompts";
+import { buildCopilotStarterQuestion } from "../profile/editing/review/profile-copilot-prompts";
 
 import { ProfileSetupStepFooter } from "./step-editor/profile-setup-step-footer";
 

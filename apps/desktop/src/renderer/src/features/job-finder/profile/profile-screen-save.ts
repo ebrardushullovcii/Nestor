@@ -3,7 +3,7 @@ import {
   describeResumeIdentityOwnershipChoice,
   useResumeSourceNameForProfile,
 } from "@nestor/job-finder/resume-identity";
-import { useProfileAutosave } from "./editing/use-profile-autosave";
+import { useProfileAutosave } from "./editing/drafts/use-profile-autosave";
 import {
   buildProfilePayload,
   buildSearchPreferencesPayload,

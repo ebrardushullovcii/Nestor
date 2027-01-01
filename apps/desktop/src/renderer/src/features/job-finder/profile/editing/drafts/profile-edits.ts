@@ -1,4 +1,4 @@
-import { valueAtPath } from "../../shared/fields/value-at-path";
+import { valueAtPath } from "../../../shared/fields/value-at-path";
 import {
   CandidateProfileSchema,
   ProfileFieldsSchema,

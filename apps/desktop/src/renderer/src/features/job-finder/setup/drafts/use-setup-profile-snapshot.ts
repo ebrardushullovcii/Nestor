@@ -1,5 +1,5 @@
 import type { SyncTools } from "./use-setup-preferences-snapshot";
-import { buildOrderedContentFingerprint } from "../../profile/editing/use-profile-form-baselines";
+import { buildOrderedContentFingerprint } from "../../profile/editing/drafts/use-profile-form-baselines";
 import { useEffect, useRef, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type {
@@ -15,7 +15,7 @@ import {
   mergeDirtyEditorValues,
   conflictsWithDirtyEdit,
   profileEditorDirtyFields,
-} from "../../profile/editing/profile-dirty-editor-merge";
+} from "../../profile/editing/drafts/profile-dirty-editor-merge";
 
 export function useSetupProfileSnapshot(input: {
   profile: CandidateProfile;

@@ -14,7 +14,7 @@ import {
 } from "../../shared/fields/profile-form-primitives";
 import { ProfileRecordCard } from "./profile-record-card";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";
+import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
 import { joinProfileSummaryParts } from "./profile-record-display";
 import type { ProofBankProjectOption } from "./profile-proof-provenance";
 import {

@@ -28,7 +28,7 @@ import {
   buildProfileSaveStatus,
   ProfileScreenHeader,
 } from "./profile-screen-header";
-import { useProfileEditorAssistant } from "./editing/use-profile-editor-assistant";
+import { useProfileEditorAssistant } from "./editing/review/use-profile-editor-assistant";
 import {
   buildProfileSaveActions,
   useProfileDraftPersistence,

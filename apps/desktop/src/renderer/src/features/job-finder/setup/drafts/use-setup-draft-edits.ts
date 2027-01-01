@@ -1,4 +1,4 @@
-import { FIELD_ARRAY_ROOT_NAMES } from "../../profile/editing/use-profile-draft-signal";
+import { FIELD_ARRAY_ROOT_NAMES } from "../../profile/editing/drafts/use-profile-draft-signal";
 import { useCallback, useEffect, useRef } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type {

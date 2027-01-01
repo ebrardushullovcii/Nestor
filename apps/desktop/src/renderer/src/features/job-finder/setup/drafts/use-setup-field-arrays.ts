@@ -1,4 +1,4 @@
-import { wrapFieldArrayStructuralMutators } from "../../profile/editing/use-profile-draft-signal";
+import { wrapFieldArrayStructuralMutators } from "../../profile/editing/drafts/use-profile-draft-signal";
 import { useFieldArray, type Control } from "react-hook-form";
 import type { ProfileBackgroundArrays } from "../../profile/basics/profile-field-array-types";
 import type { ProfileEditorValues } from "../../profile/editing/profile-editor";

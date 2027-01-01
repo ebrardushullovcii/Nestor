@@ -7,7 +7,7 @@ import {
   resolveJobFinderRevealChromeMode,
   resolveJobFinderRevealClearancePx,
   revealBelowShellHeader,
-} from "../editing/job-finder-scroll-reveal";
+} from "../editing/fields/job-finder-scroll-reveal";
 
 const KEPT_RESUME_SENTENCE = /\s*Your current resume is unchanged\.\s*/u;
 

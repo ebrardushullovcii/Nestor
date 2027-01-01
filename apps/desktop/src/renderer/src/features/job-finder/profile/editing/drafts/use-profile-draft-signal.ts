@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import type { ProfileForm, PreferencesForm } from "./profile-form-types";
+import type { ProfileForm, PreferencesForm } from "../fields/profile-form-types";
 
 // Exact root names of every useFieldArray subscription this hook creates.
 // RHF re-publishes each root with a bare values payload whenever array state

@@ -3,7 +3,7 @@ import type {
   ResumeImportFieldCandidateSummary,
   CandidateProfile,
 } from "@nestor/contracts";
-import type { ProofBankEntryFormEntry } from "../../shared/job-finder-types";
+import type { ProofBankEntryFormEntry } from "../../../shared/job-finder-types";
 import {
   booleanToSelect,
   joinListInput,
@@ -13,8 +13,8 @@ import {
   toLanguageFormEntries,
   toLinkFormEntries,
   toProjectFormEntries,
-} from "../../shared/job-finder-utils";
-import { applyReviewCandidates } from "./profile-editor-review-candidates";
+} from "../../../shared/job-finder-utils";
+import { applyReviewCandidates } from "../review/profile-editor-review-candidates";
 import type { ProfileEditorValues } from "./profile-editor-types";
 
 function toProofBankFormEntries(

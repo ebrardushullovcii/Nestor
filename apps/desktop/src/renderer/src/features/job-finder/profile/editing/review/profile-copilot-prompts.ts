@@ -1,5 +1,5 @@
 import type { ProfileSetupState } from "@nestor/contracts";
-import type { ProfileSection } from "../profile-screen-progress";
+import type { ProfileSection } from "../../profile-screen-progress";
 
 const reviewSeverityRank = {
   critical: 0,

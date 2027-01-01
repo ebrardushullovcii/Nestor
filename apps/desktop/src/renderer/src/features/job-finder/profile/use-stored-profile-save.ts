@@ -5,7 +5,7 @@ import type {
   JobSearchPreferences,
   ProfileEditBatch,
 } from "@nestor/contracts";
-import { profileEdits } from "./editing/profile-edits";
+import { profileEdits } from "./editing/drafts/profile-edits";
 import type { Dispatch, SetStateAction } from "react";
 import type { ProfileWorkflow } from "./use-profile-workflow";
 import type {

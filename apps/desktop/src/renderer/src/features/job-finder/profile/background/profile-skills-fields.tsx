@@ -13,8 +13,8 @@ import {
 } from "../../shared/fields/profile-form-primitives";
 import { ProfileListEditor } from "./profile-list-editor";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { buildProfileCoreFieldId } from "../editing/profile-core-field-id";
-import { PROFILE_LATER_SECTION_CLASS } from "../editing/profile-core-field-id";
+import { buildProfileCoreFieldId } from "../editing/fields/profile-core-field-id";
+import { PROFILE_LATER_SECTION_CLASS } from "../editing/fields/profile-core-field-id";
 
 export function ProfileSkillsFields({
   setValue,

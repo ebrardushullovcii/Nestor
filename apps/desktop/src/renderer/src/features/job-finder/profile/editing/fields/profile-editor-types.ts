@@ -8,7 +8,7 @@ import type {
   LinkFormEntry,
   ProjectFormEntry,
   ProofBankEntryFormEntry,
-} from "../../shared/job-finder-types";
+} from "../../../shared/job-finder-types";
 
 export interface ProfileEditorValues {
   identity: {

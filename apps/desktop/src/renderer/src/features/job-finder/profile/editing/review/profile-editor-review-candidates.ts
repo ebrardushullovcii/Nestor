@@ -2,8 +2,8 @@ import type {
   CandidateProfile,
   ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
-import type { ExperienceFormEntry } from "../../shared/job-finder-types";
-import type { ProfileEditorValues } from "./profile-editor-types";
+import type { ExperienceFormEntry } from "../../../shared/job-finder-types";
+import type { ProfileEditorValues } from "../fields/profile-editor-types";
 import {
   mergeExperienceReviewCandidates,
   mergeEducationReviewCandidates,

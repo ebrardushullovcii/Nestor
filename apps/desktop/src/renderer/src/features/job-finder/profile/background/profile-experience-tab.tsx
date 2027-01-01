@@ -1,11 +1,11 @@
 import { Button } from "@renderer/components/ui/button";
 import { EmptyState } from "../../shared/notices/empty-state";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";
+import { useProfileAppendedRecordOpenSignal } from "../editing/fields/use-profile-appended-record-open-signal";
 import {
   buildExperienceFormFingerprint,
   getProfileFormRecordOrigin,
-} from "../editing/profile-editor-review-candidates";
+} from "../editing/review/profile-editor-review-candidates";
 import { useRevealedSuggestionRows } from "../resume/use-revealed-suggestion-rows";
 import type { ProfileExperienceTabProps } from "./profile-experience-types";
 import { renderProfileExperienceRow } from "./profile-experience-record";
