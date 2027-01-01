@@ -10,11 +10,11 @@ export {
   type PreferencesStore,
 } from "./profile/preferences-store";
 export { createJobSitesStore, type JobSitesStore } from "./job-sites/job-sites";
-export { createSourceAccessStore } from "./job-sites/source-access";
+export { createSourceAccessStore } from "./job-sites/search/source-access";
 export {
   createSearchSourcesStore,
   readPersistedJobSearchStatus,
-} from "./job-sites/search-sources";
+} from "./job-sites/search/search-sources";
 export { readInterviews } from "./tracker/interviews";
 export { createTrackerStore } from "./tracker/tracker";
 export { createSendRecordStore } from "./tracker/send-outcomes";
@@ -47,7 +47,7 @@ export {
 export {
   boardCheckTargets,
   type BoardCheckTarget,
-} from "./job-sites/board-checks";
+} from "./job-sites/search/board-checks";
 export { createReplyScheduleStore } from "./tracker/replies/board-schedule";
 export {
   isBoardTargetDue,
@@ -60,14 +60,14 @@ export {
 export { approveOriginalResumesForTests, seedTrackerDemo } from "./test-seeds";
 
 export { createProfileEditDraftStore } from "./profile/profile-edit-draft";
-export { createSendGuards, type SendGuards } from "./applications/send-guards";
+export { createSendGuards, type SendGuards } from "./applications/send-guards/send-guards";
 export { submissionOutcomeOrder } from "../application-authority/lineage";
 export {
   selectEffectiveSendOutcomes,
   type SendKeyPointerForSelection,
   type SendOutcomeForSelection,
-} from "./sends/send-outcome-selection";
-export { createPreparedFormsStore } from "./applications/prepared-forms";
+} from "./sends/ledger/send-outcome-selection";
+export { createPreparedFormsStore } from "./applications/preparation/prepared-forms";
 export { readProfileWithRevision } from "./profile-workspace/profile-workspace";
 export { createJobFinderRepository } from "./repository";
 export {
@@ -79,5 +79,5 @@ export {
   readEmployerRowsHoldingApply,
   readOpenEmployerNeedsYouRows,
 } from "./needs-you/employers/employer-needs-you-rows";
-export { markVerifiedOpen } from "./jobs/verified-open";
+export { markVerifiedOpen } from "./jobs/found/verified-open";
 export { readJobSubmissionDate } from "./status/submission-date";

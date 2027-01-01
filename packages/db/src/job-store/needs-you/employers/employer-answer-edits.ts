@@ -1,4 +1,4 @@
-import { NOT_ELIGIBILITY_CONFLICT_CONFIRM } from "../answers/answer-facts-snapshot";
+import { NOT_ELIGIBILITY_CONFLICT_CONFIRM } from "../answers/saved/answer-facts-snapshot";
 
 /**
  * The person's later word on an answer kept to one employer or role

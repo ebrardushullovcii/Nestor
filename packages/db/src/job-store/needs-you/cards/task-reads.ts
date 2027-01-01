@@ -8,7 +8,7 @@ import { NEEDS_YOU_ITEM_IS_OPEN_WORK } from "../../status/status";
 import type { JobStore } from "../../shared/store";
 import { type Task } from "./task";
 import { readNeedsYouWorkload } from "./workload";
-import { readSiteProfileSteps } from "../../job-sites/site-profile-steps";
+import { readSiteProfileSteps } from "../../job-sites/profiles/site-profile-steps";
 
 export function createTaskReads(context: {
   sql: JobStore["sql"];

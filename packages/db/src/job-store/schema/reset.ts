@@ -1,5 +1,5 @@
 import { jobStageValues } from "@nestor/contracts";
-import { markProofBankProvenanceBackfilled } from "./proof-bank-backfill";
+import { markProofBankProvenanceBackfilled } from "./migrations/proof-bank-backfill";
 import { JOB_STORE_SCHEMA } from "./schema";
 import { createProfileStore } from "../profile/profile-store";
 import { createPreferencesStore } from "../profile/preferences-store";
@@ -8,7 +8,7 @@ import {
   createActivityControlStore,
 } from "../shared/activity-control";
 import type { JobStore } from "../shared/store";
-import { reopenUnreadReceiptMisses } from "./application-migrations";
+import { reopenUnreadReceiptMisses } from "./migrations/application-migrations";
 
 /**
  * Reset everything: drops every table and makes it again, as in a new file,

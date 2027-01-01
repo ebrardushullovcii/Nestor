@@ -8,7 +8,7 @@ import { relatedChoices } from "../questions/related-choices";
 import { waitsOnItem } from "../cards/card-queries";
 import { type NeedsYouBulkDeps } from "./workbench-context";
 import type { createWorkbenchLinks } from "./workbench-links";
-import type { createEligibilityChoices } from "../answers/eligibility-choices";
+import type { createEligibilityChoices } from "../answers/group/eligibility-choices";
 import type { createAnswerProgress } from "../cards/answer-progress";
 import { readTriage } from "../cards/triage-reads";
 import { buildTriageItems } from "../cards/triage-items";

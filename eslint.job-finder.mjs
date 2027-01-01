@@ -35,8 +35,8 @@ export const jobFinderLintConfigs = [
     ignores: [
       "**/*.test.ts",
       `${SAVED_DATA}/test-seeds.ts`,
-      `${SAVED_DATA}/schema/added-columns.ts`,
-      `${SAVED_DATA}/schema/application-schema.ts`,
+      `${SAVED_DATA}/schema/tables/added-columns.ts`,
+      `${SAVED_DATA}/schema/tables/application-schema.ts`,
     ],
     rules: {
       "max-lines": size(400),

@@ -7,7 +7,7 @@ import type { JobStore } from "../../shared/store";
 import type { createJournal } from "./journal";
 import { type NeedsYouBulkDeps } from "./workbench-context";
 import type { createWorkbenchTriage } from "./workbench-triage";
-import type { createAnswerJournal } from "../answers/answer-journal";
+import type { createAnswerJournal } from "../answers/saved/answer-journal";
 export function createClosedItems(context: {
   store: JobStore;
   triage: ReturnType<typeof createWorkbenchTriage>["triage"];

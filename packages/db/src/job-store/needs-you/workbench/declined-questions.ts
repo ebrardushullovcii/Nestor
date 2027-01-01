@@ -4,7 +4,7 @@ import {
   type NeedsYouTriageCommandInput,
   type NeedsYouTriageCommandOutput,
 } from "@nestor/contracts";
-import { advanceApplicationFacts } from "../answers/answer-recheck";
+import { advanceApplicationFacts } from "../answers/reuse/answer-recheck";
 import { createProfileStore } from "../../profile/profile-store";
 import type { JobStore } from "../../shared/store";
 import type { Task } from "../cards/task";
@@ -17,10 +17,10 @@ import {
   DECLINED_FACT_PREFIX,
   DECLINED_FACT_RULE,
 } from "./workbench-context";
-import type { createAnswerReuseTargets } from "../answers/answer-reuse-targets";
-import type { createAnswerJournal } from "../answers/answer-journal";
+import type { createAnswerReuseTargets } from "../answers/reuse/answer-reuse-targets";
+import type { createAnswerJournal } from "../answers/saved/answer-journal";
 import type { Journal } from "./journal";
-import { ensureFactsSnapshot } from "../answers/answer-facts-snapshot";
+import { ensureFactsSnapshot } from "../answers/saved/answer-facts-snapshot";
 export function createDeclinedQuestions(context: {
   store: JobStore;
   deps: NeedsYouBulkDeps;

@@ -10,7 +10,7 @@ import {
   type TriageStage,
   NESTOR_REQUEST_REJECTED_MESSAGE,
 } from "@nestor/contracts";
-import { STILL_FROM_MOVE } from "../jobs/job-moves";
+import { STILL_FROM_MOVE } from "../jobs/list/job-moves";
 import { resumeStatusDetail } from "../resumes/resume-row";
 import { modelWaitFor } from "../status/application-model-waits";
 import { fixedPlan } from "../shared/statements";

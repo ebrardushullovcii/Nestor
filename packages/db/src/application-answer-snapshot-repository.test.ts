@@ -12,7 +12,7 @@ import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { resetJobStore } from "./job-store/job-store";
-import { createSendGuards } from "./job-store/applications/send-guards";
+import { createSendGuards } from "./job-store/applications/send-guards/send-guards";
 import { openJobStore } from "./job-store/open-job-store";
 
 function createSnapshot(

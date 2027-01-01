@@ -6,7 +6,7 @@ import {
   type TrackerFilterStatus,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
-import { jobTextFilterSql } from "../jobs/job-text-query";
+import { jobTextFilterSql } from "../jobs/list/job-text-query";
 import { APPLICATION_REASON_SQL, laneOfReasonSql } from "../status/status";
 
 /** A tracker status (alias `t`) that is not yet a sent stage. */

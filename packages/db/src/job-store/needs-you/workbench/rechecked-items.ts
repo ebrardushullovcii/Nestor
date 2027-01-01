@@ -4,7 +4,7 @@ import {
   type NeedsYouTriageCommandInput,
   type NeedsYouTriageCommandOutput,
 } from "@nestor/contracts";
-import { applicationsDueForRecheck } from "../answers/answer-recheck";
+import { applicationsDueForRecheck } from "../answers/reuse/answer-recheck";
 import type { JobStore } from "../../shared/store";
 import type { Task } from "../cards/task";
 import type { createJournal } from "./journal";
@@ -14,9 +14,9 @@ import {
   perApplicationTask,
 } from "../cards/card-queries";
 import { type NeedsYouBulkDeps } from "./workbench-context";
-import type { createAnswerJournal } from "../answers/answer-journal";
+import type { createAnswerJournal } from "../answers/saved/answer-journal";
 import type { createWorkbenchLinks } from "./workbench-links";
-import type { createAnswerRechecks } from "../answers/answer-rechecks";
+import type { createAnswerRechecks } from "../answers/reuse/answer-rechecks";
 export function createRecheckedItems(context: {
   store: JobStore;
   sql: JobStore["sql"];

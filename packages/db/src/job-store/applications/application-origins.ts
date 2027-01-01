@@ -1,4 +1,4 @@
-import type { ApplicationContext } from "./application-context";
+import type { ApplicationContext } from "./preparation/application-context";
 export function applicationOrigins(context: Pick<ApplicationContext, "sql">) {
   const { sql } = context;
   return {

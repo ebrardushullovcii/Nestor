@@ -6,7 +6,7 @@ import {
   type AnswerNeedsYouResult,
 } from "@nestor/contracts";
 import type { JobStore } from "../../shared/store";
-import { validateAnswer } from "./question-format";
+import { validateAnswer } from "./reuse/question-format";
 import type { createTaskReads } from "../cards/task-reads";
 
 export function createQuestionAnswer(context: {

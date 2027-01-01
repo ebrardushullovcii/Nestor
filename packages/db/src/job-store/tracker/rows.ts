@@ -18,7 +18,7 @@ import {
   type TrackerStatusCounts,
   type TrackerSelectionInput,
 } from "@nestor/contracts";
-import { applicationSendReviews } from "../sends/application-send-review";
+import { applicationSendReviews } from "../sends/records/application-send-review";
 import { modelWaitFor } from "../status/application-model-waits";
 import { fixedPlan } from "../shared/statements";
 import {

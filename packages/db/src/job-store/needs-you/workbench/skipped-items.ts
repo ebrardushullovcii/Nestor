@@ -11,7 +11,7 @@ import {
   type NeedsYouBulkDeps,
   SKIPPED_IN_NEEDS_YOU,
 } from "./workbench-context";
-import type { createAnswerJournal } from "../answers/answer-journal";
+import type { createAnswerJournal } from "../answers/saved/answer-journal";
 export function createSkippedItems(context: {
   store: JobStore;
   sql: JobStore["sql"];

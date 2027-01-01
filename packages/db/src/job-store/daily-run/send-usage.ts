@@ -6,7 +6,7 @@ import type { JobStore } from "../shared/store";
 import {
   effectiveLedgerOutcomes,
   parseCanonicalJobId,
-} from "../sends/effective-ledger-outcomes";
+} from "../sends/ledger/effective-ledger-outcomes";
 
 const HELD_RANK: Record<keyof DailyRunHeldSlots, number> = {
   uncertain: 3,
