@@ -10,7 +10,7 @@ import {
 } from "../session-state/session-host-state";
 import { hashArguments } from "../session-state/session-operation-identity";
 import { type AssistantHostPorts } from "./tool-contracts";
-import type { toConversationTool, AssistantTurnSession } from "./tool-kit";
+import type { toConversationTool } from "./tool-kit";
 import {
   AssistantToolError,
   readPageCharacters,

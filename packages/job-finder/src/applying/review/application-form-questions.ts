@@ -178,8 +178,6 @@ export function describeFormQuestion(
   };
 }
 
-export { describeSavedFormAnswer } from "./application-form-questions";
-
 export function toKnownFormAnswer(
   input: {
     id: string;
@@ -264,9 +262,6 @@ function describeLegacyQuestionInput(
             : "text";
   return { input, yesNo };
 }
-
-export const digest = (value: string) =>
-  createHash("sha256").update(value).digest("hex").slice(0, 24);
 
 export function describeSavedFormAnswer(
   prompt: string,

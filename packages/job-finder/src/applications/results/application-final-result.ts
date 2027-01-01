@@ -136,7 +136,7 @@ export function readApplicationFinalResult(
   };
 }
 
-export function collectApplicationFinalQuestions(state: {
+function collectApplicationFinalQuestions(state: {
   prepared: NonNullable<
     ReturnType<typeof resolveApplicationSendReview>
   >["prepared"];

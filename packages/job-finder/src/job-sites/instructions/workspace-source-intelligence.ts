@@ -354,7 +354,7 @@ function rankCollectionMethods({
 const LISTING_MARKER_PATTERN =
   /\b(?:card|cards|listing|listings|result list|results|pagination|load more|infinite scroll|detail (?:page|frame|view)|job (?:link|row|item|card))\b/iu;
 
-export function collectListingMarkers(
+function collectListingMarkers(
   input: BuildSourceIntelligenceInput,
   orderedAttempts: readonly SourceDebugWorkerAttempt[],
   stableControlNames: readonly string[],

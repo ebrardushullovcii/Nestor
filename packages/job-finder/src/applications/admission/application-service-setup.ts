@@ -156,7 +156,7 @@ export function createApplicationServiceSetup(
   };
 }
 
-export function createActiveApplicationSites({
+function createActiveApplicationSites({
   activeRunState,
   checkingUncertainSiteKeys,
   wake,
@@ -200,7 +200,7 @@ export function createActiveApplicationSites({
   return { occupiedSiteKeys, updateActiveSiteKey, updateUncertainCheckSiteKey };
 }
 
-export function createApplicationRunMode({
+function createApplicationRunMode({
   applications,
   deps,
 }: {
@@ -226,7 +226,7 @@ export function createApplicationRunMode({
   return { modeFor };
 }
 
-export function createApplicationModelWait({
+function createApplicationModelWait({
   applications,
 }: {
   applications: ApplicationStore;
@@ -259,7 +259,7 @@ export function createApplicationModelWait({
   return { observeModelWait };
 }
 
-export function createWaitingApplicationWatchPlan() {
+function createWaitingApplicationWatchPlan() {
   /** When each waiting page is read next, and until when it is read closely. */
   const watchPlan = new Map<number, { next: number; closeUntil: number }>();
   const watchClosely = (id: number) =>
