@@ -3,7 +3,10 @@ import {
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
 } from "@nestor/browser-agent";
-import { normalizeFormQuestionPrompt } from "@nestor/contracts";
+import {
+  normalizeFormQuestionPrompt,
+  type RememberFormAnswerInput,
+} from "@nestor/contracts";
 import { explicitApplicationCountry } from "@nestor/browser-agent";
 import {
   inferAdministrativeAreaCountry,
@@ -175,7 +178,7 @@ export function describeFormQuestion(
   };
 }
 
-export { describeSavedFormAnswer } from "./saved-form-answer";
+export { describeSavedFormAnswer } from "./application-form-questions";
 
 export function toKnownFormAnswer(
   input: {
@@ -260,4 +263,29 @@ function describeLegacyQuestionInput(
               : "choice"
             : "text";
   return { input, yesNo };
+}
+
+export const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex").slice(0, 24);
+
+export function describeSavedFormAnswer(
+  prompt: string,
+  answer: string,
+): Pick<RememberFormAnswerInput, "key" | "input" | "options" | "answer"> {
+  const input = /^(?:yes|no)$/iu.test(answer)
+    ? "boolean"
+    : /^[-+]?\d+(?:\.\d+)?$/u.test(answer)
+      ? "number"
+      : "text";
+  return {
+    key: `question:${digest(`${normalizeFormQuestionPrompt(prompt)}|${input}|`)}`,
+    input,
+    options: [],
+    answer:
+      input === "boolean"
+        ? answer.toLowerCase() === "yes"
+          ? "Yes"
+          : "No"
+        : answer,
+  };
 }
