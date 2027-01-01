@@ -42,6 +42,8 @@ interface ImportStepProps {
   latestResumeImportRun: ResumeImportRun | null;
   resumeImportProgress: ResumeImportProgressEvent | null;
   onContinueToProfile: () => void;
+  /** On to Basics without a resume. */
+  onEnterDetails: () => void;
   onImportResume: () => void;
   profile: CandidateProfile;
 }
@@ -336,6 +338,16 @@ export function ProfileSetupImportStep(props: ImportStepProps) {
               ? "Replace resume"
               : "Import resume"}
           </Button>
+          {hasSavedResumeFile ? null : (
+            <Button
+              disabled={props.isImportResumePending}
+              onClick={props.onEnterDetails}
+              type="button"
+              variant="soft"
+            >
+              Enter details myself
+            </Button>
+          )}
           <Button
             onClick={props.onContinueToProfile}
             type="button"

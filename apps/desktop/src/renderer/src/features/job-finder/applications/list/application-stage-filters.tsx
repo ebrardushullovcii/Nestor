@@ -4,14 +4,18 @@ import type {
 } from "@nestor/contracts";
 import { CountFigure } from "../../lists";
 import { PageTabs } from "../../shared/layout/page-tabs";
-import { countGroup, STAGE_GROUPS } from "../../application-detail/tracking/tracker-format";
+import {
+  countGroup,
+  STAGE_GROUPS,
+} from "../../application-detail/tracking/tracker-format";
 import { NO_FILTER } from "./application-list-filter";
 import type { useApplicationsView } from "./application-view-preferences";
 
 export const APPLICATION_STAGE_SECTIONS = [
   {
     id: "tab-not-sent",
-    label: "Not sent",
+    // Not "Not sent": that is the group of ended attempts inside it.
+    label: "Before sending",
     groups: ["ready", "needs_you", "not_sent"],
   },
   {

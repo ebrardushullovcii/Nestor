@@ -46,7 +46,6 @@ import {
   removeRunDir,
 } from "./disk-use.mjs";
 import {
-  DOGFOOD_AREA_IDS,
   POPULATED_AREA_IDS,
   formatDogfoodAreasList,
   getInScopeInvariantIds,

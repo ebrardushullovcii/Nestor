@@ -14,6 +14,7 @@ import {
   endedLabelOf,
   canApplyToJob,
   shortlistedBadge,
+  waitsOnAnswersLabel,
   LEVEL_HINT,
   LEVEL_LABEL,
 } from "../../shared/resume/resume-format";
@@ -124,10 +125,7 @@ function describeShortlistedRowMeta(
   showStatus: boolean,
   pinnedLink: boolean | undefined,
 ) {
-  const blockedCount = row.employerNeedsYou?.openTaskCount ?? 0;
-  const waitsOnAnswers = blockedCount
-    ? `Waits on ${blockedCount.toLocaleString()} answer${blockedCount === 1 ? "" : "s"}`
-    : null;
+  const waitsOnAnswers = waitsOnAnswersLabel(row.employerNeedsYou);
   const employerBlockerLabel = waitsOnAnswers
     ? `${waitsOnAnswers} in Needs you`
     : null;

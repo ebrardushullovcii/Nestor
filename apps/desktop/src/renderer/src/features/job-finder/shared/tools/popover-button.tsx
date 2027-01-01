@@ -11,7 +11,6 @@ import {
 
 import { Button } from "@renderer/components/ui/button";
 import { Popover } from "@renderer/components/ui/popover";
-import { cn } from "@renderer/lib/cn";
 import { useMenuDismiss } from "./action-menu";
 import { useBoundedFloatingSurface } from "../layout/bounded-floating-surface";
 import { useEffectWhileKeptRouteShown } from "../layout/kept-route-visibility";
@@ -36,7 +35,6 @@ export function PopoverButton(props: {
   /** About how tall the panel gets, so it opens where it fits. */
   height?: number;
   className?: string;
-  panelClassName?: string;
   disabled?: boolean;
   ref?: Ref<HTMLButtonElement>;
   /** Extra attributes for the button, for example a `data-*` hook. */
@@ -120,7 +118,7 @@ export function PopoverButton(props: {
       </Button>
       {placement ? (
         <Popover
-          className={cn("grid gap-4 p-4", props.panelClassName)}
+          className="scroll-edge-shadow p-4 [--scroll-edge-inset:1rem]"
           id={panelId}
           label={props.label}
           onPointerDownCapture={() => {
@@ -131,9 +129,11 @@ export function PopoverButton(props: {
           ref={panel}
           tabIndex={-1}
         >
-          {typeof props.panel === "function"
-            ? props.panel(() => close(true))
-            : props.panel}
+          <div className="grid gap-4">
+            {typeof props.panel === "function"
+              ? props.panel(() => close(true))
+              : props.panel}
+          </div>
         </Popover>
       ) : null}
     </>

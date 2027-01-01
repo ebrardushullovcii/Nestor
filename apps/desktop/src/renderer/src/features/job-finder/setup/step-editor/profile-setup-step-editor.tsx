@@ -96,6 +96,7 @@ export function ProfileSetupStepEditor(props: {
           latestResumeImportRun={props.latestResumeImportRun}
           resumeImportProgress={props.resumeImportProgress}
           onContinueToProfile={props.onContinueToProfile}
+          onEnterDetails={() => props.onSaveAndGoToStep("essentials")}
           onImportResume={props.onImportResume}
           profile={props.profile}
         />

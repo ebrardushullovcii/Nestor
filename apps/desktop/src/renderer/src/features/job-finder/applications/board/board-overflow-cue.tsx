@@ -49,9 +49,9 @@ export function BoardOverflowCue() {
   return (
     <div
       aria-hidden
-      // Wide enough that a clipped column fades out well before its cut
-      // edge, with a chevron saying the board scrolls sideways.
-      className={`pointer-events-none absolute inset-y-0 right-0 flex w-24 items-center justify-end bg-linear-to-l from-background via-background/85 to-transparent pr-2 text-foreground-muted transition-opacity duration-(--duration-fast) ${more ? "opacity-100" : "opacity-0"}`}
+      // Solid behind the chevron, so no half-readable words show around it,
+      // then wide enough that a clipped column fades out before its cut edge.
+      className={`pointer-events-none absolute inset-y-0 right-0 flex w-24 items-center justify-end bg-linear-to-l from-background from-50% to-transparent pr-2 text-foreground-muted transition-opacity duration-(--duration-fast) ${more ? "opacity-100" : "opacity-0"}`}
       data-board-overflow-cue={more || undefined}
       ref={ref}
     >
