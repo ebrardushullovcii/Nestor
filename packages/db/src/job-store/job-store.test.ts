@@ -19,10 +19,10 @@ import { createJobSitesStore } from "./job-sites/job-sites";
 import type { JobStore } from "./shared/store";
 import { normalizeUrl } from "./postings/urls";
 import { openJobStore } from "./open-job-store";
-import { toTextMatch } from "./jobs/job-text-query";
-import { toWorkModeMask } from "./jobs/job-list-filter";
-import { getJob } from "./jobs/job-detail";
-import { belowFloorSql, jobCountSql, jobPageSql } from "./jobs/job-list-sql";
+import { toTextMatch } from "./jobs/list/job-text-query";
+import { toWorkModeMask } from "./jobs/list/job-list-filter";
+import { getJob } from "./jobs/list/job-detail";
+import { belowFloorSql, jobCountSql, jobPageSql } from "./jobs/list/job-list-sql";
 
 function found(n: number, overrides: Partial<FoundJob> = {}): FoundJob {
   return {

@@ -1,6 +1,6 @@
 import { type ShortlistStatus } from "@nestor/contracts";
 import { fixedPlan } from "../shared/statements";
-import { toFilterSql } from "../jobs/job-list-filter";
+import { toFilterSql } from "../jobs/list/job-list-filter";
 import {
   CAN_APPLY_TO_SELECTION,
   SHORTLIST_STATUS,

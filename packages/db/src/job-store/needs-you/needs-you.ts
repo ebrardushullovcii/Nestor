@@ -1,6 +1,6 @@
 import { createRowUndo } from "../shared/row-undo";
 import { createPriorRoleDecisions } from "./employers/prior-role-decisions";
-import { createWaitAgain } from "./questions/wait-again";
+import { createWaitAgain } from "./questions/requests/wait-again";
 import { createNeedsYouBulk } from "./workbench/workbench";
 import type { JobStore } from "../shared/store";
 import { inputOf, toTask } from "./cards/task";
@@ -9,34 +9,39 @@ import {
   sameFormat,
   compatibleYesNoQuestion,
   validateAnswer,
-} from "./questions/question-format";
+} from "./questions/reuse/question-format";
 import { splitLegacyApplicationAccess } from "./cards/access-migration";
-import type { AnswerChangeState } from "./answers/answer-change-state";
-import { createCorrectedAnswers } from "./answers/corrected-answers";
+
 import { createTaskReads } from "./cards/task-reads";
-import { createAnswerRecordReads } from "./answers/answer-record-reads";
-import { createQuestionLinks } from "./questions/question-links";
-import { createQuestionConsolidation } from "./questions/question-consolidation";
+import { createAnswerRecordReads } from "./answers/saved/answer-record-reads";
+import { createQuestionLinks } from "./questions/reuse/question-links";
+import { createQuestionConsolidation } from "./questions/reuse/question-consolidation";
 import { createQuestionResolution } from "./questions/question-resolution";
-import { createAnswerRecords } from "./answers/answer-records";
-import { createWaitingTarget } from "./questions/waiting-target";
+import { createAnswerRecords } from "./answers/saved/answer-records";
+import { createWaitingTarget } from "./questions/requests/waiting-target";
 import { createQuestionEmployers } from "./questions/question-employers";
-import { createExactQuestionReuse } from "./questions/exact-question-reuse";
-import { createApplicationQuestions } from "./questions/application-questions";
-import { createFactQuestionLifecycle } from "./questions/fact-question-lifecycle";
-import { createRememberedAnswer } from "./questions/remembered-answer";
+import { createExactQuestionReuse } from "./questions/reuse/exact-question-reuse";
+import { createApplicationQuestions } from "./questions/requests/application-questions";
+import { createFactQuestionLifecycle } from "./questions/requests/fact-question-lifecycle";
+import { createRememberedAnswer } from "./questions/reuse/remembered-answer";
 import { createQuestionDetails } from "./questions/question-details";
-import { createSavedAnswerQueries } from "./answers/saved-answer-queries";
+import { createSavedAnswerQueries } from "./answers/saved/saved-answer-queries";
 import { createTaskSelection } from "./cards/task-selection";
-import { createSavedAnswerEdits } from "./answers/saved-answer-edits";
+import {
+  createSavedAnswerEdits,
+  createCorrectedAnswers,
+} from "./answers/saved/saved-answer-edits";
 import { createQuestionAnswers } from "./questions/question-answers";
-import { createQuestionReuseReview } from "./questions/question-reuse-review";
-import { createQuestionRequest } from "./questions/question-request";
+import { createQuestionReuseReview } from "./questions/reuse/question-reuse-review";
+import { createQuestionRequest } from "./questions/requests/question-request";
 import { createQuestionAnswer } from "./questions/question-answer";
-import { createAccessQuestions } from "./questions/access-questions";
-import { createApplicationFieldAnswers } from "./questions/application-field-answers";
+import { createAccessQuestions } from "./questions/requests/access-questions";
+import { createApplicationFieldAnswers } from "./questions/requests/application-field-answers";
 import { createEmployerAnswerRecall } from "./employers/employer-answer-recall";
-import { createSavedAnswerUndo } from "./answers/saved-answer-undo";
+import {
+  createSavedAnswerUndo,
+  type AnswerChangeState,
+} from "./answers/saved/saved-answer-undo";
 const notifySavedAnswers = (store: JobStore) =>
   store.notify({
     cause: "saved_answers",

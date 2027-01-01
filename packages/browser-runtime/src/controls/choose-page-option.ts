@@ -9,17 +9,24 @@ import { controlResultState } from "./control-result-state";
 import { watchControlRequests } from "./control-requests";
 import { watchPageSelfLimits } from "../pacing/self-limit-page";
 import { normalizeOptionLabel } from "./choose-option/labels";
-import { type ListReport, uncertain } from "./choose-option/results";
-import { OPTION_ROW_SELECTOR } from "./choose-option/option-readers";
-import { LIST_MARK, type ListState, readList } from "./choose-option/read-list";
-import { attribute } from "./choose-option/picker-facts";
-import { closeList } from "./choose-option/close-list";
-import { boundList } from "./choose-option/open-list";
-import { chooseNativeOption } from "./choose-option/native-option";
+import {
+  type ListReport,
+  uncertain,
+} from "./choose-option/option-choice-results";
+import { OPTION_ROW_SELECTOR } from "./choose-option/list-state/option-readers";
+import {
+  LIST_MARK,
+  type ListState,
+  readList,
+} from "./choose-option/list-state/read-list";
+import { attribute } from "./choose-option/list-state/picker-facts";
+import { closeList } from "./choose-option/list-state/close-list";
+import { boundList } from "./choose-option/list-state/open-list";
+import { chooseNativeOption } from "./choose-option/selection/native-option";
 import {
   verifyCustomCommittedOption,
   chooseCustomOption,
-} from "./choose-option/custom-option";
+} from "./choose-option/selection/custom-option";
 import { buildListsBeforeFromFacts } from "./picker-state/picker-facts";
 import { resolveBoundLocatorFromFacts } from "./picker-state/bound-list";
 import { inspectPickerBeforeAction } from "./picker-state/before-open";

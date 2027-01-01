@@ -3,7 +3,7 @@ import {
   type NeedsYouTriageCommandInput,
   type NeedsYouTriageCommandOutput,
 } from "@nestor/contracts";
-import { advanceApplicationFacts } from "../answers/answer-recheck";
+import { advanceApplicationFacts } from "../answers/reuse/answer-recheck";
 import type { JobStore } from "../../shared/store";
 import type { createJournal } from "./journal";
 import { type NeedsYouBulkDeps } from "./workbench-context";

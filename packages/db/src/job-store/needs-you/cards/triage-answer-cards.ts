@@ -7,7 +7,7 @@ import {
   type NeedsYouTriageItem,
   type ProfileAnswerTarget,
 } from "@nestor/contracts";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import {
   namedEmployersInPrompt,
   sanitizePromptForCompanies,
@@ -23,6 +23,7 @@ import {
 import { type NeedsYouBulkDeps } from "../workbench/workbench-context";
 import type { readTriage } from "./triage-reads";
 import type { buildTriageItems } from "./triage-items";
+
 /** The Profile field the asking model named for this fact, when the card's input can fill it. */
 function suggestedProfileTarget(
   active: readonly Task[],

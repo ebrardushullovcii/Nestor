@@ -1,3 +1,5 @@
+import type { JobStore } from "../shared/store";
+
 export const STOPPED_WITHOUT_RECORDED_REASON =
   "Stopped before submitting (reason not recorded in earlier build).";
 
@@ -26,3 +28,16 @@ export const RECEIPT_CHECK_AT = `CASE WHEN ${RECEIPT_CHECK_PENDING} THEN (
   SELECT check_at FROM application_receipt_checks
   WHERE application_id = a.id AND attempt = a.attempt AND interruption IS NULL
 ) END`;
+
+/** Read submission evidence without initializing the application workflow. */
+export function readJobSubmissionDate(
+  store: JobStore,
+  jobId: number,
+): string | null {
+  const row = store
+    .sql("SELECT submitted_at FROM applications WHERE job_id=?")
+    .get(jobId);
+  return typeof row?.submitted_at === "number"
+    ? new Date(row.submitted_at).toISOString()
+    : null;
+}

@@ -13,7 +13,7 @@ import {
   rankCompanies,
 } from "./card-queries";
 import { type NeedsYouBulkDeps } from "../workbench/workbench-context";
-import type { createEligibilityChoices } from "../answers/eligibility-choices";
+import type { createEligibilityChoices } from "../answers/group/eligibility-choices";
 import type { readTriage } from "./triage-reads";
 // A shared answer can have different wording and options on each form.
 // Keep the actual question with its roles, without judging equivalence.

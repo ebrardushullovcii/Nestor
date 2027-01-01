@@ -1,4 +1,5 @@
 import { URL as NodeURL } from "node:url";
+import { normalizeText } from "./normalize-text";
 
 const UUID_DASHED_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -133,13 +134,6 @@ const UNSTATED_EMPLOYERS = new Set([
   "company not stated",
   "company not stated on card",
 ]);
-
-function normalizeText(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}+#]+/gu, " ")
-    .trim();
-}
 
 function isCalendarDate(year: number, month: number, day: number): boolean {
   return (

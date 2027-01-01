@@ -1,7 +1,7 @@
 import type { DailyRunReport } from "@nestor/contracts";
 import type { createDailyPreparation } from "./preparation";
 import type { JobStore } from "../shared/store";
-import { toIso } from "../shared/to-iso";
+import { toIso } from "../shared/dates";
 import { type CycleRow, toCycle } from "./records";
 
 /** What a day's run did, for its report. */

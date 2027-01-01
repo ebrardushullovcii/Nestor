@@ -15,18 +15,27 @@ import type { SiteIconCache } from "./embedded/site-icon-cache";
 import {
   IDLE_AUTOMATION_CLOSE_MS,
   IdleAutomationTeardown,
-} from "./embedded/idle-automation-teardown";
-import { type ActivityHooks, BrowserState } from "./embedded/state";
-import { onStateChanged, getState } from "./embedded/published-state";
+} from "./embedded/automation/idle-automation-teardown";
+import {
+  type ActivityHooks,
+  BrowserState,
+} from "./embedded/embedded-browser-state";
+import { onStateChanged, getState } from "./embedded/window/published-state";
 import {
   isApplicationPageHeldByPerson,
   ownerHasSendEvidence,
   getApplicationTabIds,
   isApplicationTab,
-} from "./embedded/tab-facts";
-import { openTabCount, workingTabCount } from "./embedded/tab-counts";
-import { setApplicationHandoff, requestAttention } from "./embedded/attention";
-import { setApplicationTabLabel } from "./embedded/tab-labels";
+} from "./embedded/tab-management/tab-facts";
+import {
+  openTabCount,
+  workingTabCount,
+} from "./embedded/tab-management/tab-counts";
+import {
+  setApplicationHandoff,
+  requestAttention,
+} from "./embedded/window/attention";
+import { setApplicationTabLabel } from "./embedded/tab-management/tab-labels";
 import {
   passwords,
   clearSavedPasswords,
@@ -39,48 +48,51 @@ import {
   resolveAccountCredential,
 } from "./embedded/password-access";
 import { getSession, watchSiteIcons } from "./embedded/session";
-import { readTab } from "./embedded/read-tab";
+import { readTab } from "./embedded/tab-management/read-tab";
 import {
   setPreparedFormReclaimer,
   setPreparedFormPersister,
   setApplicationTabsClosedHandler,
   captureNativePreparedForm,
-} from "./embedded/prepared-form-saves";
-import { ownsRenderer, captureActivePage } from "./embedded/page-placement";
-import { markFinishedTabs } from "./embedded/close-page";
-import { setViewport } from "./embedded/presentation";
+} from "./embedded/application-forms/prepared-form-saves";
+import {
+  ownsRenderer,
+  captureActivePage,
+} from "./embedded/window/page-placement";
+import { markFinishedTabs } from "./embedded/page-lifecycle/close-page";
+import { setViewport } from "./embedded/window/presentation";
 import {
   onApplicationSendPressed,
   noteSourceAccess,
   noteSent,
-} from "./embedded/send-notices";
-import { reduceWaitingFormMemory } from "./embedded/waiting-memory";
+} from "./embedded/application-forms/send-notices";
+import { reduceWaitingFormMemory } from "./embedded/application-forms/waiting-memory";
 import { getWaitingFormMemory } from "./embedded/waiting-memory/read-memory";
 import {
   setLiveWaitingPageLimit,
   markPreparedForm,
   hasAutomationTabCapacity,
-} from "./embedded/live-waiting-limit";
+} from "./embedded/tab-management/live-waiting-limit";
 import {
   lendTab,
   endLoan,
   isApplicationPageLent,
   isTabLent,
   revokeLoan,
-} from "./embedded/lent-tabs";
+} from "./embedded/tab-management/lent-tabs";
 import {
   setActivityHooks,
   syncActivityPaused,
   isClosedByPerson,
   clearPersonPause,
-} from "./embedded/pausing";
+} from "./embedded/automation/pausing";
 import {
   attachWindow,
   canIdleCloseAutomationSession,
   releaseAutomationSession,
   close,
-} from "./embedded/closing";
-import { command } from "./embedded/commands";
+} from "./embedded/page-lifecycle/closing";
+import { command } from "./embedded/embedded-browser-commands";
 import { getOpenBrowser, connect, waitUntilReady } from "./embedded/connection";
 import {
   ensureApplicationPageOpenForPerson,
@@ -88,7 +100,7 @@ import {
   completeOwnedTabReclaim,
   transferOwnedTabs,
   releaseOwnedTabs,
-} from "./embedded/tab-ownership";
+} from "./embedded/tab-management/tab-ownership";
 import {
   showTab,
   parkTab,
@@ -97,24 +109,24 @@ import {
   sourceHandoffTab,
   claimApplicationHandoff,
   closeParkedTab,
-} from "./embedded/parked-tabs";
+} from "./embedded/tab-management/parked-tabs";
 import {
   readApplicationPageWithPerson,
   applicationPageWithPerson,
   retainedApplicationTab,
   focusRetainedApplicationPage,
-} from "./embedded/application-pages";
+} from "./embedded/application-forms/application-pages";
 import {
   identifyAutomationPage,
   capturePageForTrace,
   ownedApplicationPage,
-} from "./embedded/automation-pages";
+} from "./embedded/automation/automation-pages";
 import {
   type AutomationRunOptions,
   type ClaimAutomationPage,
   type ClaimedAutomationTabs,
   runAutomation,
-} from "./embedded/run-automation";
+} from "./embedded/automation/run-automation";
 
 export { IDLE_AUTOMATION_CLOSE_MS };
 

@@ -2,8 +2,8 @@ import { TRACKER_STATUS_LABEL, type TrackerStatus } from "@nestor/contracts";
 import { randomUUID } from "node:crypto";
 import type { createRowUndo } from "../shared/row-undo";
 import type { JobStore } from "../shared/store";
-import { DAY_MS } from "../shared/day";
 import type { createTrackerNotices } from "./notices";
+import { DAY_MS } from "../shared/dates";
 
 /** Moves applications between statuses. */
 export function createTrackerStatusWrites(

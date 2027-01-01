@@ -4,11 +4,11 @@ import {
 } from "@nestor/contracts";
 import type { JobStore } from "../shared/store";
 import { queryCombinedWindowTotals } from "./ai-usage-totals";
-import { DAY_MS } from "../shared/day";
 import {
   buildStageBreakdown,
   queryWindowBreakdowns,
 } from "./ai-usage-breakdowns";
+import { DAY_MS } from "../shared/dates";
 
 interface CachedAiUsageSummary {
   revision: string;

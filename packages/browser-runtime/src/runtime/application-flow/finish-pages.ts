@@ -1,6 +1,6 @@
 import type { ApplyExecutionResult } from "@nestor/contracts";
 
-import { releaseApplicationPage } from "../prepared-pages";
+import { releaseApplicationPage } from "../application-pages/prepared-pages";
 import type { ApplicationFlowRun } from "./flow-run";
 import { closeTaskAuxiliaryTabs } from "../../task-tabs/task-pages";
 

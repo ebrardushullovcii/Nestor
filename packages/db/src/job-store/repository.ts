@@ -9,7 +9,7 @@ import {
 import type { JobFinderRepository } from "../repository-types";
 import { createActivityControlStore } from "./shared/activity-control";
 import { createProfileWorkspace } from "./profile-workspace/profile-workspace";
-import { createSiteInstructionsStore } from "./job-sites/site-instructions";
+import { createSiteInstructionsStore } from "./job-sites/profiles/site-instructions";
 import type { JobStore } from "./shared/store";
 
 /**

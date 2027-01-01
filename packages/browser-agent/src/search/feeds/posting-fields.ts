@@ -1,6 +1,6 @@
 import type { WorkMode } from "@nestor/contracts";
 import { htmlToPlainText } from "../html/html-to-text";
-import { BOARD_RULES } from "./public-boards";
+import { SOURCE_CAPABILITY_RULES } from "./public-boards";
 import { object, string } from "./feed-values";
 import { publicationDate } from "../shared/posting-dates";
 import { formatCountryCode } from "./posting-locations";
@@ -288,5 +288,5 @@ export function extractStablePublishDate(
 
 export function isProviderBrandName(value: string): boolean {
   const normalized = value.trim().toLowerCase();
-  return BOARD_RULES.some((rule) => rule.provider === normalized);
+  return SOURCE_CAPABILITY_RULES.some((rule) => rule.provider === normalized);
 }

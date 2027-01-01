@@ -18,7 +18,7 @@ import {
   type DailyRunTimeLocal,
   type DailyRunTrigger,
 } from "@nestor/contracts";
-import { toIso } from "../shared/to-iso";
+import { toIso } from "../shared/dates";
 
 export type ScheduleRow = {
   enabled: number;

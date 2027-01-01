@@ -1,17 +1,17 @@
 import type { BrowserContext, Page } from "playwright";
 
-import { getContext } from "../connect-browser";
+import { getContext } from "../chrome-session/connect-browser";
 import {
   reserveEmbeddedApplicationTab,
   takeEmbeddedApplicationTab,
-} from "../embedded-tabs";
-import { usePage } from "../page-use";
-import { getProtectedApplicationPages } from "../prepared-pages";
-import { setSessionState } from "../session-state";
+} from "../application-pages/embedded-tabs";
+import { usePage } from "../application-pages/page-use";
+import { getProtectedApplicationPages } from "../application-pages/prepared-pages";
+import { setSessionState } from "../chrome-session/session-state";
 import {
   areExactHttpUrls,
   prepareAutomationPageForTarget,
-} from "../target-page";
+} from "../application-pages/target-page";
 import type { ApplicationFlowRun, ApplicationFlowTarget } from "./flow-run";
 import { closeTaskAuxiliaryTabs } from "../../task-tabs/task-pages";
 import {

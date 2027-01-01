@@ -3,7 +3,7 @@ import {
   type LiveInterviewEntry,
 } from "@nestor/contracts";
 import type { JobStore } from "../shared/store";
-import { toIso } from "../shared/to-iso";
+import { toIso } from "../shared/dates";
 
 /** tracker.next_at also includes reminders. Read the interview rounds themselves. */
 export function readInterviews(store: JobStore): LiveInterviewEntry[] {

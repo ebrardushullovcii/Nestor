@@ -4,9 +4,9 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { migrateHideOwners } from "../fit/fit";
 import { registerFitCountsCache } from "../fit/fit-counts";
-import { registerReviewCache } from "../jobs/saved-job-review";
+import { registerReviewCache } from "../jobs/review/saved-job-review";
 import { registerEmployerHold } from "../needs-you/employers/employer-needs-you-hold";
-import { registerApplicationJournal } from "../sends/application-detail-journal";
+import { registerApplicationJournal } from "../sends/records/application-detail-journal";
 import { createStatements, type Statements } from "../shared/statements";
 import { registerShortlistReads } from "../status/shortlist-status";
 import { registerApplicationStatus } from "../status/status";
@@ -19,21 +19,21 @@ import {
 import {
   backfillProofBankProvenance,
   markProofBankProvenanceBackfilled,
-} from "./proof-bank-backfill";
+} from "./migrations/proof-bank-backfill";
 import { JOB_STORE_KEPT_FROM_VERSION, JOB_STORE_SCHEMA } from "./schema";
-import { JOB_STORE_ADDED_COLUMNS, type AddedColumn } from "./added-columns";
-import { reconcileLegacyJobStore } from "./reconcile";
+import { JOB_STORE_ADDED_COLUMNS, type AddedColumn } from "./tables/added-columns";
+import { reconcileLegacyJobStore } from "./reconciliation/reconcile";
 import {
   migrateTrackerEventsForAssessments,
   migrateTrackerReplyTablesForAssessmentCompleted,
   migrateTrackerStatuses,
-} from "./tracker-migrations";
-import { migrateJobHideOwners } from "./jobs-migrations";
+} from "./migrations/tracker-migrations";
+import { migrateJobHideOwners } from "./migrations/jobs-migrations";
 import {
   migrateNeedsYouKinds,
   migrateSiteQuotaCooldowns,
   reopenUnreadReceiptMisses,
-} from "./application-migrations";
+} from "./migrations/application-migrations";
 import {
   migrateResumeSourceRefs,
   reclaimMigratedResumeSpace,

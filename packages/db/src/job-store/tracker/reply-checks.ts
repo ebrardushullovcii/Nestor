@@ -8,7 +8,7 @@ import type {
 import type { createRowUndo } from "../shared/row-undo";
 import { applyReplyFindings } from "./replies/apply-findings";
 import type { JobStore } from "../shared/store";
-import { toIso } from "../shared/to-iso";
+import { toIso } from "../shared/dates";
 import {
   isReplyMessageProcessed,
   type ReplyFingerprintInput,

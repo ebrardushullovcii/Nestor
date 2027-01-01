@@ -11,20 +11,19 @@ import {
   SCHEDULE_NOT_PASSED_SQL,
   readStageCounts,
   scheduleNotPassedParams,
-} from "../jobs/job-stage-counts";
+} from "../jobs/list/job-stage-counts";
 import { readNeedsYouWorkload } from "../needs-you/cards/workload";
 import { createResumeStore } from "../resumes/resumes";
 import { APPLY_TAKES_NOW } from "../status/shortlist-status";
 import { createTrackerStore } from "../tracker/tracker";
 import type { JobStore } from "../shared/store";
-import { toIso } from "../shared/to-iso";
+import { toIso, DAY_MS } from "../shared/dates";
 import { readNeedsYouSummary } from "./home-needs-you";
 import {
   readActivityDays,
   readRecentStatuses,
   readShortlistedWork,
 } from "./home-progress";
-import { DAY_MS } from "../shared/day";
 import { readApplicationStatusCounts } from "../status/application-status-reads";
 import { SCHEDULE_NEEDS_A_DATE } from "../tracker/schedule";
 

@@ -14,27 +14,35 @@ import type { JobStore } from "../../shared/store";
 import { createJournal } from "./journal";
 import { type NeedsYouBulkDeps } from "./workbench-context";
 import { createWorkbenchLinks } from "./workbench-links";
-import { createAnswerProgress } from "../cards/answer-progress";
-import { createEligibilityChoices } from "../answers/eligibility-choices";
-import { createWorkbenchTriage } from "./workbench-triage";
-import { createAnswerJournal } from "../answers/answer-journal";
-import { createProfileAnswers } from "../answers/profile-answers";
-import { createAnswerReuseTargets } from "../answers/answer-reuse-targets";
-import { createAnswerRechecks } from "../answers/answer-rechecks";
-import { createReusableAnswerWrites } from "../answers/reusable-answer-writes";
-import { createSingleAnswer } from "../answers/single-answer";
-import { createAnswerReusePreview } from "../answers/answer-reuse-preview";
-import { createGroupAnswer } from "../answers/group-answer";
-import { createReviewedAnswers } from "../answers/reviewed-answers";
+
+import { createEligibilityChoices } from "../answers/group/eligibility-choices";
+import {
+  createWorkbenchTriage,
+  createAnswerProgress,
+} from "./workbench-triage";
+import { createAnswerJournal } from "../answers/saved/answer-journal";
+import { createProfileAnswers } from "../answers/reuse/profile-answers";
+import { createAnswerReuseTargets } from "../answers/reuse/answer-reuse-targets";
+import { createAnswerRechecks } from "../answers/reuse/answer-rechecks";
+import { createReusableAnswerWrites } from "../answers/reuse/reusable-answer-writes";
+import { createSingleAnswer } from "../answers/saved/single-answer";
+import { createAnswerReusePreview } from "../answers/reuse/answer-reuse-preview";
+import { createGroupAnswer } from "../answers/group/group-answer";
+import { createReviewedAnswers } from "../answers/reuse/reviewed-answers";
 import { createSkippedItems } from "./skipped-items";
-import { createParkedItems } from "./parked-items";
+
 import { createDeclinedQuestions } from "./declined-questions";
 import { createRecheckedItems } from "./rechecked-items";
 import { createClosedItems } from "./closed-items";
-import { createPromotedAnswers } from "../answers/promoted-answers";
+import { createPromotedAnswers } from "../answers/reuse/promoted-answers";
 import { createEmployerAnswerHistory } from "../employers/employer-answer-history";
 import { createEmployerAnswerChanges } from "../employers/employer-answer-changes";
 import { createWorkbenchUndo } from "./workbench-undo";
+import {
+  NEEDS_YOU_TRIAGE_COMMANDS,
+  type NeedsYouTriageCommandInput,
+  type NeedsYouTriageCommandOutput,
+} from "@nestor/contracts";
 export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
   const { sql } = store;
   const journal = createJournal(store);
@@ -184,4 +192,38 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
       sql,
     }),
   };
+}
+
+function createParkedItems(context: {
+  store: JobStore;
+  journal: ReturnType<typeof createJournal>;
+  sql: JobStore["sql"];
+  deps: NeedsYouBulkDeps;
+}) {
+  const { store, journal, sql, deps } = context;
+
+  function park(
+    input: NeedsYouTriageCommandInput<"park_needs_you">,
+  ): NeedsYouTriageCommandOutput<"park_needs_you"> {
+    const { taskIds, parked } =
+      NEEDS_YOU_TRIAGE_COMMANDS.park_needs_you.input.parse(input);
+    return store.transaction(() => {
+      const entry = journal.begin();
+      entry.captureWhere(
+        "needs_you",
+        "id IN (SELECT value FROM json_each(?))",
+        [JSON.stringify(taskIds)],
+      );
+      const result = sql(
+        `UPDATE needs_you SET parked_at = ? WHERE id IN (SELECT value FROM json_each(?))
+         AND resolved_at IS NULL AND parked_at IS ${parked ? "" : "NOT "}NULL`,
+      ).run(parked ? Date.now() : null, JSON.stringify(taskIds));
+      if (result.changes) deps.changed();
+      return {
+        changed: Number(result.changes),
+        undoId: entry.finish(parked ? "park" : "unpark"),
+      };
+    });
+  }
+  return { park };
 }

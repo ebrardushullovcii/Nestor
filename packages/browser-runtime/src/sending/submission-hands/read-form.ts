@@ -1,8 +1,8 @@
 import { withBrowserReadLiveness } from "../../page/browser-read-liveness";
 import type { Page } from "playwright";
 import { watchPageSelfLimits } from "../../pacing/self-limit-page";
-import { readRawApplyPage } from "../../page-mechanics/read-page";
-import { actionLocator } from "../../page-mechanics/locators";
+import { readRawApplyPage } from "../../page-mechanics/observation/read-page";
+import { actionLocator } from "../../page-mechanics/actions/locators";
 import { evaluatePresent } from "../../controls/present-control/evaluate-present";
 import type {
   ApplicationFinalControlKind,

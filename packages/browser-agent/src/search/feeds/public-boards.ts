@@ -1,3 +1,4 @@
+import { object, string } from "./feed-values";
 import {
   atsFeedEndpoint,
   atsProviderForAtsFeedUrl,
@@ -5,21 +6,184 @@ import {
   isActiveOpeningsAtsFeedUrl,
   isActiveOpeningsAtsPostingUrl,
 } from "./ats-boards";
-import { type PublicBoardRule, decodePathSegment } from "./board-rule";
+import {
+  type PublicBoardRule,
+  decodePathSegment,
+  scriptJson,
+} from "./board-rule";
 import { PERSONIO, TEAMTAILOR } from "./providers/xml-boards";
-import { GREENHOUSE } from "./providers/greenhouse";
-import { LEVER, LEVER_EU } from "./providers/lever";
-import { ASHBY } from "./providers/ashby";
 import { PINPOINT, RECRUITEE, BREEZY } from "./providers/tenant-boards";
 
+/** A board whose host runs the same public feed in more than one region. */
+function regionalBoard(
+  provider: string,
+  host: string,
+  api: string,
+): PublicBoardRule {
+  return {
+    provider,
+    hosts: [host],
+    endpoint: `https://${api}/v0/postings/{board}?mode=json&limit=250&skip=0`,
+    metadata: null,
+    items: null,
+    pageSize: 250,
+    listsOnlyActiveOpenings: true,
+    matchPosting(url) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      const isDetail =
+        parts.length === 2 ||
+        (parts.length === 3 && parts[2]?.toLowerCase() === "apply");
+      if (!isDetail || !parts[0] || !parts[1]) return null;
+      if (parts[0] === "v0" || parts[1] === "embed") return null;
+      return {
+        board: parts[0],
+        postingId: parts[1],
+        apiUrl: `https://${api}/v0/postings/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}`,
+        boardMode: "single",
+      };
+    },
+  };
+}
+
 /** Provider protocols live here; orchestration never contains individual board rules. */
-export const BOARD_RULES: readonly PublicBoardRule[] = [
+export const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
   PERSONIO,
   TEAMTAILOR,
-  GREENHOUSE,
-  LEVER,
-  LEVER_EU,
-  ASHBY,
+  {
+    provider: "greenhouse",
+    hosts: [
+      "boards.greenhouse.io",
+      "job-boards.greenhouse.io",
+      "boards.eu.greenhouse.io",
+      "job-boards.eu.greenhouse.io",
+    ],
+    endpoint:
+      "https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true",
+    metadata: "https://boards-api.greenhouse.io/v1/boards/{board}",
+    items: "jobs",
+    pageSize: 0,
+    listsOnlyActiveOpenings: true,
+    matchBoard(url) {
+      if (url.searchParams.has("gh_jid")) return null;
+      const parts = url.pathname.split("/").filter(Boolean);
+      if (
+        parts.length === 2 &&
+        parts[0]?.toLowerCase() === "embed" &&
+        parts[1]?.toLowerCase() === "job_board"
+      ) {
+        return url.searchParams.get("for")?.trim() || null;
+      }
+      const board = parts[0] ? decodePathSegment(parts[0]) : null;
+      if (!board || board === "embed" || board === "v1") return null;
+      if (
+        parts.length === 1 ||
+        (parts.length === 2 && parts[1]?.toLowerCase() === "jobs")
+      ) {
+        return board;
+      }
+      return null;
+    },
+    matchPosting(url) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      const ghJid = url.searchParams.get("gh_jid")?.trim() ?? "";
+      if (
+        parts.length === 2 &&
+        parts[0]?.toLowerCase() === "embed" &&
+        parts[1]?.toLowerCase() === "job_app"
+      ) {
+        const board = url.searchParams.get("for")?.trim() ?? "";
+        const token = url.searchParams.get("token")?.trim() ?? "";
+        if (board && /^\d+$/u.test(token)) {
+          return {
+            board,
+            postingId: token,
+            apiUrl: `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs/${encodeURIComponent(token)}`,
+            boardMode: "single",
+          };
+        }
+        return null;
+      }
+      const board = parts[0] ?? "";
+      if (!board || board === "embed" || board === "v1") return null;
+      if (
+        parts.length === 3 &&
+        parts[1]?.toLowerCase() === "jobs" &&
+        /^\d+$/u.test(parts[2] ?? "")
+      ) {
+        const jobId = parts[2] ?? "";
+        return {
+          board,
+          postingId: jobId,
+          apiUrl: `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs/${encodeURIComponent(jobId)}`,
+          boardMode: "single",
+        };
+      }
+      if (
+        (parts.length === 1 ||
+          (parts.length === 2 && parts[1]?.toLowerCase() === "jobs")) &&
+        /^\d+$/u.test(ghJid)
+      ) {
+        return {
+          board,
+          postingId: ghJid,
+          apiUrl: `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs/${encodeURIComponent(ghJid)}`,
+          boardMode: "single",
+        };
+      }
+      return null;
+    },
+  },
+  regionalBoard("lever", "jobs.lever.co", "api.lever.co"),
+  regionalBoard("lever", "jobs.eu.lever.co", "api.eu.lever.co"),
+  {
+    provider: "ashby",
+    hosts: ["jobs.ashbyhq.com"],
+    endpoint:
+      "https://api.ashbyhq.com/posting-api/job-board/{board}?includeCompensation=true",
+    metadata: null,
+    items: "jobs",
+    pageSize: 0,
+    listsOnlyActiveOpenings: true,
+    matchPosting(url) {
+      const parts = url.pathname.split("/").filter(Boolean);
+      const isDetail =
+        parts.length === 2 ||
+        (parts.length === 3 && parts[2]?.toLowerCase() === "application");
+      if (!isDetail || !parts[0] || !parts[1]) return null;
+      if (parts[1] === "embed") return null;
+      return {
+        board: parts[0],
+        postingId: parts[1],
+        apiUrl: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(parts[0])}?includeCompensation=true`,
+        boardMode: "board_list",
+      };
+    },
+    embedded: {
+      // Ashby's embed script loads `<posting>?embed=js` into the employer's page.
+      url(hostedUrl) {
+        const url = new URL(hostedUrl);
+        url.searchParams.set("embed", "js");
+        return url.href;
+      },
+      read(html, postingId) {
+        const data = object(scriptJson(html, "window.__appData"));
+        const posting = object(data.posting);
+        const organization = object(data.organization);
+        const company = string(organization.name).trim();
+        if (string(posting.id) !== postingId || !company) return null;
+        const careersPage = URL.parse(string(organization.customJobsPageUrl));
+        return {
+          company,
+          careersPage:
+            careersPage &&
+            (careersPage.protocol === "https:" ||
+              careersPage.protocol === "http:")
+              ? careersPage.href
+              : null,
+        };
+      },
+    },
+  },
   PINPOINT,
   RECRUITEE,
   BREEZY,
@@ -42,7 +206,7 @@ export function publicBoardFeed(url: string) {
   ) {
     return null;
   }
-  const adapter = BOARD_RULES.find((rule) =>
+  const adapter = SOURCE_CAPABILITY_RULES.find((rule) =>
     matchesBoardHost(rule.hosts, parsed.hostname),
   );
   if (!adapter) return null;
@@ -74,7 +238,7 @@ export function matchPublicPosting(url: string) {
     return null;
   }
   const host = parsed.hostname.toLowerCase();
-  const adapter = BOARD_RULES.find((rule) =>
+  const adapter = SOURCE_CAPABILITY_RULES.find((rule) =>
     matchesBoardHost(rule.hosts, host),
   );
   if (!adapter) return null;

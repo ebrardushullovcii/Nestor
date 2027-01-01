@@ -10,14 +10,17 @@ import {
   takeRow,
   type ListChoice,
   type SettledPicker,
-} from "./list-choice";
-import { boundList, openCustomList } from "./open-list";
-import { expandCollapsedBranches } from "./press-row";
-import { readList } from "./read-list";
-import { readWholeList } from "./read-whole-list";
-import { missing, uncertain } from "./results";
-import { needsEnterForSearch, pressEnterForSearch } from "./search-enter";
-import { findPickerSearchInput } from "./search-input";
+} from "./selection/list-choice";
+import { boundList, openCustomList } from "./list-state/open-list";
+import { expandCollapsedBranches } from "./selection/press-row";
+import { readList } from "./list-state/read-list";
+import { readWholeList } from "./list-state/read-whole-list";
+import { missing, uncertain } from "./option-choice-results";
+import {
+  needsEnterForSearch,
+  pressEnterForSearch,
+} from "./selection/search-enter";
+import { findPickerSearchInput } from "./selection/search-input";
 import { IDLE_MS } from "./timing";
 
 const reportRows = (
