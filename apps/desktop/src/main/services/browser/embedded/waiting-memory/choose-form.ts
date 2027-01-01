@@ -1,7 +1,7 @@
-import { waitingFormsOverBudget } from "../waiting-form-memory";
+import { waitingFormsOverBudget } from "../application-forms/waiting-form-memory";
 import type { WaitingFormMemory } from "@nestor/contracts";
-import type { BrowserState } from "../state";
-import { MAX_TOTAL_TABS, openTabCount } from "../tab-counts";
+import type { BrowserState } from "../embedded-browser-state";
+import { MAX_TOTAL_TABS, openTabCount } from "../tab-management/tab-counts";
 import {
   FRESH_PREPARED_WINDOW_MS,
   activeWaitingHeadroom,
@@ -9,7 +9,7 @@ import {
   isReclaimDeferred,
   liveWaitingForms,
   waitingFormsBeyond,
-} from "../waiting-forms";
+} from "../application-forms/waiting-forms";
 
 export const MEMORY_CLEANUP_INTERVAL_MS = 10_000;
 

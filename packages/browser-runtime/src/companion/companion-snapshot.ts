@@ -3,9 +3,9 @@ import { isVerificationCodeControl } from "@nestor/contracts";
 import type { CustomComboboxState } from "../controls/custom-combobox-state";
 
 import type { CompanionTab } from "./companion-tab";
-import { APPLY_PAGE_SELECTORS } from "../page-mechanics/selectors";
+import { APPLY_PAGE_SELECTORS } from "../page-mechanics/observation/selectors";
 
-import { applyObservedControlEnrichment } from "../page-mechanics/observed-controls";
+import { applyObservedControlEnrichment } from "../page-mechanics/observation/observed-controls";
 import type { FrameWorld } from "./tab/tab-state";
 
 import { APPLICATION_FINAL_CONTROL_SELECTOR } from "../sending/submission-hands/read-form";

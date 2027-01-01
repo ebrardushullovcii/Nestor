@@ -8,8 +8,8 @@ import type {
   ExecuteApplicationFlowInput,
   ExecuteEasyApplyInput,
 } from "../../shared/runtime-types";
-import { isTransientPreNavigationTargetError } from "../navigation-failure";
-import { isHttpUrlLike } from "../reusable-page";
+import { isTransientPreNavigationTargetError } from "../application-pages/navigation-failure";
+import { isHttpUrlLike } from "../application-pages/reusable-page";
 import { buildPreparationResult } from "../../prepare-only/preparation-result";
 
 export function buildUnsupportedApplyResult(input: {

@@ -15,8 +15,8 @@ export {
  */
 
 export { APPLY_CONTROL_SELECTOR } from "@nestor/contracts";
-export { APPLY_PAGE_SELECTORS } from "./page-mechanics/selectors";
-export { collectApplyDocumentSnapshot } from "./page-mechanics/collect-document-snapshot";
+export { APPLY_PAGE_SELECTORS } from "./page-mechanics/observation/selectors";
+export { collectApplyDocumentSnapshot } from "./page-mechanics/observation/collect-document-snapshot";
 
 export { readVisibleVerificationInputs } from "./page/page-trace/verification-inputs";
 

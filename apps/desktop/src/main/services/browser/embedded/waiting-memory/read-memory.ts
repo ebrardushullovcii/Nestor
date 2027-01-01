@@ -3,8 +3,8 @@ import type { WaitingFormMemory } from "@nestor/contracts";
 import {
   WAITING_FORM_BUDGET_PER_PAGE,
   measureWaitingFormMemory,
-} from "../waiting-form-memory";
-import type { BrowserState } from "../state";
+} from "../application-forms/waiting-form-memory";
+import type { BrowserState } from "../embedded-browser-state";
 
 export function hasWaitingFormTabs(state: BrowserState): boolean {
   for (const page of state.pageMap.values()) {

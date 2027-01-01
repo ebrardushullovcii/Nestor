@@ -25,9 +25,7 @@ export {
   createApplicationPreparationScheduler,
 } from "./pacing/application-preparation-scheduler";
 
-export {
-  ApplicationNavigationError,
-} from "./page/application-navigation-error";
+export { ApplicationNavigationError } from "./page/application-navigation-error";
 
 export { executeExactlyOneFinalAction } from "./sending/application-submission-browser-hands";
 export {
@@ -70,12 +68,12 @@ export {
 
 export { APPLY_CONTROL_SELECTOR } from "./apply-page-mechanics";
 export { createPlaywrightApplyPageMechanics } from "./apply-page/create-apply-page";
-export { readRawApplyPage } from "./page-mechanics/read-page";
-export { collectApplyDocumentSnapshot } from "./page-mechanics/collect-document-snapshot";
+export { readRawApplyPage } from "./page-mechanics/observation/read-page";
+export { collectApplyDocumentSnapshot } from "./page-mechanics/observation/collect-document-snapshot";
 export {
   APPLY_PAGE_SELECTORS,
   APPLY_ACTION_SELECTOR,
-} from "./page-mechanics/selectors";
+} from "./page-mechanics/observation/selectors";
 
 export {
   PREPARED_FORM_FIELDS_SELECTOR,

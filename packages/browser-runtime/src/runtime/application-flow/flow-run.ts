@@ -9,7 +9,7 @@ import type {
   BrowserApplicationExecutionOptions,
   ExecuteApplicationFlowInput,
 } from "../../shared/runtime-types";
-import type { RuntimeState } from "../runtime-state";
+import type { RuntimeState } from "../playwright-runtime-state";
 
 /** One application being prepared: what was asked for and how far it got. */
 export interface ApplicationFlowRun {

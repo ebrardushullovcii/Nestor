@@ -3,11 +3,11 @@ import type {
   BrowserGenerateAccountInput,
   BrowserResolveAccountInput,
 } from "@nestor/contracts";
-import { browserDisplayUrl } from "../embedded/browser-navigation";
+import { browserDisplayUrl } from "../embedded/page-lifecycle/browser-navigation";
 import type {
   ClaimAutomationPage,
   ClaimedAutomationTabs,
-} from "../embedded/run-automation";
+} from "../embedded/automation/run-automation";
 import type { ActivityState } from "./activity-state";
 
 export async function ownedTab(

@@ -2,9 +2,9 @@ import { app, dialog, session, type Session } from "electron";
 import path from "node:path";
 import { alignClientHintHeaders } from "../identity/browser-identity";
 import type { SiteIconCache } from "./site-icon-cache";
-import { browserUserAgent } from "./browser-navigation";
-import type { BrowserState } from "./state";
-import { requestAttention } from "./attention";
+import { browserUserAgent } from "./page-lifecycle/browser-navigation";
+import type { BrowserState } from "./embedded-browser-state";
+import { requestAttention } from "./window/attention";
 import { passwords } from "./password-access";
 
 const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";

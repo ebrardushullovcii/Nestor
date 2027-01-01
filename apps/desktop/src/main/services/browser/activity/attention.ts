@@ -4,7 +4,7 @@ import type {
   DiscoveryRunResult,
   JobSource,
 } from "@nestor/contracts";
-import { browserDisplayUrl } from "../embedded/browser-navigation";
+import { browserDisplayUrl } from "../embedded/page-lifecycle/browser-navigation";
 import { WAITING_PAGE_ENDS } from "./waiting-page-rules";
 import type { ActivityState } from "./activity-state";
 
