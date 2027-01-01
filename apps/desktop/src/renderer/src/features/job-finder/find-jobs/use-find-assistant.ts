@@ -1,3 +1,4 @@
+import { openRecordLabel } from "../shared/tools/assistant-context-capture";
 import { type TriageStage } from "@nestor/contracts";
 import { useRef } from "react";
 import { useAssistantListView } from "../lists/use-assistant-list-view";
@@ -164,6 +165,7 @@ export function useAssistantFindContext(input: {
   latest.current = { list, selection, activeId, filter, stage };
   useAssistantContextSource("find-jobs", () => {
     const { list, selection, activeId, filter } = latest.current;
+    const open = list.rows.find((row) => row.id === activeId);
     return {
       screen: "discovery",
       focus:
@@ -172,8 +174,7 @@ export function useAssistantFindContext(input: {
           : {
               kind: "job",
               id: String(activeId),
-              label:
-                list.rows.find((row) => row.id === activeId)?.title ?? null,
+              label: openRecordLabel(open),
             },
       list: {
         listKind: "jobs",

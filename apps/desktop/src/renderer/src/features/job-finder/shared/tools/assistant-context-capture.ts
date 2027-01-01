@@ -212,3 +212,10 @@ function withinMessageLimits(
       : null,
   };
 }
+
+/** How the open job or application is named to the assistant; it accepts up to 300 characters. */
+export function openRecordLabel(
+  record: { title: string; company: string } | null | undefined,
+): string | null {
+  return record ? `${record.title} at ${record.company}`.slice(0, 300) : null;
+}

@@ -1,3 +1,4 @@
+import { openRecordLabel } from "../shared/tools/assistant-context-capture";
 import type { RefObject } from "react";
 import type { ShortlistActionState } from "./shortlist-screen-model";
 import { shortlistTabCounts } from "./list/shortlist-counts";
@@ -19,7 +20,7 @@ export function useShortlistAssistantContext({
           : {
               kind: "job",
               id: String(activeId),
-              label: view.job?.title ?? null,
+              label: openRecordLabel(view.job),
             },
       list: {
         listKind: "shortlist",

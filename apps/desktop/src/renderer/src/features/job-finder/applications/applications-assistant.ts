@@ -1,3 +1,4 @@
+import { openRecordLabel } from "../shared/tools/assistant-context-capture";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { matchesAssistantListView } from "@nestor/contracts";
 import { isSelected, type ListSelection } from "../lists";
@@ -88,7 +89,7 @@ export function useApplicationsAssistantContext({
           : {
               kind: "application",
               id: String(activeId),
-              label: active ? `${active.title} at ${active.company}` : null,
+              label: openRecordLabel(active),
             },
       list: {
         listKind: "applications",
