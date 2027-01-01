@@ -1,8 +1,8 @@
-import { profileRecordCardId } from "../background/records/profile-record-focus";
+import { profileRecordCardId } from "../../background/records/profile-record-focus";
 import {
   getReviewItemFormRecordId,
   type ProfileSetupReviewItem,
-} from "./profile-setup-screen-helpers";
+} from "../profile-setup-screen-helpers";
 
 function getReviewItemInferenceText(item: ProfileSetupReviewItem): string {
   return [

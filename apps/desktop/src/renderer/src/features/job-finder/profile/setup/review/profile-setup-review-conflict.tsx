@@ -1,11 +1,11 @@
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { ProfileStatusText } from "../profile-status-text";
+import { ProfileStatusText } from "../../profile-status-text";
 import { Button } from "@renderer/components/ui/button";
 import {
   canConfirmReviewItem,
   formatProfileSetupReviewValue,
-} from "./profile-setup-screen-helpers";
-import type { ProfileSetupReviewItemDisplay } from "./profile-setup-screen-helpers";
+} from "../profile-setup-screen-helpers";
+import type { ProfileSetupReviewItemDisplay } from "../profile-setup-screen-helpers";
 import type { SetupReviewQueueActions } from "./profile-setup-review-queue-types";
 
 function formatConfidence(confidence: number): string {

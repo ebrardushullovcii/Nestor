@@ -1,6 +1,6 @@
 import { AlertCircle } from "lucide-react";
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { ProfileStatusText } from "../profile-status-text";
+import { ProfileStatusText } from "../../profile-status-text";
 import {
   formatReviewSeverity,
   formatReviewStatus,
@@ -8,8 +8,8 @@ import {
   getProfileSetupReviewItemCopy,
   isFinishBlockingReviewItem,
   isProfileSetupMissingFieldReviewItem,
-} from "./profile-setup-screen-helpers";
-import type { ProfileSetupReviewItemDisplay } from "./profile-setup-screen-helpers";
+} from "../profile-setup-screen-helpers";
+import type { ProfileSetupReviewItemDisplay } from "../profile-setup-screen-helpers";
 import { ProfileSetupReviewConflict } from "./profile-setup-review-conflict";
 import { ProfileSetupReviewRowActions } from "./profile-setup-review-row-actions";
 import type {

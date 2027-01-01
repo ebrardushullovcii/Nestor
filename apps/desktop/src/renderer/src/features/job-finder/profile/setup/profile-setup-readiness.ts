@@ -9,8 +9,8 @@ import type {
   ProfileSetupStep,
 } from "@nestor/contracts";
 import { profileSetupStepDefinitions } from "./profile-setup-steps";
-import type { ProfileSetupFinishGateReviewItem } from "./profile-setup-review-status";
-import { isFinishBlockingReviewItem } from "./profile-setup-review-status";
+import type { ProfileSetupFinishGateReviewItem } from "./review/profile-setup-review-status";
+import { isFinishBlockingReviewItem } from "./review/profile-setup-review-status";
 
 type ProfileSetupReadinessPresentation = {
   blockers: ReturnType<typeof getProfileSetupReadinessBlockers>;

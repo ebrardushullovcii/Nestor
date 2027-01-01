@@ -13,7 +13,7 @@ import { ScrollArea } from "@renderer/components/ui/scroll-area";
 import {
   getReviewItemEditHint,
   isEmptyImportSuggestionItem,
-} from "./profile-setup-screen-helpers";
+} from "../profile-setup-screen-helpers";
 import type { SetupReviewQueueProps } from "./profile-setup-review-queue-types";
 import { ProfileSetupReviewRow } from "./profile-setup-review-row";
 

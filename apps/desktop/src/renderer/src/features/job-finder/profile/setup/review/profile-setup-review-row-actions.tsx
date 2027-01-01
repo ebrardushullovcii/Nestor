@@ -8,8 +8,8 @@ import {
   isFinishBlockingReviewItem,
   isProfileSetupMissingFieldReviewItem,
   isUnsavedRecordSuggestion,
-} from "./profile-setup-screen-helpers";
-import type { ProfileSetupReviewItemDisplay } from "./profile-setup-screen-helpers";
+} from "../profile-setup-screen-helpers";
+import type { ProfileSetupReviewItemDisplay } from "../profile-setup-screen-helpers";
 import type {
   SetupReviewQueueActions,
   SetupReviewRowCopy,

@@ -9,7 +9,7 @@ import {
 import {
   getReviewItemRecordCardId,
   getReviewItemScrollTargetId,
-} from "../../profile/setup/profile-setup-review-scroll-targets";
+} from "../../profile/setup/review/profile-setup-review-scroll-targets";
 import { type ProfileSetupReviewItemDisplay } from "../../profile/setup/profile-setup-screen-helpers";
 
 export function useSetupReviewFocus(

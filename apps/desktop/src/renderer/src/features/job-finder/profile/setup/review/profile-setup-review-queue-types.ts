@@ -3,8 +3,8 @@ import type {
   ProfileSetupReviewActionOptions,
   ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
-import type { getProfileSetupReviewItemCopy } from "./profile-setup-screen-helpers";
-import type { ProfileSetupReviewItemDisplay } from "./profile-setup-screen-helpers";
+import type { getProfileSetupReviewItemCopy } from "../profile-setup-screen-helpers";
+import type { ProfileSetupReviewItemDisplay } from "../profile-setup-screen-helpers";
 
 export type SetupReviewQueueProps = {
   compact?: boolean;
