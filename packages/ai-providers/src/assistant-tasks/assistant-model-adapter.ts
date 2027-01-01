@@ -3,7 +3,7 @@ import {
   type AgentTaskModel,
 } from "@nestor/agent-runtime";
 import type { AgentTaskValidationIssue, ToolCall } from "@nestor/contracts";
-import { z } from "zod";
+import type { z } from "zod";
 import type { AgentCapableJobFinderAiClient } from "../shared";
 import type { ModelReasoningTask } from "../openai-compatible-transport";
 

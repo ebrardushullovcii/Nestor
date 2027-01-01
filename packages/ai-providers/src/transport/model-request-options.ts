@@ -13,7 +13,7 @@ import type { ModelRequestUsage } from "@nestor/contracts";
  * reconnects it. The socket clock keeps its own interval, and a stream that
  * keeps progressing has no total time limit.
  */
-export const REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS = 90_000;
+const REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS = 90_000;
 
 /**
  * The model-progress idle interval for one request: an explicit progress

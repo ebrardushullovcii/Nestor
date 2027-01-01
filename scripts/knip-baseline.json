@@ -156,7 +156,7 @@
   "packages/ai-providers/src/deterministic/resume-parser-experience.ts": {"exports": ["isLocationOnlyLine"]},
   "packages/ai-providers/src/deterministic/resume-parser-profile-helpers.ts": {"exports": ["inferLinkKind", "inferLinkLabel"]},
   "packages/ai-providers/src/deterministic/utils.ts": {"exports": ["findSectionBodyLines", "hasLikelyPersonalWebsitePath", "isKnownPlatformDomain"], "types": ["FindSectionBodyOptions"]},
-  "packages/ai-providers/src/model-request-transport.ts": {"exports": ["DEFAULT_MODEL_IDLE_TIMEOUT_MS", "DEFAULT_MODEL_RETRY_BASE_DELAY_MS", "DEFAULT_MODEL_RETRY_MAX_DELAY_MS", "DEFAULT_MODEL_RETRY_SUSTAINED_MAX_DELAY_MS", "MODEL_AUTH_FAILURE_PAUSE_MS", "REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS", "computeRetryDelayMs", "parseRetryAfterMs"], "types": ["PerformModelRequestInput"]},
+  "packages/ai-providers/src/model-request-transport.ts": {"exports": ["DEFAULT_MODEL_IDLE_TIMEOUT_MS", "DEFAULT_MODEL_RETRY_BASE_DELAY_MS", "DEFAULT_MODEL_RETRY_MAX_DELAY_MS", "DEFAULT_MODEL_RETRY_SUSTAINED_MAX_DELAY_MS", "MODEL_AUTH_FAILURE_PAUSE_MS", "computeRetryDelayMs", "parseRetryAfterMs"], "types": ["PerformModelRequestInput"]},
   "packages/ai-providers/src/model-usage-scope.ts": {"exports": ["hasModelUsageScope"]},
   "packages/ai-providers/src/openai-compatible-fit.ts": {"exports": ["buildFullFitPerson", "buildJobFitJudgingPayload", "computeListingAgeFacts"]},
   "packages/ai-providers/src/openai-compatible-resume-import.ts": {"exports": ["buildResumeImportStageInstructions", "fetchCompleteResumeImportJson"]},

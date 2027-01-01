@@ -125,12 +125,9 @@ export async function performModelRequest(
 }
 
 export {
-  REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS,
   resolveModelProgressIdleTimeoutMs,
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
-  type ModelRequestRetryReason,
-  type ModelRequestEvent,
   type ModelStreamEvent,
   type ModelRequestResilienceOptions,
   type PerformModelRequestInput,

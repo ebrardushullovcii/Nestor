@@ -1,6 +1,6 @@
 import { cleanLine, normalizeLocationLabel, stripBulletPrefix } from "../utils";
 
-export const roleTitlePattern =
+const roleTitlePattern =
   /\b(engineer|developer|designer|manager|director|analyst|consultant|specialist|architect|officer|lead|support|administrator|scientist|qa|agent|intern|internship|co-op|coordinator|assistant|clerk|representative|teacher|student|supervisor|associate|technician)\b/i;
 
 export function looksLikeRoleTitle(value: string): boolean {

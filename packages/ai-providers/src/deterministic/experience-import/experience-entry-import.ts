@@ -365,7 +365,7 @@ function splitEmbeddedExperienceLine(line: string): string[] {
   return [cleaned];
 }
 
-export function normalizeExperienceSectionLines(
+function normalizeExperienceSectionLines(
   lines: readonly string[],
 ): string[] {
   return lines

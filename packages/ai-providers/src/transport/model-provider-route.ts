@@ -1,7 +1,7 @@
 import { isOpenCodeBaseUrl } from "../model-request-identity";
 import { modelCredentialId } from "../ai-provider-access-state";
 import type { PerformModelRequestInput } from "./model-request-options";
-import { ModelRequestHttpError } from "./model-request-errors";
+import type { ModelRequestHttpError } from "./model-request-errors";
 
 /**
  * A rejected key, or an account out of funds, does not start working

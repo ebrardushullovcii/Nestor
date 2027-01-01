@@ -2,8 +2,6 @@ export {
   inferTimeZoneFromLocation,
   inferSalaryCurrencyFromLocation,
   inferProfessionalSummary,
-  inferLinkKind,
-  inferLinkLabel,
   inferLinks,
   inferLocations,
   inferGithubUrl,

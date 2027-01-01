@@ -1,7 +1,7 @@
 import type { ModelRequestUsage } from "@nestor/contracts";
 import { traceEvent } from "@nestor/core/run-trace";
 import { normalizeModelPayload } from "../openai-compatible-transport";
-import { createModelRequestUsage } from "../model-request-usage";
+import type { createModelRequestUsage } from "../model-request-usage";
 import {
   describeMessagesError,
   streamMessagesAttempt,
@@ -26,7 +26,7 @@ import type {
   ChatCompletionsPayload,
   ResponsesPayload,
 } from "./model-protocol-payloads";
-import { observeModelConnection } from "./model-connection-activity";
+import type { observeModelConnection } from "./model-connection-activity";
 
 export interface ModelAttemptResult {
   outcome: ModelRequestUsage["outcome"];

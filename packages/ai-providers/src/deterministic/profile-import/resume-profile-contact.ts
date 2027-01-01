@@ -104,7 +104,7 @@ export function inferProfessionalSummary(
   };
 }
 
-export function inferLinkKind(url: string): CandidateLinkKind {
+function inferLinkKind(url: string): CandidateLinkKind {
   if (/linkedin\.com/i.test(url)) {
     return "linkedin";
   }
@@ -143,7 +143,7 @@ export function inferLinkKind(url: string): CandidateLinkKind {
   return "other";
 }
 
-export function inferLinkLabel(url: string): string {
+function inferLinkLabel(url: string): string {
   if (/linkedin\.com/i.test(url)) {
     return "LinkedIn";
   }

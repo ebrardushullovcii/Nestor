@@ -693,11 +693,3 @@ export function buildAudioTranscriptionsUrl(baseUrl: string): string {
   const normalizedBaseUrl = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
   return new URL("audio/transcriptions", normalizedBaseUrl).toString();
 }
-
-export type {
-  ChatCompletionsPayload,
-  CompatibleMessage,
-  CompatibleTool,
-  ModelUsagePayload,
-  ResponsesPayload,
-} from "./transport/model-protocol-payloads";
