@@ -1,4 +1,4 @@
-import { resolveSendResume } from "../../applying/verified-upload-receipts";
+import { resolveSendResume } from "../../applying/documents/verified-upload-receipts";
 import { loadVerifiedResumeBytes } from "@nestor/browser-runtime";
 import type {
   ApplicationResumeArtifact,

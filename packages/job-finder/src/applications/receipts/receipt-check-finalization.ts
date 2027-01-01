@@ -5,7 +5,7 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
-import type { currentSendOutcomes } from "../../applying/current-send-outcomes";
+import type { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { bindReceiptCheckPage } from "./receipt-check-page";
 import type { runReceiptCheckBrowserFlow } from "./receipt-check-browser-retry";

@@ -9,7 +9,7 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
 import { type JobStore, type ResumeWriteLease } from "@nestor/db/job-store";
-import { currentSendOutcomes } from "../../applying/current-send-outcomes";
+import { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import {
   followRecordedSends,

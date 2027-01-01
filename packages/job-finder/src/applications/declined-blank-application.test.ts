@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   runAgentApplicationPreparation,
   type ApplyPreparationInput,
-} from "../applying/agent-application-preparation";
+} from "../applying/preparation/agent-application-preparation";
 import { createSeed } from "../test-fixtures";
 
 const PAGE_URL = "https://careers.example.test/jobs/jane/apply";

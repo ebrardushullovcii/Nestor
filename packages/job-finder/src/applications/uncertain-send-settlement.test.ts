@@ -21,7 +21,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { currentSendOutcomes } from "../applying/current-send-outcomes";
+import { currentSendOutcomes } from "../applying/sending/current-send-outcomes";
 import { createSeed } from "../test-fixtures";
 import {
   applicationIdentity,

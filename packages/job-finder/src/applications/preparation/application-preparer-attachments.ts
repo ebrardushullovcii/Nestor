@@ -1,6 +1,6 @@
-import type { collectVerifiedUploadReceipts } from "../../applying/collect-verified-upload-receipts";
+import type { collectVerifiedUploadReceipts } from "../../applying/documents/collect-verified-upload-receipts";
 import { isWaitingSendOutcome } from "../receipts/uncertain-send-settlement";
-import { stripPreparedSnapshotCheckpoints } from "../../applying/prepared-application-snapshot";
+import { stripPreparedSnapshotCheckpoints } from "../../applying/preparation/prepared-application-snapshot";
 import type { compactAfterPressObservations } from "@nestor/browser-agent";
 import type { ExecuteApplicationFlowInput } from "@nestor/browser-runtime";
 import type {
@@ -13,8 +13,8 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
-import { buildApplyLetterDependencies } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
+import { buildApplyLetterDependencies } from "../../applying/preparation/agent-application-preparation";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
 import type { checkApplicationSiteQuota } from "../run/application-admission-quota";

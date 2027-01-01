@@ -5,7 +5,7 @@ import type {
   CandidateAsset,
 } from "@nestor/contracts";
 import type { ApplicationAttachmentArtifact } from "@nestor/browser-runtime";
-import type { CandidateAssetResolver } from "../shared/workspace-service-contracts";
+import type { CandidateAssetResolver } from "../../shared/workspace-service-contracts";
 
 function compareAnswerRecency(
   left: ApplicationAnswerRecord,

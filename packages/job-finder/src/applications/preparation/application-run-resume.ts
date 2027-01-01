@@ -1,4 +1,4 @@
-import type { readPreparedApplicationSnapshot } from "../../applying/prepared-application-snapshot";
+import type { readPreparedApplicationSnapshot } from "../../applying/preparation/prepared-application-snapshot";
 import {
   ApplicationResumeArtifactSchema,
   type ApplicationResumeArtifact,
@@ -10,14 +10,14 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
-import { renderApplicationResume } from "../../applying/resume-artifacts";
-import { renderReadyJobResume } from "../../applying/ready-job-resume";
+import { renderApplicationResume } from "../../applying/documents/resume-artifacts";
+import { renderReadyJobResume } from "../../applying/documents/ready-job-resume";
 import {
   approvedJobResumeIdentity,
   loadApprovedJobResumeBytes,
   loadOriginalResumeBytes,
   originalResumeFileName,
-} from "../../applying/resume-file-identity";
+} from "../../applying/documents/resume-file-identity";
 import { toResumeJob } from "../../resumes/write-resume";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import { AggressiveApprovalInvalidatedError } from "./application-resume-approval";

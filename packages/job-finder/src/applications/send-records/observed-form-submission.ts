@@ -1,7 +1,7 @@
 import {
   runApplicationSubmissionRuntime,
   type ApplicationSubmissionRuntimeInput,
-} from "../../applying/application-submission-runtime";
+} from "../../applying/sending/application-submission-runtime";
 import { createFormSendReservations } from "../queue/site-queue-scheduling";
 
 export function createObservedFormSubmission() {

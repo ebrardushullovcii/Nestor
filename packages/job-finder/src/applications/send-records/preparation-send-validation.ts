@@ -5,7 +5,7 @@ import type {
   ApplicationRow,
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 
 type ValidatePreparationReceiptRevisionInput = {

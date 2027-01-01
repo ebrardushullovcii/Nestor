@@ -10,7 +10,7 @@ import { mergeReviewAnswers, readReviewAnswers } from "./apply-review-answers";
 import {
   mergeReviewAttachments,
   readEarlierAttachments,
-} from "./apply-review-attachments";
+} from "../documents/apply-review-attachments";
 
 /** The address and recorded step identify a screen, without interpreting its label. */
 function reviewFieldOrigin(fieldKey: string | undefined): string | null {

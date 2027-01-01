@@ -20,7 +20,7 @@ import type { createJobSitesStore, JobStore } from "@nestor/db/job-store";
 import {
   originalProfileResume,
   toApplyLlmClient,
-} from "../applying/agent-application-preparation";
+} from "../applying/preparation/agent-application-preparation";
 
 export interface Setup {
   url: string;

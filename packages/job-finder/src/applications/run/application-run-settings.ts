@@ -13,7 +13,7 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import { createHash } from "node:crypto";
 import { profileFactsDigest } from "./answer-dependencies";
-import { describeFormQuestion, type FormQuestion } from "../../applying/questions";
+import { describeFormQuestion, type FormQuestion } from "../../applying/review/questions";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import {
   PERSON_SEND_INSTRUCTION,

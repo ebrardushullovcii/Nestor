@@ -6,7 +6,7 @@ import {
 import type {
   JobFinderDocumentManager,
   RenderedLetterArtifact,
-} from "../shared/workspace-service-contracts";
+} from "../../shared/workspace-service-contracts";
 import { sha256Of } from "./resume-file-identity";
 
 const DOCX_MIME_TYPE =

@@ -7,7 +7,7 @@ import {
 import type {
   JobFinderDocumentManager,
   RenderedLetterArtifact,
-} from "../shared/workspace-service-contracts";
+} from "../../shared/workspace-service-contracts";
 import {
   type SavedJob,
   type CandidateProfile,
@@ -19,10 +19,10 @@ import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
 } from "@nestor/contracts";
 import type { ApplicationLetterDependencies } from "./application-letter-provider";
-import { applyingConversationKey } from "./apply-conversation-key";
+import { applyingConversationKey } from "../preparation/apply-conversation-key";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { toResumeJob } from "../resumes/write-resume";
+import { toResumeJob } from "../../resumes/write-resume";
 import {
   getRejectedModelRequest,
   getAiProviderAccessFailure,

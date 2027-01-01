@@ -1,4 +1,4 @@
-import { describeSavedFormAnswer } from "../applying/saved-form-answer";
+import { describeSavedFormAnswer } from "../applying/review/saved-form-answer";
 import {
   UpsertSavedFormAnswerInputSchema,
   NEEDS_YOU_COMMANDS,

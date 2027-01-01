@@ -1,5 +1,5 @@
 import { retainAfterPressObservations } from "@nestor/browser-agent";
-import { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import { createApplyHistoryReader } from "../send-records/application-history";
 import { buildPreparationQuestionInput } from "./application-preparer-questions";
 import { buildPreparationAttachmentInput } from "./application-preparer-attachments";

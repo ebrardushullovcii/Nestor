@@ -9,7 +9,7 @@ import {
   type JobSiteProfileReport,
 } from "@nestor/contracts";
 import { createJobSitesStore, type JobStore } from "@nestor/db/job-store";
-import { originalProfileResume } from "../../applying/agent-application-preparation";
+import { originalProfileResume } from "../../applying/preparation/agent-application-preparation";
 
 export function createApplicationAccountSite({ jobs }: { jobs: JobStore }) {
   function sourceFor(job: JobDetail): JobSite | null {

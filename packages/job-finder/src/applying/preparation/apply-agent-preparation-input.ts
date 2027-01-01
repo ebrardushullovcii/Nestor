@@ -10,8 +10,8 @@ import type {
   ApplicationReviewCard,
 } from "@nestor/contracts";
 import type { ApplyPreparationInput } from "./apply-preparation-authority";
-import type { ApplicationLetterDependencies } from "./application-letter-provider";
-import type { ApplySubmissionHandoff } from "./apply-submission-handoff";
+import type { ApplicationLetterDependencies } from "../documents/application-letter-provider";
+import type { ApplySubmissionHandoff } from "../sending/apply-submission-handoff";
 
 /** The conversation key for one person's applications. */
 

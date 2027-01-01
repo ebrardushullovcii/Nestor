@@ -5,12 +5,12 @@ import {
   type StoredResume,
   type ResumeRenderDocument,
 } from "@nestor/contracts";
-import type { RenderedLetterArtifact } from "../shared/workspace-service-contracts";
+import type { RenderedLetterArtifact } from "../../shared/workspace-service-contracts";
 import {
   applicationResumeSkills,
   applicationResumeText,
 } from "./application-resume-content";
-import { buildResumeRenderDocument } from "../resumes/resume-render-document";
+import { buildResumeRenderDocument } from "../../resumes/resume-render-document";
 
 import {
   approvedJobResumeIdentity,

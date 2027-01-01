@@ -15,7 +15,7 @@ import {
   type BoardCheckTarget,
   type JobStore,
 } from "@nestor/db/job-store";
-import { toApplyLlmClient } from "../applying/agent-application-preparation";
+import { toApplyLlmClient } from "../applying/preparation/agent-application-preparation";
 import {
   BOARD_CHECK_INTERVAL_MS,
   buildBoardSummary,

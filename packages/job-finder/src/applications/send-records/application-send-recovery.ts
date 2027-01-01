@@ -10,7 +10,7 @@ import {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { SendGuards } from "@nestor/db/job-store";
-import { currentSendOutcomes } from "../../applying/current-send-outcomes";
+import { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
 
 type SendLedger = Pick<SendGuards, "getSubmissionIdempotencyRecord"> & {
   listSubmissionOutcomeRecords(options?: {

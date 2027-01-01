@@ -9,7 +9,7 @@ import {
   buildSettlementReceipt,
   type SettlementReceiptDetails,
 } from "./settlement-receipt";
-import { currentSendOutcomes } from "../../applying/current-send-outcomes";
+import { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
 
 type ListedSendOutcomeRecord = {
   id?: string;

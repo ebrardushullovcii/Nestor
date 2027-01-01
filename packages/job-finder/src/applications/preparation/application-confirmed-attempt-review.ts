@@ -2,7 +2,7 @@ import { buildConfirmedSubmissionDetails } from "../send-records/confirmed-submi
 import {
   filterInvalidatedReviewAttachments,
   selectReviewWithSendSnapshot,
-} from "../../applying/verified-upload-receipts";
+} from "../../applying/documents/verified-upload-receipts";
 import type {
   ApplicationAttemptProgress,
   ApplicationRow,

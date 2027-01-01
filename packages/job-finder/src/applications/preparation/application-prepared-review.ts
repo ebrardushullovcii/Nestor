@@ -1,13 +1,13 @@
-import { filterInvalidatedReviewAttachments } from "../../applying/verified-upload-receipts";
+import { filterInvalidatedReviewAttachments } from "../../applying/documents/verified-upload-receipts";
 import type {
   ApplicationAttemptProgress,
   ApplicationReviewCard,
 } from "@nestor/contracts";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import {
   mergeApplyReviewCards,
   scopeReviewCardToSameOrigin,
-} from "../../applying/agent-application-preparation";
+} from "../../applying/preparation/agent-application-preparation";
 import { filterClearedReviewAnswers } from "./cleared-review-answers";
 import { accessKind } from "../run/application-access-kind";
 import type {

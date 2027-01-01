@@ -3,7 +3,7 @@ import {
   buildAttemptUploadReceiptsFromProgress,
   buildAttemptUploadReceiptsFromReview,
   filterInvalidatedUploadReceipts,
-} from "../../applying/verified-upload-receipts";
+} from "../../applying/documents/verified-upload-receipts";
 import type {
   ApplicationAttemptProgress,
   ApplicationReviewCard,

@@ -4,7 +4,7 @@ import {
   buildPreparedSnapshotSendInstruction,
   probePreparedTabLiveness,
   type PreparedTabLivenessProbe,
-} from "../../applying/prepared-application-snapshot";
+} from "../../applying/preparation/prepared-application-snapshot";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { verifyApplicationPreparedResume } from "../preparation/prepared-resume-verification";
 

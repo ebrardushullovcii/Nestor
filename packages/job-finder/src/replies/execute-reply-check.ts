@@ -12,7 +12,7 @@ import {
   type CheckRepliesResult,
   type ReplyCheckState,
 } from "@nestor/contracts";
-import { toApplyLlmClient } from "../applying/agent-application-preparation";
+import { toApplyLlmClient } from "../applying/preparation/agent-application-preparation";
 
 import type {
   CheckRepliesOptions,

@@ -3,7 +3,7 @@ import {
   type ApplicationSendPress,
 } from "@nestor/contracts";
 
-import type { ApplicationSubmissionRuntimeResult } from "../../applying/application-submission-runtime";
+import type { ApplicationSubmissionRuntimeResult } from "../../applying/sending/application-submission-runtime";
 
 /**
  * Plain sentences for the reason codes Nestor's own send path reports. They

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import type { PreparedApplicationSnapshot } from "./prepared-application-snapshot";
+import type { PreparedApplicationSnapshot } from "../preparation/prepared-application-snapshot";
 
 interface VerifiedResumeArtifactCheck {
   ok: boolean;

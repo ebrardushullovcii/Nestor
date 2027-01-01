@@ -1,4 +1,4 @@
-import type { resolveSendResume } from "../../applying/verified-upload-receipts";
+import type { resolveSendResume } from "../../applying/documents/verified-upload-receipts";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type {
   ApplicationAttemptProgress,
@@ -13,9 +13,9 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
-import type { originalProfileResume } from "../../applying/agent-application-preparation";
-import type { runApplicationSubmissionRuntime } from "../../applying/application-submission-runtime";
-import { type ApplicationSubmissionRuntimeInput } from "../../applying/application-submission-runtime";
+import type { originalProfileResume } from "../../applying/preparation/agent-application-preparation";
+import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
+import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { readApplicationLinkedAnswers } from "../preparation/application-linked-answers";
 import type { readApplicationAdmission } from "./application-admission";

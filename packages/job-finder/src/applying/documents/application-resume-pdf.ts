@@ -6,7 +6,7 @@ import type {
   SavedJob,
   StoredResume,
 } from "@nestor/contracts";
-import type { JobFinderDocumentManager } from "../shared/workspace-service-contracts";
+import type { JobFinderDocumentManager } from "../../shared/workspace-service-contracts";
 import { sha256Of } from "./resume-file-identity";
 
 export type ApplicationResumeRenderInput = {

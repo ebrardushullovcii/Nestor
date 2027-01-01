@@ -1,5 +1,5 @@
 import type { ApplicationReviewCard } from "@nestor/contracts";
-import { readPreparedApplicationSnapshot } from "../../applying/prepared-application-snapshot";
+import { readPreparedApplicationSnapshot } from "../../applying/preparation/prepared-application-snapshot";
 import type {
   ApplicationRow,
   ApplyExecutionResult,

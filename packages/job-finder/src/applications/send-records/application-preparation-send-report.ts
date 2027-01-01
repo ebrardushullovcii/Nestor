@@ -1,5 +1,5 @@
 import type { applicationIdentity } from "../application-identity";
-import type { resolveSendResume } from "../../applying/verified-upload-receipts";
+import type { resolveSendResume } from "../../applying/documents/verified-upload-receipts";
 import { isWaitingSendOutcome } from "../receipts/uncertain-send-settlement";
 import type { ApplyPrePressSnapshot } from "@nestor/browser-agent";
 import type {
@@ -13,7 +13,7 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import { formatLocalClockWithOffset } from "../run/application-form-instructions";
 import { lookupPreparationSend } from "./preparation-send-lookup";

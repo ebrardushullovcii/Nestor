@@ -1,6 +1,6 @@
 import type { applicationIdentity } from "../application-identity";
 import { resolveSafeSendDestinationUrl } from "./confirmed-submission-details";
-import type { resolveSendResume } from "../../applying/verified-upload-receipts";
+import type { resolveSendResume } from "../../applying/documents/verified-upload-receipts";
 import type { ApplyPrePressSnapshot } from "@nestor/browser-agent";
 import type {
   ApplicationAuthorityEnvelope,
@@ -11,8 +11,8 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
-import { recordReportedSend } from "../../applying/record-reported-send";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
+import { recordReportedSend } from "../../applying/sending/record-reported-send";
 import { traceVerificationOutcome } from "../page-handoffs/application-verification-trace";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 

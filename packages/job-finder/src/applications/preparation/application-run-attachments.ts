@@ -10,8 +10,8 @@ import {
 import type { JobStore } from "@nestor/db/job-store";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { resumeDocumentLabel } from "../../applying/agent-application-preparation";
-import { resolveApplicationAttachmentsForExecution } from "../../applying/workspace-application-attachments";
+import { resumeDocumentLabel } from "../../applying/preparation/agent-application-preparation";
+import { resolveApplicationAttachmentsForExecution } from "../../applying/documents/workspace-application-attachments";
 import { applicationAnswerDependencies } from "../run/answer-dependencies";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import type { loadApplicationRunResume } from "./application-run-resume";

@@ -7,7 +7,7 @@ import {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { randomUUID } from "node:crypto";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import { traceVerificationOutcome } from "../page-handoffs/application-verification-trace";
 import type { lookupInvestigatedSend } from "./receipt-check-send-lookup";
 import type { buildInvestigatedSendEvidence } from "./receipt-check-send-evidence";

@@ -8,7 +8,7 @@ export {
   recordApplicationAuthoritySuccessor,
   resolveApplicationAuthoritySuccessorId,
   withApplicationAuthorityGate,
-} from "./applying/application-authority-gate";
+} from "./applying/preparation/application-authority-gate";
 export * from "./resume-import/resume-import-benchmark";
 export type {
   CandidateAssetResolver,

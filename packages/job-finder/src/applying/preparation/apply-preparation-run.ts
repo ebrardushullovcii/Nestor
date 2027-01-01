@@ -16,13 +16,13 @@ import {
 } from "./apply-agent-config";
 import { replayWithApprovedLetter } from "./prepared-application-snapshot";
 import { runApplyAgentSafely } from "./apply-agent-safe-run";
-import { createApplicationLetterProvider } from "./application-letter-provider";
+import { createApplicationLetterProvider } from "../documents/application-letter-provider";
 import { recordPreparationFailure } from "./apply-preparation-failure";
-import { buildApplyReviewCard } from "./apply-review-card";
-import { decideApplySubmissionHandoff } from "./apply-submission-handoff";
+import { buildApplyReviewCard } from "../review/apply-review-card";
+import { decideApplySubmissionHandoff } from "../sending/apply-submission-handoff";
 import { toQuestions, toBlocker } from "./apply-agent-results";
 import { resolvePreparationDisposition } from "./apply-preparation-disposition";
-import { recordPreparedExecution } from "./apply-prepared-execution";
+import { recordPreparedExecution } from "../sending/apply-prepared-execution";
 
 export async function runAgentApplicationPreparation(
   input: AgentApplicationPreparationInput,

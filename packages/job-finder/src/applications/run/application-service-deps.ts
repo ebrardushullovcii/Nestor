@@ -16,7 +16,7 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore, SendGuards } from "@nestor/db/job-store";
-import type { SubmitPreparedApplicationRepository } from "../../applying/apply-submission-handoff";
+import type { SubmitPreparedApplicationRepository } from "../../applying/sending/apply-submission-handoff";
 import type {
   CandidateAssetResolver,
   JobFinderDocumentManager,

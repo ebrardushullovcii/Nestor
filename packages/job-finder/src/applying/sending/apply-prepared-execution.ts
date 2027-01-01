@@ -1,11 +1,11 @@
-import type { AgentApplicationPreparationInput } from "./apply-agent-preparation-input";
+import type { AgentApplicationPreparationInput } from "../preparation/apply-agent-preparation-input";
 import type { ApplyAgentResult } from "@nestor/browser-agent";
 import type {
   ApplicationAttemptQuestion,
   ApplicationAttemptBlocker,
   ApplyExecutionResult,
 } from "@nestor/contracts";
-import type { resolvePreparationDisposition } from "./apply-preparation-disposition";
+import type { resolvePreparationDisposition } from "../preparation/apply-preparation-disposition";
 import { buildPreparationResult } from "@nestor/browser-runtime";
 import {
   summaryFor,
@@ -13,7 +13,7 @@ import {
   nextActionFor,
   toExternalWrites,
   toModelUse,
-} from "./apply-agent-results";
+} from "../preparation/apply-agent-results";
 
 export function recordPreparedExecution(
   input: AgentApplicationPreparationInput,

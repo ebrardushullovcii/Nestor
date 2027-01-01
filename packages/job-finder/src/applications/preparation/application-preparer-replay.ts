@@ -1,8 +1,8 @@
-import { toFormReplayPreparedSnapshot } from "../../applying/prepared-application-snapshot";
+import { toFormReplayPreparedSnapshot } from "../../applying/preparation/prepared-application-snapshot";
 import type { ApplyExecutionResult } from "@nestor/contracts";
 import { readSavedApplicationAnswers } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import type { applicationAnswerDependencies } from "../run/answer-dependencies";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";

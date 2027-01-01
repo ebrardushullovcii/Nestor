@@ -24,7 +24,7 @@ import {
   runApplicationSubmissionRuntime,
   type ApplicationSubmissionBrowserRuntime,
   type ApplicationSubmissionRuntimeInput,
-} from "./application-submission-runtime";
+} from "./sending/application-submission-runtime";
 
 const NOW = "2026-08-27T10:00:00.000Z";
 const EXPIRES_AT = "2026-08-27T11:00:00.000Z";

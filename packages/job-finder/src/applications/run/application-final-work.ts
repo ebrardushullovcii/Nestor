@@ -2,11 +2,11 @@ import {
   filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
   reviewWithVerifiedUploads,
-} from "../../applying/verified-upload-receipts";
+} from "../../applying/documents/verified-upload-receipts";
 import {
   buildPreparedApplicationSnapshot,
   embedPreparedApplicationSnapshotCheckpoint,
-} from "../../applying/prepared-application-snapshot";
+} from "../../applying/preparation/prepared-application-snapshot";
 import type { ApplicationRow, JobDetail } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { stampApplyTimingAttempt } from "./apply-usage";

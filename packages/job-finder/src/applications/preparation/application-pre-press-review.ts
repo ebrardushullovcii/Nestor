@@ -1,11 +1,11 @@
-import { filterInvalidatedReviewAttachments } from "../../applying/verified-upload-receipts";
+import { filterInvalidatedReviewAttachments } from "../../applying/documents/verified-upload-receipts";
 import type { ApplyPrePressSnapshot } from "@nestor/browser-agent";
 import { intendedAccountEmail, type JobDetail } from "@nestor/contracts";
 import {
   buildApplyReviewCard,
   mergeApplyReviewCards,
   scopeReviewCardToSameOrigin,
-} from "../../applying/agent-application-preparation";
+} from "../../applying/preparation/agent-application-preparation";
 import type { readApplicationAdmission } from "../run/application-admission";
 import type { readApplicationRunAttachments } from "./application-run-attachments";
 import type { createFormProgress } from "../run/application-attempt-state";

@@ -1,5 +1,5 @@
 import type { ReadyApplicationSend } from "../send-records/application-ready-send";
-import type { resolveSendResume } from "../../applying/verified-upload-receipts";
+import type { resolveSendResume } from "../../applying/documents/verified-upload-receipts";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type {
   ApplicationAutomationMode,
@@ -16,9 +16,9 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
 import { type JobStore, type ResumeWriteLease } from "@nestor/db/job-store";
-import type { originalProfileResume } from "../../applying/agent-application-preparation";
-import type { runApplicationSubmissionRuntime } from "../../applying/application-submission-runtime";
-import { type ApplicationSubmissionRuntimeInput } from "../../applying/application-submission-runtime";
+import type { originalProfileResume } from "../../applying/preparation/agent-application-preparation";
+import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
+import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { createApplicationWorkers } from "../queue/application-workers";
 

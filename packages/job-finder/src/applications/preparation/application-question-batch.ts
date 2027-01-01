@@ -9,11 +9,11 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { createHash } from "node:crypto";
-import type { describeFormQuestion } from "../../applying/questions";
+import type { describeFormQuestion } from "../../applying/review/questions";
 import {
   eligibilityQuestionContext,
   type FormQuestion,
-} from "../../applying/questions";
+} from "../../applying/review/questions";
 import type { createFormProgress } from "../run/application-attempt-state";
 
 type RecordApplicationQuestionBatchInput = {

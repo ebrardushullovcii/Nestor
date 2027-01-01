@@ -1,4 +1,4 @@
-import { collectVerifiedUploadReceipts } from "../../applying/collect-verified-upload-receipts";
+import { collectVerifiedUploadReceipts } from "../../applying/documents/collect-verified-upload-receipts";
 import { compactAfterPressObservations } from "@nestor/browser-agent";
 import {
   SubmissionOutcomeRecordSchema,
@@ -8,7 +8,7 @@ import {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { unpressedSendNote } from "./send-attempt-facts";
-import { currentSendOutcomes } from "../../applying/current-send-outcomes";
+import { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
 import type { loadApplicationRunSettings } from "../run/application-run-settings";

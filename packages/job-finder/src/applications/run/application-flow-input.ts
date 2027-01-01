@@ -8,7 +8,7 @@ import {
   type JobFinderSettings,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { authorizeReviewedApplicationOrigin } from "../../applying/apply-authority-resolution";
+import { authorizeReviewedApplicationOrigin } from "../../applying/preparation/apply-authority-resolution";
 import { toResumeJob } from "../../resumes/write-resume";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import type { readApplicationAdmission } from "./application-admission";

@@ -16,7 +16,7 @@ import type {
   FormReplayPreparedLiveness,
   FormReplayPreparedSnapshot,
 } from "@nestor/browser-agent";
-import { resolveSendResume } from "./verified-upload-receipts";
+import { resolveSendResume } from "../documents/verified-upload-receipts";
 
 /**
  * Dedicated checkpoint ID inside `application_details.execution_json.checkpoints`

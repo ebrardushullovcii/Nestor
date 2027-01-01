@@ -1,5 +1,5 @@
 import { applicationIdentity } from "../application-identity";
-import { selectReviewWithSendSnapshot } from "../../applying/verified-upload-receipts";
+import { selectReviewWithSendSnapshot } from "../../applying/documents/verified-upload-receipts";
 import {
   normalizeFormQuestionPrompt,
   type ApplicationAttemptProgress,
@@ -7,7 +7,7 @@ import {
   type ApplicationRow,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-import { scopeReviewCardToSameOrigin } from "../../applying/agent-application-preparation";
+import { scopeReviewCardToSameOrigin } from "../../applying/preparation/agent-application-preparation";
 import { filterClearedReviewAnswers } from "./cleared-review-answers";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 import type {

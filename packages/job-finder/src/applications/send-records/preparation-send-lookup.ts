@@ -1,5 +1,5 @@
 import type { applicationIdentity } from "../application-identity";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 
 export async function lookupPreparationSend(state: {

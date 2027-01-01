@@ -7,8 +7,8 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
-import type { currentSendOutcomes } from "../../applying/current-send-outcomes";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
+import type { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
 import { lookupInvestigatedSend } from "./receipt-check-send-lookup";

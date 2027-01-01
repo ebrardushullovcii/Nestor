@@ -8,7 +8,7 @@ import { explicitApplicationCountry } from "@nestor/browser-agent";
 import {
   inferAdministrativeAreaCountry,
   resolveStatedLocationPlace,
-} from "../shared/location-normalization";
+} from "../../shared/location-normalization";
 import type {
   ApplicationAttemptQuestion,
   RequestNeedsYouInput,

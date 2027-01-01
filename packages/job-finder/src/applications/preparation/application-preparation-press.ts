@@ -1,5 +1,5 @@
 import type { applicationIdentity } from "../application-identity";
-import type { resolveSendResume } from "../../applying/verified-upload-receipts";
+import type { resolveSendResume } from "../../applying/documents/verified-upload-receipts";
 import { isWaitingSendOutcome } from "../receipts/uncertain-send-settlement";
 import type { ApplyPrePressSnapshot } from "@nestor/browser-agent";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
@@ -11,12 +11,12 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
-import type { runApplicationSubmissionRuntime } from "../../applying/application-submission-runtime";
-import { type ApplicationSubmissionRuntimeInput } from "../../applying/application-submission-runtime";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
+import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
+import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
 import type { sendPressFacts } from "../send-records/send-attempt-facts";
 import { explainSendReason } from "../send-records/send-attempt-facts";
-import { submitPreparedApplication } from "../../applying/apply-submission-handoff";
+import { submitPreparedApplication } from "../../applying/sending/apply-submission-handoff";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import { formatLocalClockWithOffset } from "../run/application-form-instructions";
 import { AggressiveApprovalInvalidatedError } from "./application-resume-approval";

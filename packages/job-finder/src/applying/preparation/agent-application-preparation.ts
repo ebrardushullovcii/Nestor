@@ -8,16 +8,16 @@ export {
 export {
   buildApplyLetterDependencies,
   writeJobCoverLetter,
-} from "./apply-cover-letter";
+} from "../documents/apply-cover-letter";
 
-export { buildApplyReviewCard } from "./apply-review-card";
+export { buildApplyReviewCard } from "../review/apply-review-card";
 
 export { createApplyFormPreparer } from "./apply-form-preparer";
 
 export {
   mergeApplyReviewCards,
   scopeReviewCardToSameOrigin,
-} from "./apply-review-card-merge";
+} from "../review/apply-review-card-merge";
 
 export { runAgentApplicationPreparation } from "./apply-preparation-run";
 

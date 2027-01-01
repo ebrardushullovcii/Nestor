@@ -9,7 +9,7 @@ import type { ApplyPreparationInput } from "./apply-preparation-authority";
 import { toApplyLlmClient } from "./apply-llm-client";
 import { runAgentApplicationPreparation } from "./apply-preparation-run";
 import type { AgentApplicationPreparationInput } from "./apply-agent-preparation-input";
-import type { ApplicationLetterDependencies } from "./application-letter-provider";
+import type { ApplicationLetterDependencies } from "../documents/application-letter-provider";
 import {
   type ExecuteApplicationFlowInput,
   buildPreparationResult,

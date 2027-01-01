@@ -3,10 +3,10 @@ import {
   resumeDocumentReference,
   normalizeFormQuestionPrompt,
 } from "@nestor/contracts";
-import type { resolveReviewSteps } from "./apply-review-card-continuation";
-import { reviewStepKey } from "./apply-review-identity";
-import { attachmentKey } from "./apply-review-identity";
-import { reviewQuestionKey } from "./apply-review-card";
+import type { resolveReviewSteps } from "../review/apply-review-card-continuation";
+import { reviewStepKey } from "../review/apply-review-identity";
+import { attachmentKey } from "../review/apply-review-identity";
+import { reviewQuestionKey } from "../review/apply-review-card";
 
 export function readEarlierAttachments(
   previous: ApplicationReviewCard,

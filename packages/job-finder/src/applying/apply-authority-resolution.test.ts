@@ -9,8 +9,8 @@ import {
   authorizeReviewedApplicationOrigin,
   PREPARE_ONLY_AUTHORITY,
   resolveApplyAuthority,
-} from "./apply-authority-resolution";
-import { withApplicationAuthorityGate } from "./application-authority-gate";
+} from "./preparation/apply-authority-resolution";
+import { withApplicationAuthorityGate } from "./preparation/application-authority-gate";
 
 /**
  * What one application may do.

@@ -14,7 +14,7 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
-import type { originalProfileResume } from "../../applying/agent-application-preparation";
+import type { originalProfileResume } from "../../applying/preparation/agent-application-preparation";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 import type { createLifecycleState } from "../queue/application-workers";
 import { readReceiptCheckObservations } from "./application-receipt-handoff";

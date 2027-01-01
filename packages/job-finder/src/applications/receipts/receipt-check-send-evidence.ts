@@ -6,7 +6,7 @@ import type {
 } from "@nestor/contracts";
 import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
 import { randomUUID } from "node:crypto";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import { formatLocalClockWithOffset } from "../run/application-form-instructions";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
 import type { lookupInvestigatedSend } from "./receipt-check-send-lookup";

@@ -244,5 +244,13 @@ export const BROWSER_AGENT_AREAS = {
 
 /** Smaller folders within the package behind the screens. */
 export const JOB_FINDER_CORE_PARTS = {
-  "applications": ["page-handoffs","preparation","queue","receipts","run","send-records"],
+  applying: ["documents", "preparation", "review", "sending"],
+  applications: [
+    "page-handoffs",
+    "preparation",
+    "queue",
+    "receipts",
+    "run",
+    "send-records",
+  ],
 };

@@ -1,6 +1,6 @@
 import type { SubmissionOutcomeRecord } from "@nestor/contracts";
 import { applicationIdentity } from "../application-identity";
-import type { resolveSendResume } from "../../applying/verified-upload-receipts";
+import type { resolveSendResume } from "../../applying/documents/verified-upload-receipts";
 import { isWaitingSendOutcome } from "../receipts/uncertain-send-settlement";
 import type { ApplyAgentResult } from "@nestor/browser-agent";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
@@ -11,10 +11,10 @@ import {
   type ApplicationRow,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { withApplicationAuthorityGate } from "../../applying/application-authority-gate";
-import type { runApplicationSubmissionRuntime } from "../../applying/application-submission-runtime";
-import { type ApplicationSubmissionRuntimeInput } from "../../applying/application-submission-runtime";
-import { submitPreparedApplication } from "../../applying/apply-submission-handoff";
+import { withApplicationAuthorityGate } from "../../applying/preparation/application-authority-gate";
+import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
+import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
+import { submitPreparedApplication } from "../../applying/sending/apply-submission-handoff";
 import type { ApplicationServiceDeps } from "../run/application-service-deps";
 
 export type ReadyApplicationSend = {

@@ -4,9 +4,9 @@ import {
   type ApplyExecutionResult,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { createApplyFormPreparer } from "../../applying/agent-application-preparation";
-import type { describeFormQuestion } from "../../applying/questions";
-import { type FormQuestion } from "../../applying/questions";
+import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
+import type { describeFormQuestion } from "../../applying/review/questions";
+import { type FormQuestion } from "../../applying/review/questions";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
