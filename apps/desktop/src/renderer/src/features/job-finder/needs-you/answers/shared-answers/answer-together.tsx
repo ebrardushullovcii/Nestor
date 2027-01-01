@@ -1,14 +1,14 @@
 import { type WaitingQuestion } from "@nestor/contracts";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { useEffect, useRef, useState } from "react";
-import { useJobFinderOverlayOwnership } from "../../shared/navigation/job-finder-overlay-ownership";
-import type { AnswerRecipient } from "../progress/answer-progress";
+import { useJobFinderOverlayOwnership } from "../../../shared/navigation/job-finder-overlay-ownership";
+import type { AnswerRecipient } from "../../progress/answer-progress";
 import { AnswerTogetherFooter } from "./answer-together-footer";
 import { AnswerTogetherQuestions } from "./answer-together-questions";
 import { prepareTogetherAnswers } from "./prepare-together-answers";
-import type { reviewedAnswerError } from "./reviewed-answer-error";
-import { describeError } from "../task/task-answer-copy";
-import { useUndoableAction } from "../workbench/use-triage";
+import type { reviewedAnswerError } from "../reviewed-answer-error";
+import { describeError } from "../../task/task-answer-copy";
+import { useUndoableAction } from "../../workbench/use-triage";
 
 type Props = {
   taskIds: number[];

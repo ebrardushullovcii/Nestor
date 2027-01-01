@@ -1,6 +1,6 @@
 import type { NeedsYouAnswerGroup } from "@nestor/contracts";
 import type { MouseEvent, ReactNode } from "react";
-import type { ScopedAnswer } from "./scoped-answer";
+import type { ScopedAnswer } from "../shared-answers/scoped-answer";
 
 export type AnswerCardProps = {
   group: NeedsYouAnswerGroup;

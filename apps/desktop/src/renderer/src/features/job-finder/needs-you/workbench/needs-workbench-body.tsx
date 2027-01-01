@@ -6,7 +6,7 @@ import type { useAiAccountNeeds } from "../../shared/notices/use-ai-account-need
 import type { useSiteProfileSteps } from "../../shared/notices/use-needs-you-count";
 import { AiAccountNeedItem } from "../task/ai-account-need";
 import type { NeedsWorkbenchProps } from "../needs-view-props";
-import { QuestionsByApplication } from "../answers/questions-by-application";
+import { QuestionsByApplication } from "../answers/shared-answers/questions-by-application";
 import { SiteProfileStepsNotice } from "../profile-answers/site-profile-steps";
 import { TriageWorkbench } from "./triage-workbench";
 import type { workbenchWorkload } from "./workbench-counts";

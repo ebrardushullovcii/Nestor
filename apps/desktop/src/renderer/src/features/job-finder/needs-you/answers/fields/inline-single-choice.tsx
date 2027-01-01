@@ -5,7 +5,7 @@ import {
 } from "@renderer/components/ui/chip";
 import { cn } from "@renderer/lib/cn";
 import type { ForwardedRef } from "react";
-import { eligibilityOption } from "../../shared/triage-format";
+import { eligibilityOption } from "../../../shared/triage-format";
 const CHIP_LIMIT = 8;
 
 export function renderSingleChoice({

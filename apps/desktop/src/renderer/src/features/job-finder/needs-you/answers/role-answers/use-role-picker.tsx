@@ -1,6 +1,6 @@
 import type { NeedsYouAnswerGroup } from "@nestor/contracts";
 import { useState } from "react";
-import { distinctRoleLabels } from "../../shared/triage-format";
+import { distinctRoleLabels } from "../../../shared/triage-format";
 
 /** Store the exact role IDs shown, so a newly arriving role cannot silently
  * join a company selection between choosing the scope and saving. */

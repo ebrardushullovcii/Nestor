@@ -9,7 +9,7 @@ import {
   isUploadRepairPrompt,
 } from "@nestor/contracts";
 import { isOlderItem } from "../../shared/triage-format";
-import type { WorkbenchItem } from "../answers/employer-review-card";
+import type { WorkbenchItem } from "../answers/role-answers/employer-review-card";
 
 /** A shared card is older backlog only once its newest member is old. */
 export const olderGroup = (group: NeedsYouAnswerGroup, now: number) =>

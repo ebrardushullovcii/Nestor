@@ -1,15 +1,15 @@
 import type { WaitingQuestion } from "@nestor/contracts";
 import { waitingQuestionKey } from "@nestor/contracts";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { plural } from "../../shared/triage-format";
+import { plural } from "../../../shared/triage-format";
 import type {
   AnswerFollowUp,
   AnswerRecipient,
-} from "../progress/answer-progress";
-import { describeError } from "../task/task-answer-copy";
-import type { useUndoableAction } from "../workbench/use-triage";
-import { runTriage } from "../workbench/use-triage";
-import type { Flush, Role } from "../list/waiting-roles";
+} from "../../progress/answer-progress";
+import { describeError } from "../../task/task-answer-copy";
+import type { useUndoableAction } from "../../workbench/use-triage";
+import { runTriage } from "../../workbench/use-triage";
+import type { Flush, Role } from "../../list/waiting-roles";
 
 export function roleAnswerActions({
   shown,

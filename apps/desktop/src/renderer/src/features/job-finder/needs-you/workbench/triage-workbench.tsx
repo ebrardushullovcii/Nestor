@@ -1,4 +1,4 @@
-import { AnswerTogether } from "../answers/answer-together";
+import { AnswerTogether } from "../answers/shared-answers/answer-together";
 import { ParkedNeedsItems } from "../list/parked-needs-items";
 import { TriageQuickActions } from "./triage-quick-actions";
 import { TriageSelectedActions } from "./triage-selected-actions";

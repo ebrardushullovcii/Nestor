@@ -2,7 +2,7 @@ import { isStepHandoverPrompt } from "@nestor/contracts";
 import { ActionNeededLine } from "../../application-detail/handoff/action-needed-line";
 import { BlockedTaskStep } from "../browser-steps/blocked-task-step";
 import { ConfirmPageStep } from "../browser-steps/confirm-page-step";
-import { MatchingRoles } from "../answers/matching-roles";
+import { MatchingRoles } from "../answers/shared-answers/matching-roles";
 import { taskActionLine } from "./task-answer-copy";
 import { TaskBrowserStep } from "../browser-steps/task-browser-step";
 import { TaskFileAnswer } from "./task-file-answer";

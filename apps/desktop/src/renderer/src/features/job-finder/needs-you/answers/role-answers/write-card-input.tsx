@@ -4,7 +4,7 @@ import {
   UPLOAD_ATTACHED_ANSWER,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { InlineAnswer } from "./inline-answer";
+import { InlineAnswer } from "../fields/inline-answer";
 import type { useWriteCardDraft } from "./use-write-card-draft";
 import type { WriteCardProps } from "./write-card-props";
 

@@ -9,12 +9,12 @@ import {
   reusableAnswerCountry,
 } from "@nestor/contracts";
 import { useMemo, useState } from "react";
-import { plainText } from "../../shared/notices/handoff-text";
-import { companiesLine, stillNeedsLines } from "../../shared/triage-format";
+import { plainText } from "../../../shared/notices/handoff-text";
+import { companiesLine, stillNeedsLines } from "../../../shared/triage-format";
 import type { AnswerCardProps } from "./answer-card-props";
 import { savesOnClick } from "./instant-answer";
-import { useRolePicker } from "./use-role-picker";
-import { useWorkbenchDraft } from "../workbench/use-workbench-draft";
+import { useRolePicker } from "../role-answers/use-role-picker";
+import { useWorkbenchDraft } from "../../workbench/use-workbench-draft";
 
 export function useAnswerCardDraft({
   props,

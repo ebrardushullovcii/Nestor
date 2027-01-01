@@ -1,5 +1,5 @@
 import type { NeedsYouTriage } from "@nestor/contracts";
-import { employerRows } from "../answers/employer-review-card";
+import { employerRows } from "../answers/role-answers/employer-review-card";
 import type { NeedsWorkbenchProps } from "../needs-view-props";
 
 export function workbenchCounts({

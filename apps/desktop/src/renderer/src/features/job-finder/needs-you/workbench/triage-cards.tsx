@@ -1,9 +1,9 @@
-import { AnswerCardHeading } from "../answers/answer-card-heading";
-import { AnswerCardInput } from "../answers/answer-card-input";
-import type { AnswerCardProps } from "../answers/answer-card-props";
-import { AnswerCardScope } from "../answers/answer-card-scope";
+import { AnswerCardHeading } from "../answers/fields/answer-card-heading";
+import { AnswerCardInput } from "../answers/fields/answer-card-input";
+import type { AnswerCardProps } from "../answers/fields/answer-card-props";
+import { AnswerCardScope } from "../answers/fields/answer-card-scope";
 import { CARD_CLASS, holdWhileSettling } from "./triage-card-frame";
-import { useAnswerCardDraft } from "../answers/use-answer-card-draft";
+import { useAnswerCardDraft } from "../answers/fields/use-answer-card-draft";
 
 /** One click on a short choice saves it: there is nothing else to decide. */
 export function AnswerCard(props: AnswerCardProps) {

@@ -3,9 +3,9 @@ import { waitingQuestionKey } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { plural } from "../../shared/triage-format";
-import { InlineAnswer } from "./inline-answer";
-import { reviewRole } from "./reviewed-answer-error";
+import { plural } from "../../../shared/triage-format";
+import { InlineAnswer } from "../fields/inline-answer";
+import { reviewRole } from "../reviewed-answer-error";
 
 type TogetherQuestionsProps = {
   formText: string | undefined;

@@ -1,7 +1,7 @@
 import type { NeedsYouTriage } from "@nestor/contracts";
 import type { Dispatch, MouseEvent, RefObject, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { WorkbenchItem } from "../answers/employer-review-card";
+import type { WorkbenchItem } from "../answers/role-answers/employer-review-card";
 import type { TriageUnit } from "./triage-card-order";
 import { cardOrder } from "./triage-card-order";
 const CARD_SETTLE_MS = 500;

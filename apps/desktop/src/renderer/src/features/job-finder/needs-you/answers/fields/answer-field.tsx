@@ -7,9 +7,9 @@ import { Input } from "@renderer/components/ui/input";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { useEffect, useId, useRef, useState } from "react";
-import { ChoiceCards } from "../../shared/fields/choice-cards";
-import { plainText } from "../../shared/notices/handoff-text";
-import { eligibilityOption } from "../../shared/triage-format";
+import { ChoiceCards } from "../../../shared/fields/choice-cards";
+import { plainText } from "../../../shared/notices/handoff-text";
+import { eligibilityOption } from "../../../shared/triage-format";
 
 export function AnswerField(given: {
   question: Pick<

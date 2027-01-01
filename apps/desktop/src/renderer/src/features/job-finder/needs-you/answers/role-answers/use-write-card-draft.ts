@@ -5,14 +5,14 @@ import {
 import { useToast } from "@renderer/components/ui/toast";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { openPreparedApplication } from "../../application-detail/actions/open-application";
-import { plainText } from "../../shared/notices/handoff-text";
-import { stillNeedsLines } from "../../shared/triage-format";
-import { savesOnClick } from "./instant-answer";
-import { describeError } from "../task/task-answer-copy";
-import { askingEmployerRoles } from "../workbench/triage-card-exits";
+import { openPreparedApplication } from "../../../application-detail/actions/open-application";
+import { plainText } from "../../../shared/notices/handoff-text";
+import { stillNeedsLines } from "../../../shared/triage-format";
+import { savesOnClick } from "../fields/instant-answer";
+import { describeError } from "../../task/task-answer-copy";
+import { askingEmployerRoles } from "../../workbench/triage-card-exits";
 import { useRolePicker } from "./use-role-picker";
-import { useWorkbenchDraft } from "../workbench/use-workbench-draft";
+import { useWorkbenchDraft } from "../../workbench/use-workbench-draft";
 import type { WriteCardProps } from "./write-card-props";
 
 export function useWriteCardDraft({

@@ -5,11 +5,11 @@ import {
   companiesLine,
   distinctRoleLabels,
   plural,
-} from "../../shared/triage-format";
-import type { AnswerRecipient } from "../progress/answer-progress";
-import { reviewedAnswerError } from "./reviewed-answer-error";
-import type { useUndoableAction } from "../workbench/use-triage";
-import { runTriage } from "../workbench/use-triage";
+} from "../../../shared/triage-format";
+import type { AnswerRecipient } from "../../progress/answer-progress";
+import { reviewedAnswerError } from "../reviewed-answer-error";
+import type { useUndoableAction } from "../../workbench/use-triage";
+import { runTriage } from "../../workbench/use-triage";
 
 export function prepareTogetherAnswers({
   rows,

@@ -5,8 +5,8 @@ import type {
 } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useEffect, useMemo, useState } from "react";
-import { plural } from "../../shared/triage-format";
-import { formatApplications } from "../task/task-answer-copy";
+import { plural } from "../../../shared/triage-format";
+import { formatApplications } from "../../task/task-answer-copy";
 
 export function MatchingRoles({
   details,

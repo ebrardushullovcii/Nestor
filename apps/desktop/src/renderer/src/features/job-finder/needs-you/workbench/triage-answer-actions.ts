@@ -15,7 +15,7 @@ import {
   shortItem,
 } from "../../shared/triage-format";
 import type { AnswerFollowUp } from "../progress/answer-progress";
-import type { ScopedAnswer } from "../answers/scoped-answer";
+import type { ScopedAnswer } from "../answers/shared-answers/scoped-answer";
 import type { useSettledCards } from "./settled-cards";
 import { writeKey } from "./triage-card-order";
 import { answerReceipt } from "./triage-command-copy";

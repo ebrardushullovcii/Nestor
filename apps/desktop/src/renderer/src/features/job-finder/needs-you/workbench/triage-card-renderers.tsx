@@ -11,16 +11,16 @@ import type {
   RefObject,
   SetStateAction,
 } from "react";
-import type { WorkbenchItem } from "../answers/employer-review-card";
-import { EmployerReviewCard } from "../answers/employer-review-card";
+import type { WorkbenchItem } from "../answers/role-answers/employer-review-card";
+import { EmployerReviewCard } from "../answers/role-answers/employer-review-card";
 import type { useOpenPageTasks } from "../browser-steps/page-steps";
 import { PageGroup } from "../browser-steps/page-steps";
-import type { ScopedAnswer } from "../answers/scoped-answer";
+import type { ScopedAnswer } from "../answers/shared-answers/scoped-answer";
 import type { useSettledCards } from "./settled-cards";
 import { SettledCard } from "./settled-cards";
 import { writeKey } from "./triage-card-order";
 import { AnswerCard } from "./triage-cards";
-import { WriteCard } from "../answers/write-card";
+import { WriteCard } from "../answers/role-answers/write-card";
 
 export function triageCardRenderers({
   busy,

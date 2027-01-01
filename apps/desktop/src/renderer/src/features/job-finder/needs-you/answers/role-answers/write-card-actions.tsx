@@ -1,7 +1,7 @@
 import { Button } from "@renderer/components/ui/button";
 import { ArrowRight } from "lucide-react";
-import { itemDetailsRoute } from "../../shared/triage-format";
-import { CardExits } from "../workbench/triage-card-exits";
+import { itemDetailsRoute } from "../../../shared/triage-format";
+import { CardExits } from "../../workbench/triage-card-exits";
 import type { useWriteCardDraft } from "./use-write-card-draft";
 import type { WriteCardProps } from "./write-card-props";
 

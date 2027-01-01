@@ -1,6 +1,6 @@
 import type { NeedsYouTriage } from "@nestor/contracts";
 import { useMemo } from "react";
-import { employerRows } from "../answers/employer-review-card";
+import { employerRows } from "../answers/role-answers/employer-review-card";
 import {
   cardOrder,
   isEligibilityChoice,

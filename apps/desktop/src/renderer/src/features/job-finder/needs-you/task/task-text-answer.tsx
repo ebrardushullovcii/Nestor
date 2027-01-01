@@ -3,7 +3,7 @@ import type {
   NeedsYouTask,
   WorkbenchDraft,
 } from "@nestor/contracts";
-import { AnswerField } from "../answers/answer-field";
+import { AnswerField } from "../answers/fields/answer-field";
 import { PriorDecisions } from "../profile-answers/prior-decisions";
 import type { taskAnswerScope } from "./task-answer";
 
