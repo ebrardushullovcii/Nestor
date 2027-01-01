@@ -137,8 +137,6 @@ export function buildApplicationFlowInput(
     idempotencyKey: identity.resultId,
     ...(startingUrl ? { startingUrl } : {}),
     ...(reopenFromAddress ? { reopenFromAddress: true } : {}),
-    accountCreationAuthorized:
-      browserAgentPermissionsOf(settings).createAccounts,
     readIntendedAccountEmail: async () =>
       intendedAccountEmail((await deps.readInputs()).profile),
     readBrowserPermissions: async () =>

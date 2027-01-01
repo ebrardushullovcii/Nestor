@@ -747,8 +747,6 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
    * fields as they are filled. Defaults to `intermediateWritesAuthorized`.
    */
   pressesFormButtons?: boolean;
-  /** Whether this exact run may enter an account-creation flow. */
-  accountCreationAuthorized?: boolean;
   authority: ApplyAuthority;
   sources: ApplyAnswerSources;
   /** Identity of the application record every write is bound to. */

@@ -179,11 +179,6 @@ export interface ExecuteApplicationFlowInput extends ExecuteEasyApplyInput {
    */
   idempotencyKey?: string;
   /**
-   * Explicit account-creation authorization. Omitted values are false and
-   * the current production flow never creates accounts automatically.
-   */
-  accountCreationAuthorized?: boolean;
-  /**
    * Explicit customer permission for external, site-side persistence during
    * preparation, such as draft creation, autosave requests, or another
    * verified non-final transmission to the employer's server. Selecting a

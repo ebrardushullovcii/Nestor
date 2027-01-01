@@ -113,7 +113,6 @@ export function buildReceiptCheckFlowInput(
     ...(useRetained
       ? { startingUrl: retainedUrl ?? work?.reviewCard?.pageUrl ?? target }
       : {}),
-    accountCreationAuthorized: false,
     readIntendedAccountEmail: async () =>
       intendedAccountEmail((await deps.readInputs()).profile),
     readBrowserPermissions: async () =>
