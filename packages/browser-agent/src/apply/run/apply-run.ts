@@ -14,11 +14,7 @@ import { createApplyModelActivity } from "../model-activity";
 import { buildCanonicalProfileIdentity } from "../send-outcome-state";
 import type { ApplyObservationView } from "../apply-prompts";
 import { createPrimaryUploadObservationTracker } from "../attachment-receipt";
-import type {
-  AuxiliaryTabFormState,
-  OwnBrowserAuxiliaryHandoffSnapshot,
-  ReviewFormBucket,
-} from "../auxiliary-tab-handoff";
+import type { OwnBrowserAuxiliaryHandoffSnapshot } from "../tabs/own-browser-handoff";
 import type {
   EmployerAuxiliaryPrePressResult,
   EmployerAuxiliarySendSnapshot,
@@ -54,6 +50,8 @@ import type {
   RetainedAttachmentSeen,
   TrackedAttemptedAttachment,
 } from "../attachments/tracked-attachment";
+import type { ReviewFormBucket } from "../tabs/review-form";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
 
 /** What one application was started with. */
 class ApplyRunStart {

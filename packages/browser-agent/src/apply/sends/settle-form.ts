@@ -1,9 +1,5 @@
 import { safePageUrl } from "../send-page-evidence";
 import { carryForwardPostVerificationAttachments } from "../post-verification-attachments";
-import {
-  reconcileReviewFormBucket,
-  type AuxiliaryTabFormState,
-} from "../auxiliary-tab-handoff";
 import type {
   ApplyFormControl,
   ApplyFormObservation,
@@ -22,6 +18,8 @@ import {
 import { reconcileAttachments } from "../attachments/run-attachments";
 import { saveProgress } from "../page/save-progress";
 import { flushDeferredPostSendInvalidations } from "../attachments/upload-invalidations";
+import { reconcileReviewFormBucket } from "../tabs/read-review-form";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
 
 /** Bring what is remembered about the form up to date before a new press. */
 export function settleFormBeforeSend(

@@ -1,9 +1,5 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
-import { isSameAuxiliaryApplicationRoute } from "./auxiliary-tab-attachments";
-import type {
-  AuxiliaryTabFormState,
-  OwnBrowserAuxiliaryHandoffSnapshot,
-} from "./auxiliary-tab-handoff";
+import type { OwnBrowserAuxiliaryHandoffSnapshot } from "./tabs/own-browser-handoff";
 import type { EmployerAuxiliarySendSnapshot } from "./employer-auxiliary-send";
 import type { PrimarySendSnapshot } from "./pre-action-snapshots";
 import type {
@@ -11,6 +7,8 @@ import type {
   ApplyFormControl,
   ApplyFormObservation,
 } from "./types";
+import type { AuxiliaryTabFormState } from "./tabs/tab-form";
+import { isSameAuxiliaryApplicationRoute } from "./tabs/tab-upload-state";
 
 const STORED_RESUME_FIELD_RE = /\b(?:resume|cv|curriculum\s+vitae)\b/iu;
 const STORED_RESUME_VALUE_RE = /\.(?:pdf|docx?|rtf|odt)\b/iu;

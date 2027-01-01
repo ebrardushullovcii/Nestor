@@ -1,13 +1,13 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 import { screenKey } from "../form-replay";
-import { resolveAuxiliaryTabPrivacy } from "../auxiliary-tab-attachments";
-import {
-  createAuxiliaryTabFormState,
-  hasApplicantEmployerFormWork,
-  type AuxiliaryTabFormState,
-} from "../auxiliary-tab-handoff";
+import { resolveAuxiliaryTabPrivacy } from "./tab-attachments";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
+import { hasApplicantEmployerFormWork } from "./employer-tabs";
+import {
+  createAuxiliaryTabFormState,
+  type AuxiliaryTabFormState,
+} from "./tab-form";
 
 export function getOrCreateAuxTabForm(
   run: ApplyRun,

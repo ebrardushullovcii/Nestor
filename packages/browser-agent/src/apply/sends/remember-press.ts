@@ -4,7 +4,7 @@ import {
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
 import type { SubmissionActionRequest } from "@nestor/contracts";
-import { collectOwnBrowserAuxiliaryAttachments } from "../auxiliary-tab-handoff";
+import { collectOwnBrowserAuxiliaryAttachments } from "../tabs/own-browser-handoff";
 import type { EmployerAuxiliaryPrePressResult } from "../employer-auxiliary-send";
 import type {
   ApplyFormObservation,

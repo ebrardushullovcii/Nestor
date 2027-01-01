@@ -6,7 +6,6 @@ import {
   collectPreservedVerificationFieldKeys,
   scopeConflictsWithPress,
 } from "../post-verification-attachments";
-import { recordAuxiliaryPostSendAttachmentInvalidation } from "../auxiliary-tab-handoff";
 import { questionPrompt } from "../question-text";
 import type { ApplyFormObservation } from "../types";
 import type { UploadAttemptRecord } from "../run/run-records";
@@ -21,6 +20,7 @@ import { serializeApplicationData } from "../application-facts";
 import { isCoverLetterControl } from "../documents/cover-letter";
 import { headingSignatureOf } from "./tracked-attachment";
 import { seedPriorUploadReceipts } from "./prior-uploads";
+import { recordAuxiliaryPostSendAttachmentInvalidation } from "../tabs/tab-form";
 
 export function seedRetainedAttachments(
   run: ApplyRun,

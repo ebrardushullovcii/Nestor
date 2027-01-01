@@ -1,7 +1,7 @@
 import type { ApplicationAttemptProgress } from "@nestor/contracts";
 import { holdsAnswer, observedAttachmentLifecycle } from "../form-facts";
 
-export { sanitizeUploadPageUrl } from "../auxiliary-tab-attachments";
+export { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 import { screenKey } from "../form-replay";
 import { questionPrompt } from "../question-text";
 import type {

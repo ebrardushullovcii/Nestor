@@ -1,6 +1,5 @@
 import { redactVerificationText } from "@nestor/core/run-trace";
-import { buildAuxiliarySendPrePressSnapshot } from "../auxiliary-tab-attachments";
-import type { AuxiliaryTabFormState } from "../auxiliary-tab-handoff";
+import { buildAuxiliarySendPrePressSnapshot } from "../tabs/tab-attachments";
 import { buildEmployerAuxiliaryPrePressSnapshot } from "../employer-auxiliary-send";
 import type {
   ApplyFormControl,
@@ -18,6 +17,7 @@ import {
 import { fieldKeyFor } from "../form-state/field-keys";
 import { primaryCandidateUrls, auxiliaryPrivacy } from "../tabs/helper-tabs";
 import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
 
 /** What the form held right before the press, as the send ledger keeps it. */
 export function buildSendSnapshots(

@@ -5,7 +5,6 @@ import {
 } from "@nestor/core/run-trace";
 import type { LLMClient } from "../agent/contracts";
 import { traceApplyVault } from "./apply-access-trace";
-import { collectObservedEmployerUrls } from "./auxiliary-tab-handoff";
 import type { ApplyAgentConfig, ApplyAgentResult } from "./types";
 import { ApplyRun } from "./run/apply-run";
 import { createApplyTools } from "./tools/create-apply-tools";
@@ -13,6 +12,7 @@ import { runApplyConversation } from "./conversation/run-conversation";
 import { buildApplyResult } from "./result/build-result";
 import { traceInterruptedRun, closeRunPages } from "./run/close-run";
 import { readOpeningPage } from "./page/describe-view";
+import { collectObservedEmployerUrls } from "./tabs/employer-tabs";
 
 export async function runApplyAgent(
   input: ApplyAgentConfig,

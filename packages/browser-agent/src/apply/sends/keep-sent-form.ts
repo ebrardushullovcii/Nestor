@@ -1,13 +1,11 @@
-import { isSameAuxiliaryApplicationRoute } from "../auxiliary-tab-attachments";
-import type {
-  AuxiliaryTabFormState,
-  ReviewFieldOwner,
-} from "../auxiliary-tab-handoff";
 import { trackedFrameOrigin } from "../employer-auxiliary-send";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
 import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
+import type { ReviewFieldOwner } from "../tabs/review-form";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 
 /** Drop the answers and files that belong to another form than the one being sent. */
 export function keepOnlySentForm(

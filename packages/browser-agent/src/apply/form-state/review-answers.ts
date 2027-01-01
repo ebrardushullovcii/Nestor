@@ -9,9 +9,9 @@ import {
 import type { ApplyAgentResult, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { safePageUrl } from "../send-page-evidence";
-import { reconcileReviewFormBucket } from "../auxiliary-tab-handoff";
 import { reviewLabel, missingChoiceQuestion, fieldKeyFor } from "./field-keys";
 import { reconcileAttachments } from "../attachments/run-attachments";
+import { reconcileReviewFormBucket } from "../tabs/read-review-form";
 
 export function isPrivateReviewValue(
   run: ApplyRun,

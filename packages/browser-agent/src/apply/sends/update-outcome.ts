@@ -1,7 +1,7 @@
 import { safePageUrl } from "../send-page-evidence";
 import { redactVerificationText } from "@nestor/core/run-trace";
 import { aggregateSendOutcome } from "../send-outcome-state";
-import { evictAuxiliaryTabAttachments } from "../auxiliary-tab-attachments";
+import { evictAuxiliaryTabAttachments } from "../tabs/tab-attachments";
 import type { ApplyRun } from "../run/apply-run";
 import { auxiliaryTab } from "../tabs/helper-tabs";
 import { reconcileAttachments } from "../attachments/run-attachments";

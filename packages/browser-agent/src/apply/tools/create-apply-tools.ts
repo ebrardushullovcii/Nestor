@@ -7,7 +7,6 @@ import {
   createSavedLoginTools,
   createVaultPageReader,
 } from "../../account-credential-tool";
-import { isKnownEmployerUrl } from "../auxiliary-tab-handoff";
 import type { ApplyPageHands } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
@@ -23,6 +22,7 @@ import {
 import { createSendInvestigationTool } from "./send-investigation-tool";
 import { createSendOutcomeTool } from "./send-outcome-tool";
 import { createFillFieldsTool } from "../fill-fields/fill-fields";
+import { isKnownEmployerUrl } from "../tabs/employer-tabs";
 
 /** Every tool the model has while it applies, in the order it sees them. */
 export function createApplyTools(

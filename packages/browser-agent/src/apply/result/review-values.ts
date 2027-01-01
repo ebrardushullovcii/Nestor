@@ -1,5 +1,5 @@
-import { resolveFinalReviewAttachments } from "../auxiliary-tab-attachments";
-import { mergeOwnBrowserFilled } from "../auxiliary-tab-handoff";
+import { resolveFinalReviewAttachments } from "../tabs/tab-attachments";
+import { mergeOwnBrowserFilled } from "../tabs/own-browser-handoff";
 import type { ApplyAgentResult } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import {

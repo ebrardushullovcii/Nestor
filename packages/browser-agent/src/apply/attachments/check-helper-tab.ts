@@ -1,9 +1,4 @@
 import {
-  isSameAuxiliaryApplicationRoute,
-  observedAuxiliaryAttachmentLifecycle,
-  sanitizeUploadPageUrl,
-} from "../auxiliary-tab-attachments";
-import {
   confirmAttached,
   sameFileField,
   stepHasChanged,
@@ -11,6 +6,11 @@ import {
   type UploadCheck,
 } from "./upload-check";
 import type { TrackedAttemptedAttachment } from "./tracked-attachment";
+import {
+  isSameAuxiliaryApplicationRoute,
+  observedAuxiliaryAttachmentLifecycle,
+  sanitizeUploadPageUrl,
+} from "../tabs/tab-upload-state";
 
 /** Checks one upload made in a helper tab against what that tab shows now. */
 export function checkHelperTabUpload(

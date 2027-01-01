@@ -6,7 +6,6 @@ import {
   isFileNameVisiblyPresentOnForm,
   observedAttachmentLifecycle,
 } from "../form-facts";
-import { sanitizeUploadPageUrl } from "../auxiliary-tab-attachments";
 import { screenKey } from "../form-replay";
 import { questionPrompt } from "../question-text";
 import type {
@@ -21,6 +20,7 @@ import {
   pageUrlFromFieldKey,
 } from "./tracked-attachment";
 import { isRejectedInObservationUploads } from "./upload-invalidations";
+import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 
 /**
  * True when a cross-attempt receipt belongs to the same origin AND, whenever a

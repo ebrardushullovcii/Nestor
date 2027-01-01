@@ -4,8 +4,7 @@ import {
   currentUploadControl,
   describeUnconfirmedUploadResult,
 } from "../attachments/attachment-facts";
-import { buildAuxiliaryAttachmentReceiptMeta } from "../auxiliary-tab-attachments";
-import { supersedeAuxiliarySlotOnUpload } from "../auxiliary-tab-handoff";
+import { buildAuxiliaryAttachmentReceiptMeta } from "../tabs/tab-attachments";
 import { countPositiveNonEditableFileMentionsBySurface } from "../form-facts";
 import type { ApplyExecutionOutcome } from "./execution";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
@@ -23,6 +22,7 @@ import {
   buildSameNameReplacementBaseline,
   clearSupersededAttachmentsOnUpload,
 } from "../attachments/replaced-uploads";
+import { supersedeAuxiliarySlotOnUpload } from "../tabs/tab-form";
 
 /** Remember an attached file, and tell the model whether the page shows it. */
 export function recordAttachment(

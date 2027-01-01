@@ -1,14 +1,10 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import { sanitizeUploadPageUrl } from "./auxiliary-tab-attachments";
 import {
   buildAttachmentReceipt,
   hasObservedFileInputForObservation,
 } from "./attachment-receipt";
-import {
-  promoteAuxiliaryAttachmentForEmployer,
-  type AuxiliaryTabFormState,
-} from "./auxiliary-tab-handoff";
+import { promoteAuxiliaryAttachmentForEmployer } from "./tabs/own-browser-handoff";
 import { questionPrompt } from "./question-text";
 import {
   isApplicantAnswerControl,
@@ -20,6 +16,8 @@ import type {
   ApplyFormObservation,
 } from "./types";
 import type { TrackedAttemptedAttachment } from "./attachments/tracked-attachment";
+import type { AuxiliaryTabFormState } from "./tabs/tab-form";
+import { sanitizeUploadPageUrl } from "./tabs/tab-upload-state";
 
 export interface EmployerAuxiliarySendSnapshot {
   tabId: string;

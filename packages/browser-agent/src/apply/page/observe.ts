@@ -11,16 +11,7 @@ import {
 } from "@nestor/core/run-trace";
 import { describeObservation } from "../apply-prompts";
 import { normalizeObservationRoute } from "../attachment-receipt";
-import {
-  evictClosedAuxiliaryTabAttachments,
-  isSameAuxiliaryApplicationRoute,
-} from "../auxiliary-tab-attachments";
-import {
-  collectObservedEmployerUrls,
-  isSessionSubStepUrl,
-  reconcileReviewFormBucket,
-  resetAuxiliaryTabFormForRouteChange,
-} from "../auxiliary-tab-handoff";
+import { evictClosedAuxiliaryTabAttachments } from "../tabs/tab-attachments";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import {
@@ -54,6 +45,13 @@ import {
 import { saveOpenSendPages } from "../sends/after-press";
 import { updateSendOutcome } from "../sends/update-outcome";
 import { saveProgress } from "./save-progress";
+import {
+  collectObservedEmployerUrls,
+  isSessionSubStepUrl,
+} from "../tabs/employer-tabs";
+import { reconcileReviewFormBucket } from "../tabs/read-review-form";
+import { resetAuxiliaryTabFormForRouteChange } from "../tabs/tab-form";
+import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 
 export function observe(
   run: ApplyRun,

@@ -7,11 +7,9 @@ import type {
   PositiveFileMentionCounts,
   SameNameReplacementBaseline,
 } from "../form-facts";
-import {
-  sanitizeUploadPageUrl,
-  type AuxiliaryAttachmentReceiptMeta,
-} from "../auxiliary-tab-attachments";
+import type { AuxiliaryAttachmentReceiptMeta } from "../tabs/tab-attachments";
 import type { ApplyAgentResult, PriorUploadReceipt } from "../types";
+import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 
 export interface PendingReplacedUpload {
   invalidations: ApplicationUploadInvalidation[];

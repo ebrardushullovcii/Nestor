@@ -5,7 +5,7 @@ import {
 } from "@nestor/core/run-trace";
 import type { AgentLoopToolOutcome } from "@nestor/agent-runtime";
 import { describeBrowserError } from "@nestor/contracts";
-import { captureOwnBrowserAuxiliaryHandoff } from "../auxiliary-tab-handoff";
+import { captureOwnBrowserAuxiliaryHandoff } from "../tabs/own-browser-handoff";
 import type { EmployerAuxiliaryPrePressResult } from "../employer-auxiliary-send";
 import type { PrimaryOutOfBandPrePress } from "../pre-action-snapshots";
 import { executeApplyProposal } from "../actions/execute-proposal";

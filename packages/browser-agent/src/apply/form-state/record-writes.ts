@@ -1,4 +1,3 @@
-import { recordBucketFilledWrite } from "../auxiliary-tab-handoff";
 import { controlValueFingerprint } from "../form-facts";
 import { questionPrompt } from "../question-text";
 import {
@@ -24,6 +23,7 @@ import {
   tabScreenKey,
 } from "../tabs/helper-tabs";
 import { saveProgress } from "../page/save-progress";
+import { recordBucketFilledWrite } from "../tabs/review-form";
 
 export function recordAgentControlWrite(
   run: ApplyRun,

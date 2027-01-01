@@ -1,4 +1,3 @@
-import { isSameAuxiliaryApplicationRoute } from "../auxiliary-tab-attachments";
 import type { ApplyExecutionOutcome } from "./execution";
 import {
   isApplicantAnswerControl,
@@ -13,6 +12,7 @@ import {
   isPrivateAuxTab,
 } from "../tabs/helper-tabs";
 import { pressControls, isSameForm } from "../sends/verification-form";
+import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 
 /** A fresh edit belongs to the current form; a refused one keeps the answer the site showed last. */
 export function noteFormEdit(

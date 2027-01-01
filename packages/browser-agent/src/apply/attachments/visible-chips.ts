@@ -1,5 +1,4 @@
 import { countPositiveNonEditableFileMentions } from "../form-facts";
-import { isSameAuxiliaryApplicationRoute } from "../auxiliary-tab-attachments";
 import {
   holdsOtherFile,
   isLeftAlone,
@@ -9,6 +8,7 @@ import {
   type UploadCheck,
 } from "./upload-check";
 import type { TrackedAttemptedAttachment } from "./tracked-attachment";
+import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 
 /**
  * Allocate page-wide visible attachment chips 1-to-1 per filename on the

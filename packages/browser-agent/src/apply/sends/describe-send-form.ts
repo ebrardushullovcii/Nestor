@@ -1,5 +1,4 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
-import type { AuxiliaryTabFormState } from "../auxiliary-tab-handoff";
 import { questionLabel } from "../question-text";
 import { type ApplyExecutionOutcome } from "../actions/execution";
 import { questionPrompt } from "../question-text";
@@ -11,6 +10,7 @@ import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
 import { pressControls } from "./verification-form";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
 
 /** Which remembered fields belong to the form this control sends, and which sit in another form or on another site. */
 export function describeSendForm(

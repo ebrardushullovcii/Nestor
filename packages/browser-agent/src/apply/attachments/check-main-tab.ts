@@ -3,7 +3,6 @@ import {
   isFileNameVisiblyPresentOnForm,
   type ObservedAttachmentLifecycle,
 } from "../form-facts";
-import { isSameAuxiliaryApplicationRoute } from "../auxiliary-tab-attachments";
 import { questionPrompt } from "../question-text";
 import type { ApplyFormControl } from "../types";
 import {
@@ -26,6 +25,7 @@ import {
   recordInvalidation,
 } from "./upload-invalidations";
 import { keepsEarlierFile } from "./replaced-uploads";
+import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 
 /** One upload of the main tab, and where it stands on the page right now. */
 interface MainTabUpload {
