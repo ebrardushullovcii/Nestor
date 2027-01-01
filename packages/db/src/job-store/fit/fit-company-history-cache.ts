@@ -1,7 +1,7 @@
 import type { FitCompanyApplicationHistory } from "@nestor/contracts";
 import type { Statements } from "../shared/statements";
 import type { JobStore } from "../shared/store";
-import { sentPostingRevision } from "../sends/send-ledger-revisions";
+import { sentPostingRevision } from "../sends/ledger/send-ledger-revisions";
 
 interface FitCompanyHistoryCache {
   revision: string;

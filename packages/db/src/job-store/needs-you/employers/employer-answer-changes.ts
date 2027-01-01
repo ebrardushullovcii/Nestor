@@ -4,7 +4,7 @@ import {
   type NeedsYouTriageCommandInput,
   type NeedsYouTriageCommandOutput,
 } from "@nestor/contracts";
-import { advanceApplicationFacts } from "../answers/answer-recheck";
+import { advanceApplicationFacts } from "../answers/reuse/answer-recheck";
 import { KEPT_EMPLOYER_ANSWER } from "./employer-answer-edits";
 import { strictEmployerKey } from "./employer-needs-you";
 import type { JobStore } from "../../shared/store";
@@ -12,7 +12,7 @@ import type { Task } from "../cards/task";
 import type { createJournal } from "../workbench/journal";
 import { type NeedsYouBulkDeps } from "../workbench/workbench-context";
 import type { createEmployerAnswerHistory } from "./employer-answer-history";
-import { ensureFactsSnapshot } from "../answers/answer-facts-snapshot";
+import { ensureFactsSnapshot } from "../answers/saved/answer-facts-snapshot";
 export function createEmployerAnswerChanges(context: {
   store: JobStore;
   sql: JobStore["sql"];

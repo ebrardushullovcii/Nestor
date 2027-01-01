@@ -5,8 +5,8 @@ import {
   findMatchingSiteQuotaCooldown,
   normalizeHttpOrigin,
   readActiveSiteQuotaCooldowns,
-} from "../sends/site-quota-rules";
-import { readEmployerPacingUsageMap } from "../sends/employer-pacing-rules";
+} from "../sends/pacing/site-quota-rules";
+import { readEmployerPacingUsageMap } from "../sends/pacing/employer-pacing-rules";
 import type {
   DailyRunEligibleJobCandidate,
   DailyRunEligibleFoundJobsInput,

@@ -11,7 +11,7 @@ import type {
   SendGuardState,
   SubmissionOutcomeResolutionResult,
 } from "../application-authority-repository-types";
-import { selectEffectiveSendOutcomes } from "../job-store/sends/send-outcome-selection";
+import { selectEffectiveSendOutcomes } from "../job-store/sends/ledger/send-outcome-selection";
 import type { SendGuardStateStore } from "./send-guard-scope";
 import { sameValue, replaceById, matchesOutcomeLineage } from "./lineage";
 

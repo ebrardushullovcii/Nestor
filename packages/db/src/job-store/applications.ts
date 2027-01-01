@@ -7,11 +7,11 @@ export {
 export {
   readSavedCountryOptionFallbacks,
   readSavedFitAnswers,
-} from "./applications/saved-application-facts";
-export { readFitCompanyApplicationHistory } from "./applications/fit-company-application-history";
-export { type ClaimableApplication } from "./applications/claimable-work";
+} from "./applications/preparation/saved-application-facts";
+export { readFitCompanyApplicationHistory } from "./applications/history/fit-company-application-history";
+export { type ClaimableApplication } from "./applications/queue/claimable-work";
 export {
   createSavedAnswersStore,
   readSavedApplicationAnswers,
-} from "./needs-you/answers/saved-answers";
-export type { PriorPostingSendMatch } from "./sends/posting-ledger-types";
+} from "./needs-you/answers/saved/saved-answers";
+export type { PriorPostingSendMatch } from "./sends/ledger/posting-ledger-types";

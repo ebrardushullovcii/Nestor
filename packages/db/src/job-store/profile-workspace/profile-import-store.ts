@@ -7,7 +7,7 @@ import type { JobStore } from "../shared/store";
 import {
   createSavedAnswersStore,
   readSavedApplicationAnswers,
-} from "../needs-you/answers/saved-answers";
+} from "../needs-you/answers/saved/saved-answers";
 import { createImportRows } from "./import-rows";
 
 export const PROFILE_IMPORT_SCHEMA = `

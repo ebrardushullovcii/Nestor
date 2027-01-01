@@ -12,7 +12,7 @@ import {
 } from "../employers/employer-answer-edits";
 import type { JobStore } from "../../shared/store";
 import { type SavedLookup } from "../cards/task";
-import { uniquePromptAnswer } from "./question-format";
+import { uniquePromptAnswer } from "./reuse/question-format";
 
 interface LocalAnswer {
   id: number;

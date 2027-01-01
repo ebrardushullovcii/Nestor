@@ -1,5 +1,5 @@
 import { type ShortlistStatus } from "@nestor/contracts";
-import { toFilterSql } from "../jobs/job-list-filter";
+import { toFilterSql } from "../jobs/list/job-list-filter";
 import {
   CAN_QUEUE_BULK_APPLICATION,
   HAS_APPLY_READY_RESUME,

@@ -1,4 +1,4 @@
-import { boardCheckTargets } from "../../job-sites/board-checks";
+import { boardCheckTargets } from "../../job-sites/search/board-checks";
 import type { JobStore } from "../../shared/store";
 import {
   type BoardCheckBoardRecord,

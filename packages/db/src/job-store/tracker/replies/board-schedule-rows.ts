@@ -1,4 +1,4 @@
-import type { BoardCheckTarget } from "../../job-sites/board-checks";
+import type { BoardCheckTarget } from "../../job-sites/search/board-checks";
 
 type BoardCheckBoardStatus =
   | "available"

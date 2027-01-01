@@ -8,7 +8,7 @@ import {
   type TrackerStatus,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
-import { countScheduleUpcoming } from "../jobs/job-stage-counts";
+import { countScheduleUpcoming } from "../jobs/list/job-stage-counts";
 import type { JobStore } from "../shared/store";
 import { toIso } from "../shared/to-iso";
 import {

@@ -7,8 +7,8 @@ import type {
   TrackerStatus,
   TrackerStatusSource,
 } from "@nestor/contracts";
-import { STANDING_SEND_OF_ROW } from "../../sends/send-identity";
-import { ensureSendRecords } from "../../sends/send-records";
+import { STANDING_SEND_OF_ROW } from "../../sends/ledger/send-identity";
+import { ensureSendRecords } from "../../sends/records/send-records";
 import type { JobStore } from "../../shared/store";
 import { toIso } from "../../shared/to-iso";
 import { employerMailAfterSend } from "../../status/application-row-sql";

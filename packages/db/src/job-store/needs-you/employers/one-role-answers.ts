@@ -1,6 +1,6 @@
 import { STEP_PRESSED_ANSWER, UPLOAD_ATTACHED_ANSWER } from "@nestor/contracts";
 import type { JobStore } from "../../shared/store";
-import { NOT_ELIGIBILITY_CONFLICT_CONFIRM } from "../answers/answer-facts-snapshot";
+import { NOT_ELIGIBILITY_CONFLICT_CONFIRM } from "../answers/saved/answer-facts-snapshot";
 import {
   EFFECTIVE_ANSWER,
   EFFECTIVE_EMPLOYER_SCOPE,

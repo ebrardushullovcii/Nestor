@@ -1,6 +1,6 @@
 import type { SQLInputValue } from "node:sqlite";
 import type { JobStore } from "../../shared/store";
-import { withdrawFactsRecheck } from "../answers/answer-recheck-writes";
+import { withdrawFactsRecheck } from "../answers/reuse/answer-recheck-writes";
 
 type Row = Record<string, SQLInputValue>;
 

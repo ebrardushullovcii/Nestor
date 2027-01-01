@@ -1,11 +1,11 @@
 import { isEligibilityConflictConfirmKey } from "@nestor/contracts";
-import { applicationsDueForRecheck } from "../answers/answer-recheck";
+import { applicationsDueForRecheck } from "../answers/reuse/answer-recheck";
 import type { createPriorRoleDecisions } from "../employers/prior-role-decisions";
 import type { JobStore } from "../../shared/store";
 import { type Link, waitsOnItem, taskLinkedCompanies } from "./card-queries";
 import { readNeedsYouDraft } from "./draft";
 import type { createWorkbenchLinks } from "../workbench/workbench-links";
-import type { createEligibilityChoices } from "../answers/eligibility-choices";
+import type { createEligibilityChoices } from "../answers/group/eligibility-choices";
 
 export function readTriage(context: {
   openTasks: ReturnType<typeof createWorkbenchLinks>["openTasks"];

@@ -20,35 +20,38 @@
  */
 import { PROFILE_EDIT_DRAFT_SCHEMA } from "../profile/profile-edit-draft";
 import { PROFILE_IMPORT_SCHEMA } from "../profile-workspace/profile-import-store";
-import { SOURCE_ACCESS_SCHEMA } from "../job-sites/source-access";
+import { SOURCE_ACCESS_SCHEMA } from "../job-sites/search/source-access";
 import { PROFILE_SCHEMA } from "../profile/profile-store";
 import { PREFERENCES_SCHEMA } from "../profile/preferences-store";
 import { PROFILE_WORKFLOW_SCHEMA } from "../profile-workspace/profile-workspace";
-import { SITE_INSTRUCTIONS_SCHEMA } from "../job-sites/site-instructions";
+import { SITE_INSTRUCTIONS_SCHEMA } from "../job-sites/profiles/site-instructions";
 import { ACTIVITY_CONTROL_SCHEMA } from "../shared/activity-control";
-import { SEND_GUARDS_SCHEMA } from "../applications/send-guard-tables";
-import { SENT_POSTING_INDEX_SCHEMA } from "../sends/send-ledger-revisions";
-import { SEND_REVIEW_REVISION_SCHEMA } from "../sends/application-send-review";
-import { PREPARED_FORMS_SCHEMA } from "../applications/prepared-forms";
-import { TRACKER_SCHEMA } from "./tracker-schema";
-import { APPLICATION_SCHEMA } from "./application-schema";
-import { OWN_SEND_REPORT_SCHEMA } from "./own-send-report-schema";
-import { SEEN_CARDS_SCHEMA } from "../jobs/seen-cards";
-import { LISTING_CARD_EVIDENCE_SCHEMA } from "../jobs/listing-card-evidence";
-import { PROOF_BANK_BACKFILL_SCHEMA } from "./proof-bank-backfill";
+import { SEND_GUARDS_SCHEMA } from "../applications/send-guards/send-guard-tables";
+import { SENT_POSTING_INDEX_SCHEMA } from "../sends/ledger/send-ledger-revisions";
+import { SEND_REVIEW_REVISION_SCHEMA } from "../sends/records/application-send-review";
+import { PREPARED_FORMS_SCHEMA } from "../applications/preparation/prepared-forms";
+import { TRACKER_SCHEMA } from "./tables/tracker-schema";
+import {
+  APPLICATION_SCHEMA,
+  OWN_SEND_REPORT_SCHEMA,
+} from "./tables/application-schema";
+
+import { SEEN_CARDS_SCHEMA } from "../jobs/found/seen-cards";
+import { LISTING_CARD_EVIDENCE_SCHEMA } from "../jobs/found/listing-card-evidence";
+import { PROOF_BANK_BACKFILL_SCHEMA } from "./migrations/proof-bank-backfill";
 import { AI_USAGE_SCHEMA } from "../ai/ai-usage";
 import { FIT_HISTORY_SCHEMA } from "../fit/fit-history";
 import { AI_PROVIDER_SETTINGS_SCHEMA } from "../ai/ai-provider-settings";
-import { SEND_RECORDS_SCHEMA } from "../sends/send-record-schema";
-import { POSTING_FACTS_INDEX_SCHEMA } from "../jobs/posting-facts";
-import { JOBS, SEARCHES, LOCATION_FIT_SCHEMA } from "./jobs-schema";
-import { RESUMES } from "./resumes-schema";
-import { JOB_STORE_DEDUPE_TRIGGERS } from "./dedupe-triggers";
-import { JOB_STORE_MAINTENANCE_META_SCHEMA } from "./reconcile";
+import { SEND_RECORDS_SCHEMA } from "../sends/records/send-record-schema";
+import { POSTING_FACTS_INDEX_SCHEMA } from "../jobs/duplicates/posting-facts";
+import { JOBS, SEARCHES, LOCATION_FIT_SCHEMA } from "./tables/jobs-schema";
+import { RESUMES } from "./tables/resumes-schema";
+import { JOB_STORE_DEDUPE_TRIGGERS } from "./migrations/dedupe-triggers";
+import { JOB_STORE_MAINTENANCE_META_SCHEMA } from "./reconciliation/reconcile";
 import { REPLY_SCHEDULE_SCHEMA } from "../tracker/replies/board-schedule-rows";
 import { DAILY_RUN_SCHEMA } from "../daily-run/schema";
-import { JOB_SITES_SCHEMA } from "../job-sites/site-schema";
-import { SEARCH_SOURCES_SCHEMA } from "../job-sites/source-schema";
+import { JOB_SITES_SCHEMA } from "../job-sites/profiles/site-schema";
+import { SEARCH_SOURCES_SCHEMA } from "../job-sites/search/source-schema";
 
 /**
  * The layout the store keeps from. A file from before it (an earlier

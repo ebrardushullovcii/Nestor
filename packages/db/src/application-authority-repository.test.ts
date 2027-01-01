@@ -19,13 +19,13 @@ import { resetJobStore } from "./job-store/job-store";
 import {
   createSendGuards,
   type SendGuards,
-} from "./job-store/applications/send-guards";
+} from "./job-store/applications/send-guards/send-guards";
 import {
   createApplicationStore,
   readSameUrlSendLedgerMatches,
 } from "./job-store/applications/application-store";
 
-import { sentJobIdsForUrl, sentPages } from "./job-store/sends/sent-postings";
+import { sentJobIdsForUrl, sentPages } from "./job-store/sends/ledger/sent-postings";
 import { createTrackerStore } from "./job-store/tracker/tracker";
 import type { JobStore } from "./job-store/shared/store";
 import { normalizeUrl } from "./job-store/postings/urls";

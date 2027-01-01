@@ -9,7 +9,7 @@ import {
   applicationSendReviews,
   ledgerConfirmsSend,
   type SendReview,
-} from "../sends/application-send-review";
+} from "../sends/records/application-send-review";
 import type { Statements } from "../shared/statements";
 import {
   LEDGER_REVIEWS_APPLICATION,
