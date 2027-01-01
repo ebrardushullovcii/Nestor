@@ -1,9 +1,9 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { ProfileStatusText } from "../profile-status-text";
+import { ProfileStatusText } from "../../profile-status-text";
 import { Button } from "@renderer/components/ui/button";
-import { formatStatusLabel } from "../../shared/job-finder-utils";
-import { formatProfileSetupReviewValue } from "../setup/profile-setup-screen-helpers";
+import { formatStatusLabel } from "../../../shared/job-finder-utils";
+import { formatProfileSetupReviewValue } from "../../setup/profile-setup-screen-helpers";
 import { getProfileImportSuggestionDestination } from "./profile-import-suggestion-navigation";
 
 const recordSectionLabels: Partial<

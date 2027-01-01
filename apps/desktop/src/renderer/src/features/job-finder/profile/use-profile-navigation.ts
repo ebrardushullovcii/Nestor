@@ -11,7 +11,7 @@ import {
   getImportSuggestionFormRecordId,
   getNeedsYouSuggestionPath,
   getProfileImportSuggestionDestination,
-} from "./resume/profile-import-suggestion-navigation";
+} from "./resume/suggestions/profile-import-suggestion-navigation";
 import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
 import type { ProfileSection } from "./profile-screen-progress";
 

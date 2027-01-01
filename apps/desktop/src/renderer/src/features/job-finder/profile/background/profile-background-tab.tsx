@@ -21,7 +21,7 @@ import {
 import {
   SUGGESTION_STATUS_LABEL,
   useRevealedSuggestionRows,
-} from "../resume/use-revealed-suggestion-rows";
+} from "../resume/suggestions/use-revealed-suggestion-rows";
 import { ProfileEducationFields } from "./records/profile-education-fields";
 import { ProfileCertificationFields } from "./records/profile-certification-fields";
 

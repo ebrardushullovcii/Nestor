@@ -3,13 +3,13 @@ import {
   type AssistantNeedsView,
   type ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
-import type { ProfileSection } from "../profile-screen-progress";
+import type { ProfileSection } from "../../profile-screen-progress";
 import {
   focusProfileRecord,
   openProfileDisclosures,
   profileRecordCardId,
-} from "../background/records/profile-record-focus";
-import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
+} from "../../background/records/profile-record-focus";
+import { getJobFinderScrollBehavior } from "../../../shared/navigation/job-finder-scroll-behavior";
 
 interface ProfileImportSuggestionDestination {
   actionLabel: string;

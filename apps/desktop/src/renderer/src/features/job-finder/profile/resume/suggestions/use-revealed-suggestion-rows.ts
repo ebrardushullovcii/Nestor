@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ProfileFormRecordOrigin } from "../editing/review/profile-editor-review-candidates";
+import type { ProfileFormRecordOrigin } from "../../editing/review/profile-editor-review-candidates";
 
 /**
  * Imported record suggestions are drafted in the form but are not part of

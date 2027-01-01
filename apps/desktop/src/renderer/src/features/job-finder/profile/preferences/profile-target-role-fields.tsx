@@ -4,7 +4,7 @@ import type {
   UseFormRegister,
 } from "react-hook-form";
 import { ProfileHoursField } from "./profile-hours-field";
-import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/profile-import-suggestion-navigation";
+import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/suggestions/profile-import-suggestion-navigation";
 import type { SearchPreferencesEditorValues } from "../editing/profile-editor";
 import { joinListInput, parseListInput } from "../../shared/job-finder-utils";
 import {

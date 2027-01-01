@@ -4,7 +4,7 @@ import {
   type JobSearchPreferences,
   type ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
-import { formatProfileSetupReviewValue } from "../setup/profile-setup-screen-helpers";
+import { formatProfileSetupReviewValue } from "../../setup/profile-setup-screen-helpers";
 
 /** Shown when the profile has nothing for the field yet. */
 const NOTHING_SAVED_YET = "Nothing saved yet.";

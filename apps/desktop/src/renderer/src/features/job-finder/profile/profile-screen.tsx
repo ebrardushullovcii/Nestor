@@ -16,7 +16,7 @@ import {
   buildProfileSectionReview,
   getReviewDisabledReason,
   ProfileSectionImportSuggestions,
-} from "./resume/profile-section-import-suggestions";
+} from "./resume/suggestions/profile-section-import-suggestions";
 import {
   buildProfileResumeImportState,
   buildProfileResumePanel,

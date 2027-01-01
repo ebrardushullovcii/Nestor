@@ -6,7 +6,7 @@ import { ProfileStatusText } from "../profile-status-text";
 import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
 import type { ResumePanelPresentation } from "./profile-resume-presentation";
 import { ProfileResumeFileDetails } from "./profile-resume-file-details";
-import { ProfileResumeSuggestionDetails } from "./profile-resume-suggestion-details";
+import { ProfileResumeSuggestionDetails } from "./suggestions/profile-resume-suggestion-details";
 import { ProfileResumeIdentityDetails } from "./profile-resume-identity-details";
 
 export function ProfileResumeDetails({

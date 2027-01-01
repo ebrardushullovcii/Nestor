@@ -2,24 +2,24 @@ import type {
   ProfileSetupState,
   ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
-import { isActionableResumeImportCandidate } from "./profile-resume-panel";
+import { isActionableResumeImportCandidate } from "../profile-resume-panel";
 import { getProfileImportSuggestionDestination } from "./profile-import-suggestion-navigation";
-import { ProfileSetupReviewQueueCard } from "../setup/profile-setup-screen-sections";
+import { ProfileSetupReviewQueueCard } from "../../setup/profile-setup-screen-sections";
 import {
   formatProfileSetupReviewValue,
   isEmptyImportSuggestionItem,
-} from "../setup/profile-setup-screen-helpers";
+} from "../../setup/profile-setup-screen-helpers";
 import { getSavedValueForImportSuggestion } from "./profile-import-suggestion-saved-value";
 import {
   areEquivalentExperienceRecords,
   areEquivalentEducationRecords,
 } from "@nestor/job-finder/resume-record-identity";
-import type { ProfileSection } from "../profile-screen-progress";
-import type { ProfileSetupReviewItem } from "../setup/profile-setup-screen-helpers";
+import type { ProfileSection } from "../../profile-screen-progress";
+import type { ProfileSetupReviewItem } from "../../setup/profile-setup-screen-helpers";
 import type {
   ProfileScreenPendingActions,
   ProfileScreenProps,
-} from "../profile-screen-props";
+} from "../../profile-screen-props";
 
 export function buildProfileSectionReview(
   profileSetupState: ProfileSetupState,

@@ -6,7 +6,7 @@ import {
   buildExperienceFormFingerprint,
   getProfileFormRecordOrigin,
 } from "../editing/review/profile-editor-review-candidates";
-import { useRevealedSuggestionRows } from "../resume/use-revealed-suggestion-rows";
+import { useRevealedSuggestionRows } from "../resume/suggestions/use-revealed-suggestion-rows";
 import type { ProfileExperienceTabProps } from "./records/profile-experience-types";
 import { renderProfileExperienceRow } from "./records/profile-experience-record";
 

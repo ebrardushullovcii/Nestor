@@ -1,7 +1,7 @@
 import { ProfileRemoveMenu } from "./profile-remove-menu";
 import { ProfileRecordCard } from "./profile-record-card";
 import type { useProfileAppendedRecordOpenSignal } from "../../editing/fields/use-profile-appended-record-open-signal";
-import { SUGGESTION_STATUS_LABEL } from "../../resume/use-revealed-suggestion-rows";
+import { SUGGESTION_STATUS_LABEL } from "../../resume/suggestions/use-revealed-suggestion-rows";
 import { ProfileExperienceFields } from "./profile-experience-fields";
 import type {
   ProfileExperienceForm,

@@ -1,9 +1,9 @@
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { PreferenceList } from "../preferences/preference-list";
+import { PreferenceList } from "../../preferences/preference-list";
 import { ProfileImportSuggestionList } from "./profile-import-suggestion-list";
-import { ProfileTimelineRepairList } from "../background/records/profile-timeline-repair-list";
-import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
-import type { ResumePanelPresentation } from "./profile-resume-presentation";
+import { ProfileTimelineRepairList } from "../../background/records/profile-timeline-repair-list";
+import type { ProfileResumePanelProps } from "../profile-resume-panel-types";
+import type { ResumePanelPresentation } from "../profile-resume-presentation";
 
 export function ProfileResumeSuggestionDetails({
   isProfileReady,
