@@ -7499,9 +7499,6 @@ export function isAppGeneratedResumePdf(
   const normLower = normPdf.toLowerCase();
   if (!normLower.endsWith(".pdf")) return false;
 
-  const baseNameLower = normPdf.split("/").at(-1)?.toLowerCase() ?? "";
-  if (baseNameLower === "riley-okafor-resume.pdf") return false;
-
   for (const basePath of baseResumePaths) {
     if (norm(basePath).toLowerCase() === normLower) return false;
   }
@@ -7523,6 +7520,9 @@ export function isAppGeneratedResumePdf(
   ) {
     return true;
   }
+
+  // A written resume carries the same file name, in one of the folders above.
+  if (normLower.split("/").at(-1) === "riley-okafor-resume.pdf") return false;
 
   for (const genPath of dbGeneratedPaths) {
     const normGen = norm(genPath).toLowerCase();
@@ -24257,7 +24257,7 @@ export async function writeResumeForAudit(page, jobId, { timeoutMs = 300_000 } =
   const read = () =>
     page.evaluate(async (id) => {
       const { resume } = await window.nestor.resumes.run("get_resume", { jobId: id });
-      return resume && { state: resume.state, updatedAt: resume.updatedAt, error: resume.error ?? null };
+      return resume && { state: resume.state, level: resume.level, updatedAt: resume.updatedAt, error: resume.error ?? null, written: Boolean(resume.draft), pdf: resume.pdfPath ?? null };
     }, jobId);
   const startedAt = Date.now();
   await page.evaluate(async (id) => {
@@ -24282,6 +24282,10 @@ export async function writeResumeForAudit(page, jobId, { timeoutMs = 300_000 } =
       window.nestor.resumes.run("approve_resume", { jobId: id, expectedUpdatedAt: updatedAt }),
     { id: jobId, updatedAt: resume.updatedAt },
   );
+  const approved = await read();
+  if (!approved?.pdf)
+    throw new Error(`The approved resume for job ${jobId} has no PDF: ${JSON.stringify(approved)}`);
+  return approved.pdf;
 }
 
 export async function runGateE_OutputAudit({
