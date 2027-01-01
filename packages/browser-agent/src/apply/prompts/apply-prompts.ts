@@ -361,9 +361,3 @@ export function createApplyTaskPrompt(config: ApplyAgentConfig): string {
     .filter((line): line is string => line !== null)
     .join("\n");
 }
-
-export function createApplyUserPrompt(config: ApplyAgentConfig): string {
-  return [createApplySharedGuidance(config), createApplyTaskPrompt(config)]
-    .filter(Boolean)
-    .join("\n");
-}

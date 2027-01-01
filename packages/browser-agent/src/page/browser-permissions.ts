@@ -2,13 +2,8 @@ import {
   BrowserAgentPermissionsSchema,
   type BrowserAgentPermissions,
 } from "@nestor/contracts";
-import type { ApplyFormObservation, ApplyPageHands } from "./page-types";
+import type { ApplyPageHands } from "./page-types";
 
-type GoogleIdentityContext = {
-  intendedEmail: string | null;
-  entry: "basic" | "unproven";
-  fenced: boolean;
-};
 export interface BrowserPermissionPolicy {
   browserPermissions?: BrowserAgentPermissions;
   /** Read before each interaction, so turning a permission off takes effect now. */
@@ -25,16 +20,7 @@ export interface BrowserPermissionPolicy {
   /** Existing activity for this application prevents an uncertain repeat. */
   googleAccountAlreadySelected?: (account: string) => boolean;
 }
-/** Readiness is decided by the application model after the page returns. */
-export function browserStepReadyForAgent(
-  page: ApplyFormObservation,
-  _permissions: BrowserAgentPermissions,
-  _context?: GoogleIdentityContext,
-): boolean {
-  void _permissions;
-  void _context;
-  return !page.loading;
-}
+
 export function describeBrowserPermissions(
   policy: BrowserPermissionPolicy,
 ): string {

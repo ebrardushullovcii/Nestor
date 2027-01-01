@@ -300,22 +300,6 @@ export async function probeStructuredAtsPosting(
 }
 
 /**
- * Fetches one live posting from a public structured ATS feed.
- *
- * Returns null cleanly on unsupported hosts, HTTP 404/410/errors, HTML or
- * malformed feeds, unlisted/absent board-list items, or incomplete descriptions
- * so pre-resume vetting can fall back seamlessly to the browser reader.
- */
-export async function readStructuredAtsPosting(
-  input: ListingSearchReader,
-  url: string,
-  hints?: { companyHint?: string; singlePostingOnly?: boolean },
-): Promise<StructuredAtsPosting | null> {
-  const probed = await probeStructuredAtsPosting(input, url, hints);
-  return probed.status === "found" ? probed.posting : null;
-}
-
-/**
  * Probes an external non-API employer destination URL via plain HTTP and
  * extracts factual employer-page text, JSON-LD JobPosting metadata, HTTP
  * 404/410 unavailability, or generic careers-index redirects.

@@ -1,15 +1,11 @@
 import type { ListingCard, ListingSearchReader } from "@nestor/contracts";
-import { blockedByCheck } from "../shared/bot-check";
 import {
   declaredFeedUrls,
   feedDescribesPage,
   readDeclaredFeed,
 } from "../feeds/declared-feed";
-import { listingSignInRequired } from "../html/elements";
 import { readCleanPageText } from "../html/clean-page-text";
 import { readListingHtml } from "../html/read-listing-html";
-import { readInventoryHtml } from "../html/read-inventory";
-import { listingPageText } from "../html/listing-page-text";
 import { readFailure } from "../feeds/feed-values";
 import { fingerprint } from "../shared/job-identity";
 
@@ -51,30 +47,6 @@ export function readUnlistedPage(
       NO_OPENINGS_TEXT.test(body.text) &&
       NO_OPENINGS_TEXT.test(shown),
   };
-}
-
-/** Wait for actual inventory semantics, including script-rendered plain lists. */
-export function listingInventoryReady(html: string, url: string): boolean {
-  // A passive check may redirect on its own. Let the browser's bounded wait
-  // observe the destination before deciding that the site needs the person.
-  if (blockedByCheck(html)) return false;
-  const inventory = readInventoryHtml(html, url, { id: "ready", label: "" });
-  if (
-    listingSignInRequired(html) ||
-    inventory.cards.length > 0 ||
-    inventory.portals.length > 0 ||
-    /<input\b[^>]*(?:type\s*=\s*["']search["']|(?:placeholder|aria-label)\s*=\s*["'][^"']*(?:jobs|keywords|roles))/iu.test(
-      html,
-    )
-  )
-    return true;
-  // The empty-state line can sit in the page beside its loading placeholder.
-  const text = listingPageText(html);
-  return (
-    /\bno (?:current |open |available )?(?:jobs|positions|vacancies)\b/iu.test(
-      text,
-    ) && !STILL_LOADING_TEXT.test(text)
-  );
 }
 
 /**

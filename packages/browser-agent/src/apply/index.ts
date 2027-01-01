@@ -21,7 +21,6 @@ export {
   createApplySharedGuidance,
   createApplySystemPrompt,
   createApplyTaskPrompt,
-  createApplyUserPrompt,
 } from "./prompts/apply-prompts";
 
 export { applyStepShape, describeObservation } from "../page/page-changes";
@@ -109,7 +108,6 @@ export type {
 
 export { applicationFacts } from "./facts/application-facts";
 export { isSameEmployer } from "./facts/history-records";
-export { requiresSavedNationalityAnswer } from "./answers/countries";
 
 export {
   compactAfterPressObservations,

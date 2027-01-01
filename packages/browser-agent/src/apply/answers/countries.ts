@@ -69,25 +69,3 @@ export function countriesIn(text: string): Set<string> {
   countryReadCache.set(text, [...result]);
   return result;
 }
-
-export function requiresSavedNationalityAnswer(question: string): boolean {
-  return nationalityQuestionIdentity(question) !== null;
-}
-
-function nationalityQuestionIdentity(question: string): string | null {
-  const normalized = question.normalize("NFKD").replace(/\p{M}/gu, "");
-  if (
-    /\b(?:passport(?:\s+(?:issuing|issuance))?\s+country|country\s+(?:of|issuing)\s+(?:your\s+)?passport)\b/iu.test(
-      question,
-    )
-  )
-    return "passport_country";
-  if (
-    /\b(?:citizenship|nationality|staatsangehorigkeit|nationalite|nacionalidad|nacionalidade|citoyennete|cidadania|ciudadania)\b/iu.test(
-      normalized,
-    )
-  )
-    return "citizenship";
-  if (/\bcountry\s+of\s+birth\b/iu.test(question)) return "birth_country";
-  return null;
-}

@@ -157,14 +157,6 @@ const PLACES = [
     ],
     withTests: true,
     typesMayStandAlone: true,
-    // Nothing calls these today. They were here before the folders were sorted.
-    notUsedYet: [
-      "browserStepReadyForAgent",
-      "createApplyUserPrompt",
-      "listingInventoryReady",
-      "readStructuredAtsPosting",
-      "requiresSavedNationalityAnswer",
-    ],
   },
   {
     root: "apps/desktop/src/main/services/browser/",
@@ -235,10 +227,7 @@ function checkExports(place, file, text, index) {
     ? text.replace(/^export (?=interface|type)/gm, "")
     : text;
   for (const name of declaredExports(checked))
-    if (
-      !place.notUsedYet?.includes(name) &&
-      !index.some((entry) => entry.file !== file && entry.words.has(name))
-    )
+    if (!index.some((entry) => entry.file !== file && entry.words.has(name)))
       problems.push(`${file}: ${name} is exported but nothing else uses it`);
   return problems;
 }
