@@ -177,7 +177,7 @@ export const sessionToolOperations = {
   >
 >;
 
-export function turnPlanTools(
+function turnPlanTools(
   this: Pick<SessionHostContext, "repository" | "savePlan">,
   conversationId: string,
 ): Pick<AssistantTurnSession, "grants" | "plans"> {
@@ -199,7 +199,7 @@ export function turnPlanTools(
   };
 }
 
-export function turnResultSetTools(
+function turnResultSetTools(
   this: Pick<SessionHostContext, "createId" | "now" | "repository">,
   conversationId: string,
 ): Pick<

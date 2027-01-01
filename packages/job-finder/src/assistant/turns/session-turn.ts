@@ -278,7 +278,7 @@ const OUTAGE_TEXT =
  * for length is not an outage, and a service that went quiet is not the
  * person's internet.
  */
-export async function describeModelFailure(error: unknown): Promise<string> {
+async function describeModelFailure(error: unknown): Promise<string> {
   // The AI account refused the call: only the person can fix that.
   const { getAiProviderAccessFailure } = await import("@nestor/ai-providers");
   const access = getAiProviderAccessFailure(error);
@@ -316,7 +316,7 @@ export async function describeModelFailure(error: unknown): Promise<string> {
  * the request ended there, so a later unrelated message is not answered
  * with the stopped work (the model would otherwise see an open request).
  */
-export function closeStoppedTurn(
+function closeStoppedTurn(
   turnMessages: readonly AgentLoopMessage[],
   note = "Stopped by the person before this was finished. That request is closed: do not continue it or report its results unless they ask again.",
 ): AgentLoopMessage[] {

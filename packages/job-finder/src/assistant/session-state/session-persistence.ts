@@ -113,7 +113,7 @@ export const sessionPersistence = {
  * Long tool outputs kept for paging (`read_result` with a handle). Handles
  * live for the process; after a restart the tool is simply run again.
  */
-export function createHandleStore(prefix: string): AssistantHandleStore {
+function createHandleStore(prefix: string): AssistantHandleStore {
   const values = new Map<string, { summary: string; items: unknown[] }>();
   let counter = 0;
   return {
