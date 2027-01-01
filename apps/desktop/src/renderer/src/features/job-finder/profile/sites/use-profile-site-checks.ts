@@ -5,8 +5,8 @@ import type {
   BulkSiteCheckState,
 } from "./profile-site-check-store";
 import { getSiteCheckStore } from "./profile-site-check-store";
-import type { WorkflowReader } from "../use-profile-workflow-reader";
-import type { SetWorkflowMessage } from "../use-profile-workflow-runner";
+import type { WorkflowReader } from "../workspace/use-profile-workflow-reader";
+import type { SetWorkflowMessage } from "../workspace/use-profile-workflow-runner";
 
 export function useProfileSiteCheckState() {
   const initialSiteCheckStore = getSiteCheckStore(

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn";
-import type { BadgeTone } from "../shared/job-finder-types";
+import type { BadgeTone } from "../../shared/job-finder-types";
 
 const dotColors: Record<BadgeTone, string> = {
   active: "bg-(--info-text)",

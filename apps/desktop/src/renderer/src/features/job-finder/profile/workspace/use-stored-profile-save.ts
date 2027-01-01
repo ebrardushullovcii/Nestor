@@ -5,13 +5,13 @@ import type {
   JobSearchPreferences,
   ProfileEditBatch,
 } from "@nestor/contracts";
-import { profileEdits } from "./editing/drafts/profile-edits";
+import { profileEdits } from "../editing/drafts/profile-edits";
 import type { Dispatch, SetStateAction } from "react";
 import type { ProfileWorkflow } from "./use-profile-workflow";
 import type {
   RecordPages,
   ProfileEditorRecords,
-} from "./background/records/use-profile-record-pages";
+} from "../background/records/use-profile-record-pages";
 import type {
   StoredProfile,
   SavedProfileRecords,

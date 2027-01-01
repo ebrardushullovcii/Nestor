@@ -1,5 +1,5 @@
 import { Button } from "@renderer/components/ui/button";
-import { ProfileReadyBanner } from "./profile-ready-banner";
+import { ProfileReadyBanner } from "./workspace/profile-ready-banner";
 import type { useProfileAutosave } from "./editing/drafts/use-profile-autosave";
 import { useProfileSetupStatusItem } from "./setup/profile-setup-reminder";
 import { PageHeaderStack } from "../shared/layout/page-header";

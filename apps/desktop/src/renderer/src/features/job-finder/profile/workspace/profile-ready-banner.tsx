@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useToast } from "@renderer/components/ui/toast";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
 
 const PROFILE_READY_BANNER_DISMISSED_KEY =
   "nestor.profile-ready-banner-dismissed-v1";

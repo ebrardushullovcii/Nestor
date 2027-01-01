@@ -5,13 +5,13 @@ import {
   useProfileRecordPage,
   useProfileExperienceRecords,
   useProfileProjectChoices,
-} from "../../use-stored-profile";
+} from "../../workspace/use-stored-profile";
 import { formatProofBankExperienceOptions } from "../../editing/profile-editor";
 import { editorProfile } from "../../editing/drafts/profile-edits";
 import type {
   StoredProfile,
   SavedProfileRecords,
-} from "../../stored-profile-types";
+} from "../../workspace/stored-profile-types";
 import type { Dispatch, SetStateAction } from "react";
 
 type ProfileRecordPage = ReturnType<typeof useProfileRecordPage>;

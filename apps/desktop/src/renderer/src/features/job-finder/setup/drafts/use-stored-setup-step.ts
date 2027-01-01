@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CandidateProfile, ProfileSetupStep } from "@nestor/contracts";
 
-import type { useProfileWorkflow } from "../../profile/use-profile-workflow";
+import type { useProfileWorkflow } from "../../profile/workspace/use-profile-workflow";
 
 export function useStoredSetupStep(
   profile: CandidateProfile | null,

@@ -7,21 +7,21 @@ import {
 import { ProfileScreen } from "./profile-screen";
 import { ScreenReadWarning } from "../lists/status/screen-read-warning";
 import { useStoredSettings } from "../shared/use-stored-settings";
-import { useStoredProfile } from "./use-stored-profile";
+import { useStoredProfile } from "./workspace/use-stored-profile";
 import { RecoveredProfileDraft } from "./editing/drafts/recovered-profile-draft";
 import { getDefaultProfileRoute } from "../shared/job-finder-utils";
 import {
   useProfileWorkflow,
   type ProfileWorkflow,
-} from "./use-profile-workflow";
+} from "./workspace/use-profile-workflow";
 import { ProfileLeaveGuard } from "./profile-leave-guard";
 import { resumeGuidedSetup } from "./setup/guided-setup";
 import {
   IMPORT_GUARD,
   useStoredProfileLeaveState,
   useStoredProfileLeaveActions,
-} from "./use-stored-profile-leave";
-import { useEnabledSitesSummary } from "./use-enabled-sites-summary";
+} from "./workspace/use-stored-profile-leave";
+import { useEnabledSitesSummary } from "./workspace/use-enabled-sites-summary";
 
 import {
   useProfileRecordPages,
@@ -36,13 +36,13 @@ import {
   useProfileWriteState,
   useClearProfileWriteExpectations,
   useStoredProfileSaveActions,
-} from "./use-stored-profile-save";
+} from "./workspace/use-stored-profile-save";
 import { ProfileBulkSiteCheckBar } from "./sites/profile-bulk-site-check-bar";
 import { FormSectionsSkeleton } from "../lists/status/route-skeleton";
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { PageHeaderStack } from "../shared/layout/page-header";
 import { ListReadError } from "../lists/index";
-import type { StoredProfile } from "./stored-profile-types";
+import type { StoredProfile } from "./workspace/stored-profile-types";
 
 /** Reads are local to Profile; autosave commits only edited rows and fields. */
 export function StoredProfileScreen() {

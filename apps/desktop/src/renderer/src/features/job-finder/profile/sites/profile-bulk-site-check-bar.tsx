@@ -1,13 +1,13 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { describeBulkSiteCheck } from "../use-profile-workflow";
+import { describeBulkSiteCheck } from "../workspace/use-profile-workflow";
 import type {
   BulkSiteCheckTarget,
   ProfileWorkflow,
-} from "../use-profile-workflow";
+} from "../workspace/use-profile-workflow";
 import type { NavigateFunction } from "react-router-dom";
-import type { EnabledSitesSummary } from "../use-enabled-sites-summary";
+import type { EnabledSitesSummary } from "../workspace/use-enabled-sites-summary";
 
 export function ProfileBulkSiteCheckBar({
   enabledSites,

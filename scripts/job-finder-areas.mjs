@@ -106,6 +106,7 @@ export const JOB_FINDER_AREA_PARTS = {
     "sites",
     "setup",
     "editing",
+    "workspace",
   ],
 };
 

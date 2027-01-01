@@ -1,6 +1,6 @@
 import { AlertCircle } from "lucide-react";
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { ProfileStatusText } from "../../profile-status-text";
+import { ProfileStatusText } from "../../workspace/profile-status-text";
 import {
   formatReviewSeverity,
   formatReviewStatus,

@@ -9,7 +9,7 @@ import {
 } from "@nestor/contracts";
 import { buildProfileSetupReadinessPresentation } from "./profile-setup-screen-helpers";
 import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
-import type { ProfileWorkflow } from "../use-profile-workflow";
+import type { ProfileWorkflow } from "../workspace/use-profile-workflow";
 
 const SETUP_PATH = "/job-finder/profile/setup";
 

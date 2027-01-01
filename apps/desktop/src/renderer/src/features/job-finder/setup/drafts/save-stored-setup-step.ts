@@ -18,9 +18,9 @@ import {
   type SetupStepOptions,
 } from "../../profile/setup/guided-setup";
 
-import type { useStoredProfile } from "../../profile/use-stored-profile";
+import type { useStoredProfile } from "../../profile/workspace/use-stored-profile";
 import type { useStoredSettings } from "../../shared/use-stored-settings";
-import type { useProfileWorkflow } from "../../profile/use-profile-workflow";
+import type { useProfileWorkflow } from "../../profile/workspace/use-profile-workflow";
 
 import type { ProfileSetupState } from "@nestor/contracts";
 

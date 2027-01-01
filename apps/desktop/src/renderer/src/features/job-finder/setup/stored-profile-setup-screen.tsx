@@ -10,9 +10,9 @@ import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hr
 import { editorProfile } from "../profile/editing/drafts/profile-edits";
 import { resumeGuidedSetup } from "../profile/setup/guided-setup";
 import { ProfileLeaveGuard } from "../profile/profile-leave-guard";
-import { useStoredProfile } from "../profile/use-stored-profile";
+import { useStoredProfile } from "../profile/workspace/use-stored-profile";
 import { useStoredSettings } from "../shared/use-stored-settings";
-import { useProfileWorkflow } from "../profile/use-profile-workflow";
+import { useProfileWorkflow } from "../profile/workspace/use-profile-workflow";
 
 import { useStoredSetupStep } from "./drafts/use-stored-setup-step";
 import { bindStoredSetupStepSave } from "./drafts/save-stored-setup-step";

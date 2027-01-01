@@ -7,7 +7,7 @@ import type {
 import { RotateCcw } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { ProfileStatusText } from "../../profile-status-text";
+import { ProfileStatusText } from "../../workspace/profile-status-text";
 
 function formatIssueKind(value: ResumeTimelineRepairProposal["issueKind"]) {
   return value.replaceAll("_", " ");

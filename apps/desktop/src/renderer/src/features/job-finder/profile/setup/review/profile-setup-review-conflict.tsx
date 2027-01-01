@@ -1,5 +1,5 @@
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
-import { ProfileStatusText } from "../../profile-status-text";
+import { ProfileStatusText } from "../../workspace/profile-status-text";
 import { Button } from "@renderer/components/ui/button";
 import {
   canConfirmReviewItem,

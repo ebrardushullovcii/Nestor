@@ -2,7 +2,7 @@ import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
 import { ChevronUp } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { getAssetTone } from "../../shared/job-finder-utils";
-import { ProfileStatusText } from "../profile-status-text";
+import { ProfileStatusText } from "../workspace/profile-status-text";
 import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
 import type { ResumePanelPresentation } from "./profile-resume-presentation";
 import { ProfileResumeFileDetails } from "./profile-resume-file-details";

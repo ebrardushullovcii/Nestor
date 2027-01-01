@@ -3,7 +3,7 @@ import type {
   ProfileWorkflowResult,
   ProfileWorkflowState,
 } from "@nestor/contracts";
-import { describeFailure } from "../shared/notices/describe-failure";
+import { describeFailure } from "../../shared/notices/describe-failure";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { SourceInstructionArtifact } from "@nestor/contracts";
 
