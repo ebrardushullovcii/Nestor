@@ -1,6 +1,6 @@
 import { CONFIRM_STEP_DONE_ACTION } from "../../../shared/navigation/job-finder-browser-handoff-copy";
 import { EMPLOYER_ANSWER_SCOPE } from "../../../shared/triage-format";
-import { OlderWaiting } from "../../list/older-waiting";
+import { OlderWaiting } from "../../list/rows/older-waiting";
 import { Bucket } from "./triage-card-frame";
 import { writeKey } from "./triage-card-order";
 

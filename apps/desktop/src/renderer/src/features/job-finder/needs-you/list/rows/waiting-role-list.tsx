@@ -1,7 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import type { NavigateFunction } from "react-router-dom";
-import { ListSearch } from "../../lists";
-import { applicationStepsRoute, plural } from "../../shared/triage-format";
+import { ListSearch } from "../../../lists";
+import { applicationStepsRoute, plural } from "../../../shared/triage-format";
 import type { Role } from "./waiting-roles";
 import { sharingRoles } from "./waiting-roles";
 

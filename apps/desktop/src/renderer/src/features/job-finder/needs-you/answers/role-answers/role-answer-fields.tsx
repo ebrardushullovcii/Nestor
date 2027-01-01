@@ -3,7 +3,7 @@ import type { Dispatch, JSX, Ref, RefObject, SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { plainText } from "../../../shared/notices/handoff-text";
 import { itemDetailsRoute } from "../../../shared/triage-format";
-import type { Field, Flush, Role } from "../../list/waiting-roles";
+import type { Field, Flush, Role } from "../../list/rows/waiting-roles";
 
 export function RoleAnswerFields({
   shown,

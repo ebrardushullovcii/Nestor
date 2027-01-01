@@ -1,10 +1,10 @@
 import type { NeedsYouCounts, NeedsYouTask } from "@nestor/contracts";
 import { changesApplicationStatus } from "@nestor/contracts";
 import { useEffect, useMemo, useState } from "react";
-import { useStoreList } from "../../lists";
+import { useStoreList } from "../../../lists";
 import type { Item } from "./needs-list-items";
 import { EMPTY_COUNTS, mergeSites } from "./needs-list-items";
-import type { useNeedsTaskPage } from "../task/use-needs-task-page";
+import type { useNeedsTaskPage } from "../../task/use-needs-task-page";
 
 export function useNeedsSiteRows({
   tab,

@@ -1,15 +1,15 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useEffect, useRef } from "react";
-import type { ListSelection } from "../../lists";
-import { clearSelected } from "../../lists";
+import type { ListSelection } from "../../../lists";
+import { clearSelected } from "../../../lists";
 import {
   currentWorkItem,
   useWorkThrough,
   type WorkItem,
-} from "../../shared/notices/work-through";
-import type { AnswerReceipt } from "../progress/answer-receipt";
-import type { Item } from "./needs-list-items";
-import type { useNeedsTaskPage } from "../task/use-needs-task-page";
+} from "../../../shared/notices/work-through";
+import type { AnswerReceipt } from "../../progress/answer-receipt";
+import type { Item } from "../rows/needs-list-items";
+import type { useNeedsTaskPage } from "../../task/use-needs-task-page";
 
 export interface NeedsDetailSelection {
   walk: ReturnType<typeof useWorkThrough>["walk"];

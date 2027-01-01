@@ -14,7 +14,7 @@ import { pageStepOpening } from "./page-step-opening";
 import { pageStepReporting } from "./page-step-reporting";
 import { PageStepResources } from "./page-step-resources";
 import { useClearBrowserReconnectError } from "./use-companion-reconnect-clear";
-import { useWaitingApplication } from "../list/use-waiting-application";
+import { useWaitingApplication } from "../list/detail/use-waiting-application";
 
 /**
  * Two buttons: open the exact page, then hand it back. A step on a site the

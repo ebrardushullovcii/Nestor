@@ -2,7 +2,7 @@ import type { NeedsYouDetails, NeedsYouTask } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { handoffText } from "../../shared/notices/handoff-text";
 import { ASK_REASON_LEAD, formatApplications } from "./task-answer-copy";
-import type { useWaitingApplication } from "../list/use-waiting-application";
+import type { useWaitingApplication } from "../list/detail/use-waiting-application";
 
 export function TaskQuestionHeading({
   task,

@@ -1,5 +1,5 @@
 import { AnswerTogether } from "../answers/shared-answers/answer-together";
-import { ParkedNeedsItems } from "../list/parked-needs-items";
+import { ParkedNeedsItems } from "../list/rows/parked-needs-items";
 import { TriageQuickActions } from "./selection/triage-quick-actions";
 import { TriageSelectedActions } from "./selection/triage-selected-actions";
 

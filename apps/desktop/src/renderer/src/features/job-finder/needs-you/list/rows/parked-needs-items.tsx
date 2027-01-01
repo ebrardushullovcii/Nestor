@@ -1,8 +1,8 @@
 import type { NeedsYouTriage } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { plainText } from "../../shared/notices/handoff-text";
-import { companiesLine, STEP_TITLE } from "../../shared/triage-format";
+import { plainText } from "../../../shared/notices/handoff-text";
+import { companiesLine, STEP_TITLE } from "../../../shared/triage-format";
 
 export function ParkedNeedsItems({
   triage,

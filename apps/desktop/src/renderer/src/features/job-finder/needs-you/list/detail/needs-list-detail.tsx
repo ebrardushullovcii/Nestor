@@ -1,22 +1,22 @@
 import type { ApplicationRow } from "@nestor/contracts";
 import type { ToastInput } from "@renderer/components/ui/toast";
 import type { Dispatch, JSX, RefObject, SetStateAction } from "react";
-import { ApplicationDetail } from "../../application-detail/application-detail";
-import type { useDetailSheet } from "../../lists";
+import { ApplicationDetail } from "../../../application-detail/application-detail";
+import type { useDetailSheet } from "../../../lists";
 import {
   besideList,
   DetailSheetBack,
   EmptyPane,
   LIST_DETAIL_REGION_ID,
-} from "../../lists";
-import type { useWorkThrough } from "../../shared/notices/work-through";
-import { siteCheck } from "../../shared/notices/work-through";
-import { CreateAnswerPane } from "../profile-answers/create-answer-pane";
-import type { Item, SiteRow } from "./needs-list-items";
-import { toWorkItem } from "./needs-list-items";
-import { SavedAnswerPane } from "../profile-answers/saved-answer-pane";
-import { SourceNeedPane } from "../task/source-need-pane";
-import type { useNeedsTaskPage } from "../task/use-needs-task-page";
+} from "../../../lists";
+import type { useWorkThrough } from "../../../shared/notices/work-through";
+import { siteCheck } from "../../../shared/notices/work-through";
+import { CreateAnswerPane } from "../../profile-answers/create-answer-pane";
+import type { Item, SiteRow } from "../rows/needs-list-items";
+import { toWorkItem } from "../rows/needs-list-items";
+import { SavedAnswerPane } from "../../profile-answers/saved-answer-pane";
+import { SourceNeedPane } from "../../task/source-need-pane";
+import type { useNeedsTaskPage } from "../../task/use-needs-task-page";
 
 export function NeedsListDetail({
   sheet,

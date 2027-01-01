@@ -14,10 +14,10 @@ import type { useWorkThrough } from "../../shared/notices/work-through";
 import { currentWorkItem, workThrough } from "../../shared/notices/work-through";
 import type { AnswerFollowUp } from "../progress/answer-progress";
 import type { AnswerReceipt } from "../progress/answer-receipt";
-import type { Item, SiteRow } from "./needs-list-items";
-import { isSite } from "./needs-list-items";
+import type { Item, SiteRow } from "./rows/needs-list-items";
+import { isSite } from "./rows/needs-list-items";
 import { useNeedsSelection } from "./use-needs-selection";
-import type { useNeedsSiteRows } from "./use-needs-site-rows";
+import type { useNeedsSiteRows } from "./rows/use-needs-site-rows";
 import type { useNeedsTaskPage } from "../task/use-needs-task-page";
 import type { useUndoableAction } from "../workbench/use-triage";
 

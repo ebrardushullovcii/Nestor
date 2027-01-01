@@ -10,7 +10,7 @@ import {
   isUploadRepairPrompt,
   reusableAnswerCountry,
 } from "@nestor/contracts";
-import type { AnswerRecipient } from "../progress/answer-progress";
+import type { AnswerRecipient } from "../../progress/answer-progress";
 
 export type Field = {
   question: WaitingQuestion;

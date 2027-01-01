@@ -5,8 +5,8 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import type { AnswerFollowUp } from "../../progress/answer-progress";
 import { RoleAnswers } from "../role-answers/role-answers";
 import { describeError } from "../../task/task-answer-copy";
-import { WaitingRoleList } from "../../list/waiting-role-list";
-import { waitingRoles } from "../../list/waiting-roles";
+import { WaitingRoleList } from "../../list/rows/waiting-role-list";
+import { waitingRoles } from "../../list/rows/waiting-roles";
 
 type Props = {
   triage: NeedsYouTriage;

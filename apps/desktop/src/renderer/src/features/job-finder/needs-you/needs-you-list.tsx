@@ -1,10 +1,10 @@
 import { LIST_DETAIL_REGION_ID, ListDetailLayout } from "../lists";
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
-import { NeedsListDetail } from "./list/needs-list-detail";
+import { NeedsListDetail } from "./list/detail/needs-list-detail";
 import type { NeedsViewProps } from "./needs-view-props";
 import type { useTriage } from "./workbench/use-triage";
 
-import { NeedsListRows } from "./list/needs-list-rows";
+import { NeedsListRows } from "./list/rows/needs-list-rows";
 import { NeedsListTop } from "./list/needs-list-top";
 import { useNeedsListModel } from "./list/use-needs-list-model";
 export function NeedsYouList(

@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import type { ListSelection } from "../../lists";
-import { NO_SELECTION } from "../../lists";
-import type { AnswerReceipt } from "../progress/answer-receipt";
+import type { ListSelection } from "../../../lists";
+import { NO_SELECTION } from "../../../lists";
+import type { AnswerReceipt } from "../../progress/answer-receipt";
 
 export function useNeedsListDetailState() {
   const [activeId, setActiveId] = useState<number | null>(null);

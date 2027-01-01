@@ -8,7 +8,7 @@ import { useWorkThrough } from "../../shared/notices/work-through";
 import { createTaskAnswerAction, taskAnswerScope } from "./task-answer";
 import { describeError } from "./task-answer-copy";
 import { useTaskDraftSaving, useTaskPaneDraft } from "./use-task-pane-draft";
-import { useWaitingApplication } from "../list/use-waiting-application";
+import { useWaitingApplication } from "../list/detail/use-waiting-application";
 
 import type { TaskPaneProps } from "./task-pane-props";
 export function useTaskPaneFlow(props: TaskPaneProps) {

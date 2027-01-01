@@ -7,7 +7,7 @@ import { describeFailure } from "../../shared/notices/describe-failure";
 import { failureToast } from "../needs-action-error";
 import { plural } from "../../shared/triage-format";
 import type { useNeedsSelection } from "./use-needs-selection";
-import type { useNeedsSiteRows } from "./use-needs-site-rows";
+import type { useNeedsSiteRows } from "./rows/use-needs-site-rows";
 import type { useNeedsTaskPage } from "../task/use-needs-task-page";
 
 export function NeedsListBulkActions({

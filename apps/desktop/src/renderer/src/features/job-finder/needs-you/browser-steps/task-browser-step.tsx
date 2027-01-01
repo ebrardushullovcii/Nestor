@@ -8,7 +8,7 @@ import { handoffText } from "../../shared/notices/handoff-text";
 import { CONFIRM_STEP_DONE_ACTION } from "../../shared/navigation/job-finder-browser-handoff-copy";
 import type { AnswerReceipt } from "../progress/answer-receipt";
 import { OwnBrowserFinish } from "./own-browser-finish";
-import type { useWaitingApplication } from "../list/use-waiting-application";
+import type { useWaitingApplication } from "../list/detail/use-waiting-application";
 
 export function TaskBrowserStep({
   task,

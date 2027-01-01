@@ -1,16 +1,16 @@
-import { ListPane, ListSearch } from "../../lists";
-import { describeFailure } from "../../shared/notices/describe-failure";
-import { refreshNeedsYouCounts } from "../../shared/notices/use-needs-you-count";
-import { EmployerAnswersSection } from "../profile-answers/employer-answers";
-import { NeedsListBulkActions } from "./needs-list-bulk-actions";
-import { NeedsListEmpty } from "./needs-list-empty";
+import { ListPane, ListSearch } from "../../../lists";
+import { describeFailure } from "../../../shared/notices/describe-failure";
+import { refreshNeedsYouCounts } from "../../../shared/notices/use-needs-you-count";
+import { EmployerAnswersSection } from "../../profile-answers/employer-answers";
+import { NeedsListBulkActions } from "../needs-list-bulk-actions";
+import { NeedsListEmpty } from "../needs-list-empty";
 import type { Item } from "./needs-list-items";
 import { isSite } from "./needs-list-items";
 import { ReadyListSection } from "./needs-list-sections";
 import { NeedsSiteListRow } from "./needs-site-list-row";
 import { NeedsTaskListRow } from "./needs-task-list-row";
 
-import type { NeedsListModel } from "./use-needs-list-model";
+import type { NeedsListModel } from "../use-needs-list-model";
 export function NeedsListRows({ model }: { model: NeedsListModel }) {
   const {
     filters,

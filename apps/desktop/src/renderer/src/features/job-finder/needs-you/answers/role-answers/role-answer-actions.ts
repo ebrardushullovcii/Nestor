@@ -9,7 +9,7 @@ import type {
 import { describeError } from "../../task/task-answer-copy";
 import type { useUndoableAction } from "../../workbench/use-triage";
 import { runTriage } from "../../workbench/use-triage";
-import type { Flush, Role } from "../../list/waiting-roles";
+import type { Flush, Role } from "../../list/rows/waiting-roles";
 
 export function roleAnswerActions({
   shown,

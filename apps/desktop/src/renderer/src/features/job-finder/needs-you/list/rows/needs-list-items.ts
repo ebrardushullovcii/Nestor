@@ -4,7 +4,7 @@ import type {
   NeedsYouTask,
   SavedFormAnswerSummary,
 } from "@nestor/contracts";
-import type { WorkItem } from "../../shared/notices/work-through";
+import type { WorkItem } from "../../../shared/notices/work-through";
 
 /**
  * Job sites on one host share one sign-in, so sign-ins merge by host.

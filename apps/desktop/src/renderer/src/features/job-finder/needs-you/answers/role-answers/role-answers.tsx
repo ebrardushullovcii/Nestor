@@ -21,9 +21,9 @@ import { RoleAnswerFields } from "./role-answer-fields";
 import { CARD_CLASS } from "../../workbench/cards/triage-card-frame";
 import { useUndoableAction } from "../../workbench/use-triage";
 import { useWorkbenchDraft } from "../../workbench/cards/use-workbench-draft";
-import type { Field, Role } from "../../list/waiting-roles";
+import type { Field, Role } from "../../list/rows/waiting-roles";
 
-import type { Flush } from "../../list/waiting-roles";
+import type { Flush } from "../../list/rows/waiting-roles";
 
 function AnswerField({
   field,

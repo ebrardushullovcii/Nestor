@@ -2,7 +2,7 @@ import type { EmployerNeedsYouSummary } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useScrollEdgeFade } from "@renderer/components/ui/scroll-edge-fade";
 import { useRef, type ReactNode } from "react";
-import { KIND_FILTER_LABEL } from "./needs-list-items";
+import { KIND_FILTER_LABEL } from "./rows/needs-list-items";
 
 /**
  * One row that scrolls sideways, so many employers never push the answer

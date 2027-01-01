@@ -1,7 +1,7 @@
 import { Button } from "@renderer/components/ui/button";
 import type { Dispatch, SetStateAction } from "react";
 import { plural } from "../../../shared/triage-format";
-import type { OlderAction } from "../../list/older-waiting";
+import type { OlderAction } from "../../list/rows/older-waiting";
 import type { TriageUnit } from "../cards/triage-card-order";
 
 export function TriageSelectedActions({

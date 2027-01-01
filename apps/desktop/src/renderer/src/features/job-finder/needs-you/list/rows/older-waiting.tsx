@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { OLDER_DAYS, plural } from "../../shared/triage-format";
+import { OLDER_DAYS, plural } from "../../../shared/triage-format";
 
 export type OlderAction = "recheck" | "stop";
 export type OlderResult = { label: string; undoId: number | null };

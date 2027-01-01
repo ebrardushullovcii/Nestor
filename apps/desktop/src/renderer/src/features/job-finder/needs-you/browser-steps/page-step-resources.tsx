@@ -1,7 +1,7 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import type { Dispatch, SetStateAction } from "react";
 import { OwnBrowserFinish } from "./own-browser-finish";
-import type { useWaitingApplication } from "../list/use-waiting-application";
+import type { useWaitingApplication } from "../list/detail/use-waiting-application";
 
 export function PageStepResources({
   showResources,

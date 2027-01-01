@@ -2,8 +2,8 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { ChevronRight } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
-import type { useWorkThrough } from "../../shared/notices/work-through";
-import { workThrough } from "../../shared/notices/work-through";
+import type { useWorkThrough } from "../../../shared/notices/work-through";
+import { workThrough } from "../../../shared/notices/work-through";
 
 import type { ApplicationRow } from "@nestor/contracts";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
@@ -11,15 +11,15 @@ import {
   CountFigure,
   LIST_DETAIL_REGION_ID,
   LIST_ROW_SELECT_PAD_CLASS,
-} from "../../lists";
+} from "../../../lists";
 import {
   jobFinderListRowClassName,
   jobFinderListRowLinesClassName,
   jobFinderListRowMetaClassName,
   jobFinderListRowStatusClassName,
   jobFinderListRowTitleClassName,
-} from "../../lists/rows/list-row";
-import { plural } from "../../shared/triage-format";
+} from "../../../lists/rows/list-row";
+import { plural } from "../../../shared/triage-format";
 import type { SiteRow } from "./needs-list-items";
 import { toWorkItem } from "./needs-list-items";
 
