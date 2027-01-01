@@ -7,11 +7,13 @@ import {
   type ResumeImportRun,
   type ResumeDocumentBundle,
   ResumeImportRunSchema,
+  resumeImportAnswer,
+  type UpsertSavedFormAnswerInput,
 } from "@nestor/contracts";
 import type { ProfileContext } from "../../shared/profile-context";
 import { resolveResumeIdentity } from "../resume-identity";
 import { throwIfImportStopped } from "./resume-import-branch-waits";
-import { resumeImportSavedAnswers } from "../saved-profile/resume-import-saved-answers";
+
 import {
   hasBlockingResumeImportCandidates,
   countResumeImportCandidates,
@@ -279,4 +281,35 @@ export async function readPersistedRunById(
 ): Promise<ResumeImportRun | null> {
   const runs = await ctx.repository.listResumeImportRuns({ sourceResumeId });
   return runs.find((entry) => entry.id === runId) ?? null;
+}
+
+/** Reusable suggestions belong to Needs you, including text awaiting confirmation. */
+export function resumeImportSavedAnswers(
+  candidates: readonly ResumeImportFieldCandidate[],
+): UpsertSavedFormAnswerInput[] {
+  return candidates.flatMap((candidate) => {
+    if (
+      !["auto_applied", "needs_review"].includes(candidate.resolution) ||
+      candidate.target.section !== "answer_bank"
+    )
+      return [];
+    const saved = resumeImportAnswer(candidate.target.key);
+    const answer = candidate.normalizedValue ?? candidate.value;
+    if (!saved || typeof answer !== "string" || !answer.trim()) return [];
+    const { key, kind } = saved;
+    return [
+      {
+        key,
+        kind,
+        label: candidate.label,
+        prompt: candidate.label,
+        answer: answer.trim(),
+        input: "text",
+        needsConfirmation:
+          candidate.resolution !== "auto_applied" ||
+          kind === "work_authorization" ||
+          kind === "visa_sponsorship",
+      },
+    ];
+  });
 }
