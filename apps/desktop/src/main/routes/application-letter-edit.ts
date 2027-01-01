@@ -45,8 +45,8 @@ const JOB_GONE = "This job is no longer saved.";
 async function loadDocuments() {
   const [{ getApplicationDocumentLibrary }, { jobCoverLetterJob }] =
     await Promise.all([
-      import("../services/job-finder/application-document-library-instance"),
-      import("../services/job-finder/application-document-library"),
+      import("../services/job-finder/documents/application-document-library-instance"),
+      import("../services/job-finder/documents/application-document-library"),
     ]);
   return { library: getApplicationDocumentLibrary(), jobCoverLetterJob };
 }
@@ -122,7 +122,7 @@ export async function draftJobCoverLetter(
     });
   try {
     const { startJobFinderRuntime } = await import(
-      "../services/job-finder/runtime"
+      "../services/job-finder/startup/runtime"
     );
     const { repository, aiClient } = await startJobFinderRuntime();
     const [

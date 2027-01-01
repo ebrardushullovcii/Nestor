@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { createDesktopBrowserRuntime } from "../../src/main/services/job-finder/runtime";
+import { createDesktopBrowserRuntime } from "../../src/main/services/job-finder/startup/runtime";
 import {
   importSignInsFromBrowser,
   listBrowserImportSources,

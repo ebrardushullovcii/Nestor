@@ -24,7 +24,7 @@ const storeMocks = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
 }));
-vi.mock("../services/job-finder/application-store", () => ({
+vi.mock("../services/job-finder/applications/application-store", () => ({
   getApplicationStore: () => ({
     getApplication: storeMocks.getApplication,
     getSubmissionReceipt: storeMocks.getSubmissionReceipt,

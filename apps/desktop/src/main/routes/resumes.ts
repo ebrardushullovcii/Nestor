@@ -25,7 +25,7 @@ import {
  */
 async function resumeService() {
   const { startJobFinderRuntime } =
-    await import("../services/job-finder/runtime");
+    await import("../services/job-finder/startup/runtime");
   await startJobFinderRuntime();
   const { getResumeService } = await import("../services/resumes");
   return getResumeService();

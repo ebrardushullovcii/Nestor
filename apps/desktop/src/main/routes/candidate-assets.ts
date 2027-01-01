@@ -18,9 +18,9 @@ import {
   CandidateAssetUpdateKindResultSchema,
   type ResumeSourceDocument,
 } from "@nestor/contracts";
-import { CandidateAssetLibraryError } from "../services/job-finder/candidate-asset-library";
-import type { CandidateAssetLibrary } from "../services/job-finder/candidate-asset-library";
-import { getCandidateAssetLibrary } from "../services/job-finder/candidate-asset-library-instance";
+import { CandidateAssetLibraryError } from "../services/job-finder/documents/candidate-asset-library";
+import type { CandidateAssetLibrary } from "../services/job-finder/documents/candidate-asset-library";
+import { getCandidateAssetLibrary } from "../services/job-finder/documents/candidate-asset-library-instance";
 
 interface CandidateAssetRouteDependencies {
   library: CandidateAssetLibrary;
@@ -77,7 +77,7 @@ export function createCandidateAssetOperations(
     selectFile: selectCandidateAssetFile,
     getResumeSource: async () => {
       const { startJobFinderRuntime } =
-        await import("../services/job-finder/runtime");
+        await import("../services/job-finder/startup/runtime");
       const { repository } = await startJobFinderRuntime();
       return (await repository.getProfile()).baseResume;
     },

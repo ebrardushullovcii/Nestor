@@ -62,7 +62,7 @@ import { readMacIcons } from "@nestor/db/job-store";
 import { readLaunchContext } from "@nestor/db/launch-context";
 import { registerTrackerRoutes } from "./routes/tracker";
 import { stopRegisteredServices } from "./services/service-stoppers";
-import type * as CandidateAssetLibraryApi from "./services/job-finder/candidate-asset-library-instance";
+import type * as CandidateAssetLibraryApi from "./services/job-finder/documents/candidate-asset-library-instance";
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
 import { carryOnAfterErrors } from "./setup/carry-on-after-errors";
 import type * as LiveAssistantHost from "./live-assistant/live-assistant-host";
@@ -120,7 +120,7 @@ function loadJobFinderServices() {
 
 function loadCandidateAssetLibraryModule() {
   candidateAssetLibraryModulePromise ??=
-    import("./services/job-finder/candidate-asset-library-instance");
+    import("./services/job-finder/documents/candidate-asset-library-instance");
   return candidateAssetLibraryModulePromise;
 }
 
