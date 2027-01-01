@@ -16,7 +16,7 @@ import {
   verificationControl,
   observedVerificationForm,
 } from "../sends/verification-form";
-import { serializeApplicationData } from "../application-facts";
+import { serializeApplicationData } from "../facts/application-facts";
 import { isCoverLetterControl } from "../documents/cover-letter";
 import { headingSignatureOf } from "./tracked-attachment";
 import { seedPriorUploadReceipts } from "./prior-uploads";

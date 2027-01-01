@@ -4,7 +4,7 @@ import {
   type CoverLetterPreference,
 } from "@nestor/contracts";
 import { DOCUMENT_PROSE_GUIDANCE } from "@nestor/core";
-import { applicationFacts } from "../application-facts";
+import { applicationFacts } from "../facts/application-facts";
 import { normalizeSignal } from "../control-classification";
 import type { ApplyAnswerSources, ApplyFormControl } from "../types";
 

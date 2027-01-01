@@ -1,6 +1,6 @@
 import type { ApplyStepReceiptField } from "@nestor/contracts";
 import { createHash } from "node:crypto";
-import { isAnswerFromThisApplication } from "./application-facts";
+import { isAnswerFromThisApplication } from "./facts/application-facts";
 import { questionPrompt } from "./question-text";
 import type {
   ApplyAgentConfig,

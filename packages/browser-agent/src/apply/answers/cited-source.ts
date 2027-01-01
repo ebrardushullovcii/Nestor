@@ -1,5 +1,5 @@
-import { storedFacts } from "../application-facts";
 import type { ApplyAgentConfig, ApplyAnswer } from "../types";
+import { storedFacts } from "../facts/stored-facts";
 
 /**
  * Resolve the source the model cited. The value on the page is recorded

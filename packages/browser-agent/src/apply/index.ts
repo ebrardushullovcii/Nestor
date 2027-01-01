@@ -104,8 +104,8 @@ export type {
   ApplyStepPosition,
 } from "./types";
 
-export { applicationFacts } from "./application-facts";
-export { isSameEmployer } from "./model-facts";
+export { applicationFacts } from "./facts/application-facts";
+export { isSameEmployer } from "./facts/history-records";
 export { requiresSavedNationalityAnswer } from "./person-nationality";
 
 export {

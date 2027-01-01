@@ -1,8 +1,6 @@
-import {
-  applicationModelFactsMessages,
-  priorSiteSendMessages,
-} from "../model-facts";
+import { applicationModelFactsMessages } from "../facts/model-facts";
 import type { ApplyConversation, HistorySnapshot } from "./apply-conversation";
+import { priorSiteSendMessages } from "../facts/earlier-attempts";
 
 export type TurnFacts = ReturnType<typeof buildTurnFacts>;
 
