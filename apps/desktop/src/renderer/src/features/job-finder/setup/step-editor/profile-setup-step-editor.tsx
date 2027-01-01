@@ -19,7 +19,7 @@ import type {
 import { ProfileBackgroundTab } from "../../profile/background/profile-background-tab";
 import { ProfileExperienceTab } from "../../profile/background/profile-experience-tab";
 import { getNextProfileSetupStep } from "../../profile/setup/profile-setup-steps";
-import { ProfileSetupEssentialsStep } from "./profile-setup-essentials-step";
+
 import { ProfileSetupImportStep } from "../import-review/profile-setup-import-step";
 import { ProfileSetupTargetingStep } from "./profile-setup-targeting-step";
 import { ProfileSetupExtrasStep } from "./profile-setup-step-sections-extra";
@@ -27,6 +27,17 @@ import {
   getReviewItemFormRecordId,
   type ProfileSetupReviewItemDisplay,
 } from "../../profile/setup/profile-setup-screen-helpers";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@renderer/components/ui/card";
+import {
+  ProfileBasicsFields,
+  ProfileMorePersonalDetailsSection,
+} from "../../profile/basics/profile-basics-fields";
 
 export function ProfileSetupStepEditor(props: {
   backgroundArrays: ProfileBackgroundArrays;
@@ -179,5 +190,37 @@ function SetupWorkHistoryStep({
         profileForm={props.profileForm}
       />
     </div>
+  );
+}
+
+function ProfileSetupEssentialsStep(props: {
+  profileForm: UseFormReturn<ProfileEditorValues>;
+}) {
+  return (
+    <Card>
+      <CardHeader className="gap-2">
+        <CardTitle>Basics</CardTitle>
+        <CardDescription>
+          Name, contact details, links, summary, and your city, region and
+          country go on every resume and application. Street, postal code, date
+          of birth and citizenship are optional and only fill application forms
+          that ask for them; they never appear on a resume. These are the same
+          fields you will find later under Profile › Basics.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4 pt-0">
+        {/* One shared field list with Profile › Basics: same fields, same
+            order, same labels. */}
+        <ProfileBasicsFields
+          idPrefix="profile-setup-field-identity"
+          profileForm={props.profileForm}
+        />
+
+        <ProfileMorePersonalDetailsSection
+          idPrefix="profile-setup-field-identity"
+          profileForm={props.profileForm}
+        />
+      </CardContent>
+    </Card>
   );
 }
