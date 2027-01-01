@@ -14,22 +14,16 @@ import { createApplyModelActivity } from "../conversation/model-activity";
 import { buildCanonicalProfileIdentity } from "../sends/send-outcome-state";
 import { createPrimaryUploadObservationTracker } from "../attachments/attachment-receipt";
 import type { OwnBrowserAuxiliaryHandoffSnapshot } from "../tabs/own-browser-handoff";
-import type {
-  EmployerAuxiliaryPrePressResult,
-  EmployerAuxiliarySendSnapshot,
-} from "../sends/employer-auxiliary-send";
-import type {
-  PrimaryOutOfBandPrePress,
-  PrimarySendSnapshot,
-} from "../sends/pre-action-snapshots";
+import type { EmployerAuxiliaryPrePressResult } from "../sends/employer-auxiliary-send";
+import type { PrimaryOutOfBandPrePress } from "../sends/pre-action-snapshots";
 import { createFieldWriteLedger } from "../form-state/field-write-changes";
 import { createApplyGuardState } from "../actions/execution";
 import { createStepReceiptTracker } from "../form-state/step-receipts";
 import type {
   ApplyAgentConfig,
   ApplyAgentResult,
-  ApplyFormControl,
-  ApplyFormObservation,
+  PrimarySendSnapshot,
+  EmployerAuxiliarySendSnapshot,
 } from "../types";
 import type {
   RecordedSendPress,
@@ -38,8 +32,7 @@ import type {
   UploadAttemptRecord,
 } from "./run-records";
 import { createRunConfig } from "./run-config";
-import { isPrivateReviewValue } from "../form-state/review-answers";
-import { auxiliaryTab } from "../tabs/helper-tabs";
+import { isPrivateReviewValue } from "../sends/send-outcome-state";
 import { createChallengeAttemptLedger } from "../attempts/challenge-state";
 import { createInteractionLoopLedger } from "../attempts/stall-state";
 import { timedHands, timedModel } from "../timing/timed-calls";
@@ -48,10 +41,17 @@ import type {
   RetainedAttachmentSeen,
   TrackedAttemptedAttachment,
 } from "../attachments/tracked-attachment";
-import type { ReviewFormBucket } from "../tabs/review-form";
-import type { AuxiliaryTabFormState } from "../tabs/tab-form";
-import type { ApplyObservationView } from "../page/page-view";
+import type {
+  ReviewFormBucket,
+  AuxiliaryTabFormState,
+} from "../tabs/review-form";
+import type { ApplyObservationView } from "../../page/page-view";
 import { createQuestionOccurrences } from "../form-state/question-text";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** What one application was started with. */
 class ApplyRunStart {
@@ -314,7 +314,7 @@ export class ApplyRun extends ApplyRunStart {
   >();
 
   readonly verificationLookup = createVerificationLookupTrace(() =>
-    auxiliaryTab(this, this.page),
+    auxiliaryTab(this.page),
   );
 
   primaryObservation: ApplyFormObservation | null = null;

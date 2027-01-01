@@ -1,6 +1,5 @@
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { htmlToPlainText } from "../html/html-to-text";
-import { type DeclaredFeedEntry, resolve } from "./declared-feed";
 import { publicationDate } from "../shared/posting-dates";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -245,4 +244,19 @@ export function readDeclaredJsonFeed(
   }
   if (!entries.length) return null;
   return { pages: [...new Set(pages)], entries };
+}
+
+export interface DeclaredFeedEntry {
+  title: string;
+  url: string;
+  summary: string;
+  postedAt: string | null;
+  companyHint?: string;
+  locationHint?: string;
+  sourceJobId?: string;
+  listingText?: string;
+}
+
+export function resolve(href: string, base: string): string {
+  return URL.parse(href.trim(), base)?.href ?? "";
 }

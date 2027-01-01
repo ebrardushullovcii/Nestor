@@ -3,27 +3,25 @@ import { createContextParts } from "@nestor/agent-runtime";
 import type { JobPosting } from "@nestor/contracts";
 import type { Page } from "playwright";
 import type { JobExtractor, LLMClient } from "../../agent/contracts";
-import type { ApplyFormObservation, ApplyPageHands } from "../../apply/types";
 import { createPageTools } from "../../page-tools/page-tools";
 import { requestedListingRejectionSchema } from "./requested-listing-verification";
-import type { AgentConfig, AgentProgress } from "../../types";
+import type { AgentConfig, AgentProgress } from "../../agent/types";
 import type { SearchResultCache } from "./search-result-cache";
 import { createAgentPaginationProgressTracker } from "../paging/undated-pages";
 import { createBotCheckTracker } from "../shared/bot-check";
 import type { AnnotatedKnownView } from "../shared/known-postings";
-import { jobKey, storePageRead, withCheckProgress } from "./run-records";
-import {
-  BLANK_PAGE_SETTLES,
-  BLANK_PAGE_SETTLE_MS,
-  isBlankPage,
-} from "./page-text";
 import { fingerprint } from "../shared/job-identity";
 import { annotateKnownPostingsOnObservation } from "../shared/known-on-page";
 import {
   preWriterConflictRule,
   PRE_WRITER_AVAILABILITY,
-} from "../shared/person-eligibility";
+} from "../../agent/person-eligibility";
 import { createSearchViewDescriber } from "./observation-view";
+import type {
+  ApplyFormObservation,
+  ApplyPageHands,
+} from "../../page/page-types";
+import { jobKey } from "../shared/known-postings";
 
 export interface PageApiReadResult {
   body: string;
@@ -323,4 +321,45 @@ export class SearchRun extends SearchRunStart {
   readonly verificationRules = `${PRE_WRITER_AVAILABILITY} ${preWriterConflictRule(this.config.requestedListing?.eligibilityConflictPolicy)}`;
 
   readonly apiJson = new Map<string, unknown>();
+}
+
+const BLANK_PAGE_SETTLES = 4;
+
+const BLANK_PAGE_SETTLE_MS = 1_500;
+
+/**
+ * A page with nothing drawn on it yet: no links, fields, buttons or headings
+ * and almost no text. Structure only; a bot check or an empty results page
+ * has words on it and reads as a page.
+ */
+function isBlankPage(observation: ApplyFormObservation): boolean {
+  return (
+    !observation.links.some((link) => link.visible) &&
+    !observation.controls.some((control) => control.visible) &&
+    !observation.actions.some((action) => action.visible) &&
+    !observation.clickables.some((entry) => entry.visible) &&
+    observation.headings.length === 0 &&
+    observation.bodyTextExcerpt.trim().length < 80
+  );
+}
+
+/**
+ * Preferred UTF-16 character chunk size for lossless `read_context_part`
+ * snapshots (such as large `read_page_api` responses and hidden-control dumps).
+ * Sized so ~100 KB API responses read in 1-2 turns instead of 13 while
+ * `createContextParts` still clamps to the active model window and halves on
+ * provider input-limit recovery.
+ */
+export const SEARCH_CONTEXT_PART_CHARS = 112_000;
+
+export function storePageRead(run: SearchRun, text: string) {
+  return run.contextParts.store(text, SEARCH_CONTEXT_PART_CHARS);
+}
+
+export function sampleCount(run: SearchRun) {
+  return `Recorded verification samples so far: ${run.collected.length}.`;
+}
+
+export function withCheckProgress(run: SearchRun, view: string) {
+  return run.isSourceCheck ? `${sampleCount(run)}\n${view}` : view;
 }

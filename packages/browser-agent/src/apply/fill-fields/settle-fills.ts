@@ -1,19 +1,22 @@
-import { controlValueFingerprint } from "../form-state/field-answers";
+import { controlValueFingerprint } from "../../page/field-answers";
 import { recordAgentControlWrite } from "../form-state/record-writes";
-import { saveProgress } from "../page/save-progress";
+import { saveProgress } from "../observing/save-progress";
 import {
   isTrackedEmployerAuxTab,
   isTrackedFormPage,
   tabScreenKey,
 } from "../tabs/helper-tabs";
-import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import {
   markEntryFailed,
   type FillBatch,
   type PendingFill,
 } from "./fill-batch";
-import { readPage } from "../page/observe";
+import { readPage } from "../observing/observe";
 import { noteStallControl } from "../attempts/note-stall-press";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 const isReadable = (readability: ApplyFormControl["valueReadability"]) =>
   readability !== "opaque" && readability !== "unreadable";
@@ -60,8 +63,8 @@ function settleFill(
       : undefined;
   if (isTrackedFormPage(run, fill.before)) {
     noteStallControl(run.interactionLoops, {
-      beforeScreen: tabScreenKey(run, fill.before),
-      afterScreen: tabScreenKey(run, fresh),
+      beforeScreen: tabScreenKey(fill.before),
+      afterScreen: tabScreenKey(fresh),
       tool: fill.proposal.tool,
       before: fill.before,
       after: isTrackedFormPage(run, fresh) ? fresh : null,

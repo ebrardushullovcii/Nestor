@@ -1,5 +1,4 @@
 import type { AgentLoopTool } from "@nestor/agent-runtime";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import { typeAndCheck } from "../page-tools/text-retention";
 import {
   asNonBlank,
@@ -10,6 +9,7 @@ import {
   scrollDirection,
   waitMilliseconds,
 } from "../page-tools/tool-kit";
+import type { ApplyFormObservation, ApplyPageHands } from "../page/page-types";
 
 /**
  * A signed-in page the model may look through but not change: the person's

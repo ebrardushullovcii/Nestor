@@ -161,7 +161,7 @@ export function publicationDate(
 
 // Date.parse alone supplies missing dates (e.g. the year in "May 2").
 // Only complete dates and timestamps belong in the durable publication field.
-export const absoluteDate = z.union([
+const absoluteDate = z.union([
   z.string().date(),
   z.string().datetime({ offset: true }),
 ]);

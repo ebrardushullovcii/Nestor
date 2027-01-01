@@ -9,20 +9,10 @@ import {
 } from "@nestor/contracts";
 import type { JobExtractor } from "../../agent/contracts";
 import { inspectBotCheckInterstitial } from "../shared/bot-check";
-import { postingUrlKey } from "../shared/known-postings";
+import { jobKey } from "../shared/known-postings";
 import type { SearchRun } from "./search-run";
-import { SEARCH_CONTEXT_PART_CHARS } from "./context-size";
 import { fingerprint } from "../shared/job-identity";
-
-// Runaway protection only: productive searches routinely need hundreds of turns.
-/** How long one search turn may wait for the model before it is asked again. */
-
-export function jobKey(
-  job: Pick<JobPosting, "canonicalUrl" | "sourceJobId" | "source">,
-): string {
-  const url = job.canonicalUrl ? postingUrlKey(job.canonicalUrl) : null;
-  return url ? `url:${url}` : `id:${job.source}:${job.sourceJobId}`;
-}
+import { sampleCount } from "./search-run";
 
 export function addsDateEvidence(previous: JobPosting, next: JobPosting) {
   const before = postingDateEvidenceOf(previous);
@@ -152,18 +142,6 @@ export function keep(run: SearchRun, job: JobPosting): boolean {
   run.known.add(key);
   run.collected.push(job);
   return true;
-}
-
-export function storePageRead(run: SearchRun, text: string) {
-  return run.contextParts.store(text, SEARCH_CONTEXT_PART_CHARS);
-}
-
-export function sampleCount(run: SearchRun) {
-  return `Recorded verification samples so far: ${run.collected.length}.`;
-}
-
-export function withCheckProgress(run: SearchRun, view: string) {
-  return run.isSourceCheck ? `${sampleCount(run)}\n${view}` : view;
 }
 
 export async function checkBotCheck(run: SearchRun) {

@@ -3,9 +3,9 @@ import {
   normalizeProofEntityName,
 } from "@nestor/contracts";
 import { candidateZoneOffsets } from "@nestor/core";
-import { phoneCallingCode, phoneLocalNumber } from "../answers/phone-answer";
-import { workEligibilityForModel } from "../../search/shared/person-eligibility";
+import { workEligibilityForModel } from "../../agent/person-eligibility";
 import type { ApplyAnswerSources } from "../types";
+import { phoneCallingCode, phoneLocalNumber } from "../../page/phone-codes";
 
 /** Keep the owner record and its scalar catalog on the same confirmed rows. */
 export function confirmedProfile(profile: ApplyAnswerSources["profile"]) {

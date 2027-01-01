@@ -4,7 +4,6 @@ import {
   isModelOutputLimit,
   type ModelTurnStreamEvent,
 } from "@nestor/agent-runtime";
-import type { ApplyFormObservation } from "../../apply/types";
 import {
   isExtractionInputLimitError,
   linksInText,
@@ -15,32 +14,19 @@ import {
 import { withoutRepeatedBlocks } from "../model/repeated-text";
 import type { SearchRun } from "./search-run";
 import { type ExtractedJobs, type PagePartRead } from "./search-run";
-import {
-  PART_MAX_JOBS,
-  PART_MIN_SPLIT_CHARS,
-  PAGE_READ_CONCURRENCY,
-} from "./page-read";
 import { fingerprint } from "../shared/job-identity";
-
-export const BLANK_PAGE_SETTLES = 4;
-
-export const BLANK_PAGE_SETTLE_MS = 1_500;
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /**
- * A page with nothing drawn on it yet: no links, fields, buttons or headings
- * and almost no text. Structure only; a bot check or an empty results page
- * has words on it and reads as a page.
+ * The most postings one page read returns (the provider's own cap for a
+ * results page). A part that comes back full may hold more, so it is read
+ * again in halves.
  */
-export function isBlankPage(observation: ApplyFormObservation): boolean {
-  return (
-    !observation.links.some((link) => link.visible) &&
-    !observation.controls.some((control) => control.visible) &&
-    !observation.actions.some((action) => action.visible) &&
-    !observation.clickables.some((entry) => entry.visible) &&
-    observation.headings.length === 0 &&
-    observation.bodyTextExcerpt.trim().length < 80
-  );
-}
+const PART_MAX_JOBS = 60;
+
+const PART_MIN_SPLIT_CHARS = 600;
+
+const PAGE_READ_CONCURRENCY = 6;
 
 /** Retry a silent page reader without ending working siblings. */
 export async function readWithLiveness<T>(

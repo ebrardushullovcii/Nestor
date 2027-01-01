@@ -25,10 +25,7 @@ function load(locale: string) {
 }
 
 /** Exact country labels only: a trailing CA on San Francisco is not Canada. */
-export function fitCountryCode(
-  value: string,
-  translated = false,
-): string | null {
+function fitCountryCode(value: string, translated = false): string | null {
   load("en");
   const key = normalized(value);
   const alias: Record<string, string> = {
@@ -58,8 +55,4 @@ export function fitCountryCodes(value: string): Set<string> {
       .map((code) => code.toUpperCase())
       .filter((code) => known.has(code)),
   );
-}
-
-export function fitCountryNames(codes: ReadonlySet<string>): string[] {
-  return [...codes].flatMap((code) => [code, englishNames.of(code) ?? code]);
 }

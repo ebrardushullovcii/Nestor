@@ -1,4 +1,4 @@
-import type { ApplyFormObservation } from "../../apply/types";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /**
  * Entries of an array field: copy ranges of the base field's entries, or new
@@ -12,7 +12,7 @@ type ArrayPart =
 /** A text field as lines: copy ranges of the base field's lines, or new lines. */
 type TextPart = { copy: [number, number] } | { lines: string[] };
 
-export interface SearchObservationDelta {
+interface SearchObservationDelta {
   kind: "delta";
   observationId: string;
   baseObservationId: string;
@@ -176,44 +176,4 @@ export function searchObservationDelta(
     delta.set[key] = value;
   }
   return delta;
-}
-
-/** Reconstructs the exact observation, including metadata, order and removals. */
-export function applySearchObservationDelta(
-  base: ApplyFormObservation,
-  delta: SearchObservationDelta,
-): ApplyFormObservation {
-  const result: Record<string, unknown> = { ...base, ...delta.set };
-  for (const key of delta.unset) delete result[key];
-  for (const [key, parts] of Object.entries(delta.arrays)) {
-    const values = (base as unknown as Record<string, unknown>)[key];
-    if (!Array.isArray(values)) throw new Error(`Missing base array ${key}`);
-    const baseValues: unknown[] = values;
-    result[key] = parts.flatMap((part) => {
-      if ("values" in part) return part.values;
-      const copied = baseValues.slice(
-        part.copy[0],
-        part.copy[0] + part.copy[1],
-      );
-      return part.refs
-        ? copied.map((value, offset) => ({
-            ...(value as Record<string, unknown>),
-            ref: part.refs![offset],
-          }))
-        : copied;
-    });
-  }
-  for (const [key, parts] of Object.entries(delta.texts ?? {})) {
-    const text = (base as unknown as Record<string, unknown>)[key];
-    if (typeof text !== "string") throw new Error(`Missing base text ${key}`);
-    const lines = text.split("\n");
-    result[key] = parts
-      .flatMap((part) =>
-        "lines" in part
-          ? part.lines
-          : lines.slice(part.copy[0], part.copy[0] + part.copy[1]),
-      )
-      .join("\n");
-  }
-  return result as unknown as ApplyFormObservation;
 }

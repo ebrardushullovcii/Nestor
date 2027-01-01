@@ -67,11 +67,14 @@ function uploadsByFileName(check: UploadCheck): Map<string, Uploads> {
 
 /** Who could own the places on the page that name this file. */
 function chipClaims(check: UploadCheck, uploads: Uploads) {
-  const total = countPositiveNonEditableFileMentions(
-    check.input.observation,
-    uploads[0].attempt.entry.fileName,
-    { allowTruncated: true, allowServerRenamed: true },
-  );
+  const [first] = uploads;
+  const total = first
+    ? countPositiveNonEditableFileMentions(
+        check.input.observation,
+        first.attempt.entry.fileName,
+        { allowTruncated: true, allowServerRenamed: true },
+      )
+    : 0;
   let atTheirField = 0;
   const alreadyVisible: string[] = [];
   const newClaimants: string[] = [];

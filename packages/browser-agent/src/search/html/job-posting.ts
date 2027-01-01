@@ -17,8 +17,8 @@ import {
   readEmploymentType,
   readDirectApplyUrl,
 } from "./job-posting-facts";
-import { isElementNode, elementAttr } from "./listing-page-text";
 import { publicationDate } from "../shared/posting-dates";
+import { isElementNode, elementAttr } from "./html-tags";
 
 type PublishedListingDetail = ExtractedListingDetail & {
   publishedWorkFacts: JsonRecord;

@@ -179,7 +179,7 @@ const GENERIC_INDEX_LEAVES = new Set([
  * Ignores trailing slashes and non-SPA fragments while preserving query params
  * and SPA hash routes (`#/...`, `#!...`).
  */
-export function canonicalPortalUrlKey(raw: string): string {
+function canonicalPortalUrlKey(raw: string): string {
   const parsed = URL.parse(raw.trim());
   if (!parsed) return raw.trim().toLowerCase();
   if (
@@ -214,7 +214,7 @@ export function deduplicatePortalUrls(
   return result;
 }
 
-export type VacancyHrefKind = "strong_id" | "career_path" | null;
+type VacancyHrefKind = "strong_id" | "career_path" | null;
 
 export function classifyVacancyHref(
   href: string,

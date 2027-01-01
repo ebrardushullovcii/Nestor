@@ -6,19 +6,14 @@ import {
 import type { ExtractListingDetailInput } from "@nestor/contracts";
 import { collapseWhitespace } from "./html-to-text";
 import { takeScripts, extractJobPostingFromJsonLd } from "./job-posting";
-
-/**
- * Reads the body of a job listing out of its own page HTML, without a browser.
- *
- * Source-generic on purpose (ADR 0007): the reader knows schema.org, Open
- * Graph, and ordinary HTML, never a board. A published `JobPosting` record
- * can omit requirements that appear elsewhere on the page. This reader
- * preserves the published facts; the workflow also reads visible listing
- * text before treating the description as complete.
- */
-
-export const LISTING_PAGE_OMISSION_MARKER =
-  "[Page text excerpt: middle omitted]";
+import {
+  NON_TEXT_HTML_TAGS,
+  CHROME_HTML_TAGS,
+  BLOCK_HTML_TAGS,
+  isElementNode,
+  elementAttr,
+} from "./html-tags";
+import { normalizePlainText } from "./html-entities";
 
 // ---------------------------------------------------------------------------
 // Page text for the model
@@ -47,45 +42,6 @@ const RECENT_PAGE_TEXT = 8;
 
 const recentPageText: { html: string; text: string }[] = [];
 
-export const NON_TEXT_HTML_TAGS = new Set([
-  "script",
-  "style",
-  "noscript",
-  "template",
-  "svg",
-  "canvas",
-  "iframe",
-  "object",
-  "audio",
-  "video",
-  "embed",
-]);
-
-export const CHROME_HTML_TAGS = new Set(["nav", "aside", "footer"]);
-
-export const BLOCK_HTML_TAGS = new Set([
-  "p",
-  "div",
-  "ul",
-  "ol",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "tr",
-  "section",
-  "article",
-  "blockquote",
-  "dd",
-  "dt",
-]);
-
-export function isElementNode(node: Tree.Node): node is Tree.Element {
-  return "tagName" in node && typeof node.tagName === "string";
-}
-
 function isTextNode(node: Tree.Node): node is Tree.TextNode {
   return node.nodeName === "#text" && "value" in node;
 }
@@ -94,17 +50,6 @@ function childNodesOf(node: Tree.Node): readonly Tree.Node[] {
   return "childNodes" in node && Array.isArray(node.childNodes)
     ? node.childNodes
     : [];
-}
-
-export function elementAttr(
-  element: Tree.Element,
-  name: string,
-): string | null {
-  const lower = name.toLowerCase();
-  const attr = element.attrs.find(
-    (entry) => entry.name.toLowerCase() === lower,
-  );
-  return attr ? attr.value : null;
 }
 
 function hasElementAttr(element: Tree.Element, name: string): boolean {
@@ -196,41 +141,6 @@ function renderHtmlNodeText(
   };
   walk(root);
   return normalizePlainText(parts.join(""));
-}
-
-export function normalizePlainText(value: string): string {
-  const len = value.length;
-  if (len === 0) return "";
-  let out = "";
-  let blankLines = 0;
-  let pos = 0;
-  while (pos <= len) {
-    const nl = value.indexOf("\n", pos);
-    const end = nl === -1 ? len : nl;
-    let line = value.slice(pos, end).trim();
-    if (line.length > 0) {
-      if (line.indexOf("\u00a0") !== -1) {
-        line = line.replace(/\u00a0/gu, " ").trim();
-      }
-      if (line.length > 0) {
-        if (line.indexOf("\t") !== -1 || line.indexOf("  ") !== -1) {
-          line = line.replace(/[ \t]+/gu, " ");
-        }
-        if (out.length > 0) {
-          out += blankLines > 0 ? "\n\n" : "\n";
-        }
-        out += line;
-        blankLines = 0;
-      } else if (out.length > 0) {
-        blankLines++;
-      }
-    } else if (out.length > 0) {
-      blankLines++;
-    }
-    if (nl === -1) break;
-    pos = nl + 1;
-  }
-  return out;
 }
 
 function convertListingPageText(html: string): string {

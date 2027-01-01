@@ -1,5 +1,9 @@
 import { htmlToPlainText } from "../html/html-to-text";
-import { readDeclaredJsonFeed } from "./declared-json-feed";
+import {
+  readDeclaredJsonFeed,
+  type DeclaredFeedEntry,
+  resolve,
+} from "./declared-json-feed";
 import { publicationDate } from "../shared/posting-dates";
 
 /**
@@ -26,17 +30,6 @@ export function declaredFeedUrls(html: string, pageUrl: string): string[] {
       urls.add(url.href);
   }
   return [...urls];
-}
-
-export interface DeclaredFeedEntry {
-  title: string;
-  url: string;
-  summary: string;
-  postedAt: string | null;
-  companyHint?: string;
-  locationHint?: string;
-  sourceJobId?: string;
-  listingText?: string;
 }
 
 /**
@@ -148,10 +141,6 @@ function attribute(tag: string, name: string): string | null {
     "iu",
   ).exec(tag);
   return match ? (match[1] ?? match[2] ?? match[3] ?? "") : null;
-}
-
-export function resolve(href: string, base: string): string {
-  return URL.parse(href.trim(), base)?.href ?? "";
 }
 
 function decodeEntities(value: string): string {

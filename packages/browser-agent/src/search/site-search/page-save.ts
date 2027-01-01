@@ -3,19 +3,31 @@ import {
   buildFallbackRejectedRequestedPosting,
   resolveExtractRejectionKey,
 } from "./requested-listing-verification";
-import { normalizeExtractedJobSourceId } from "../shared/job-identity";
-import type { emptyKnownViewCounts } from "../shared/known-postings";
-import { postingUrlKey } from "../shared/known-postings";
-import { reconcileExtractedKnownPostings } from "./known-listing-coverage";
-import type { ExtractedJobs } from "./search-run";
 import {
-  jobKey,
+  normalizeExtractedJobSourceId,
+  fingerprint,
+} from "../shared/job-identity";
+import type { emptyKnownViewCounts } from "../shared/known-postings";
+import { postingUrlKey, jobKey } from "../shared/known-postings";
+import { reconcileExtractedKnownPostings } from "./known-listing-coverage";
+import type { ExtractedJobs, SearchRun } from "./search-run";
+import {
   addsDateEvidence,
   mergePostingDates,
   keep,
   toPosting,
 } from "./run-records";
-import type { PageSave, readPagePostings } from "./page-read";
+import type { z } from "zod";
+import type {
+  EmployerPageLocationQuoteSchema,
+  ListingRejectionCategorySchema,
+  JobPosting,
+} from "@nestor/contracts";
+import type { AgentLoopToolContext } from "@nestor/agent-runtime";
+import { withoutRepeatedBlocks } from "../model/repeated-text";
+import { detailReadText } from "./page-text";
+import { stableSelectionKey } from "./selection-context";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export function ingestExtracted(
   page: PageSave,
@@ -172,7 +184,7 @@ export function ingestExtracted(
 /** Keeps the model's rejection of the requested listing when the page read returned nothing for it. */
 export function recordRequestedRejection(
   page: PageSave,
-  pageRead: Awaited<ReturnType<typeof readPagePostings>>,
+  pageRead: { found: ExtractedJobs },
 ) {
   if (page.run.config.requestedListing && page.unmatchedRejections.size > 0) {
     const requestedUrlKey = postingUrlKey(page.run.config.requestedListing.url);
@@ -235,7 +247,7 @@ export function recordRequestedRejection(
 /** Postings already saved by an earlier search do not count as new. */
 export async function setKnownPostingsAside(
   page: PageSave,
-  found: Awaited<ReturnType<typeof readPagePostings>>["found"],
+  found: ExtractedJobs,
   omittedKnownCounts: ReturnType<typeof emptyKnownViewCounts>,
 ) {
   let extractedKnownExactCount = 0;
@@ -272,4 +284,133 @@ export async function setKnownPostingsAside(
     extractedKnownExactPostingKeys,
     extractedKnownAnnotations,
   };
+}
+
+/** Listings the model ruled out on the page, by their address. */
+export type PageRejections = Map<
+  string,
+  {
+    category: ReturnType<typeof ListingRejectionCategorySchema.parse>;
+    reason: string;
+    exclusionKind?: "duplicate" | "cooldown" | "language";
+  }
+>;
+
+/** What one page read was started with. */
+/** The page to read postings from, and what the model already decided about it. */
+export interface PageSaveRequest {
+  readonly observation: ApplyFormObservation;
+  readonly pageUrl: string;
+  readonly pageType: "search_results" | "job_detail";
+  readonly maxJobs: number;
+  readonly pageText: string;
+  readonly rejections: PageRejections;
+  readonly employerLocation:
+    | z.infer<typeof EmployerPageLocationQuoteSchema>
+    | undefined;
+  readonly selectionContext: string | null;
+  readonly allStructuredItemsKnown: boolean;
+  readonly context: AgentLoopToolContext;
+
+  readonly setAside: string[];
+  readonly savedListingsSkipped: number;
+  readonly omittedKnownCounts: ReturnType<typeof emptyKnownViewCounts>;
+}
+
+class PageSaveStart {
+  readonly observation: ApplyFormObservation;
+  readonly pageUrl: string;
+  readonly pageType: "search_results" | "job_detail";
+  readonly maxJobs: number;
+  readonly pageText: string;
+  readonly rejections: PageRejections;
+  readonly employerLocation:
+    | z.infer<typeof EmployerPageLocationQuoteSchema>
+    | undefined;
+  readonly selectionContext: string | null;
+  readonly allStructuredItemsKnown: boolean;
+  readonly context: AgentLoopToolContext;
+
+  constructor(
+    readonly run: SearchRun,
+    request: PageSaveRequest,
+  ) {
+    this.observation = request.observation;
+    this.pageUrl = request.pageUrl;
+    this.pageType = request.pageType;
+    this.maxJobs = request.maxJobs;
+    this.pageText = request.pageText;
+    this.rejections = request.rejections;
+    this.employerLocation = request.employerLocation;
+    this.selectionContext = request.selectionContext;
+    this.allStructuredItemsKnown = request.allStructuredItemsKnown;
+    this.context = request.context;
+  }
+}
+
+/** Everything one page read remembers while its postings are saved. */
+export class PageSave extends PageSaveStart {
+  readonly selectionKey = stableSelectionKey(this.selectionContext);
+
+  // A rejection whose address matches nothing read here is reported back,
+  // never a reason to drop the rest of the page's saves.
+  readonly unmatchedRejections = new Set(this.rejections.keys());
+
+  readonly added: JobPosting[] = [];
+
+  lastCheckpointedAddedCount = 0;
+
+  checkpointPump: Promise<void> | null = null;
+
+  checkpointDirty = false;
+
+  streamingCheckpointError: Error | null = null;
+
+  readonly visiblePageLinks = this.observation.links
+    .filter((link) => link.visible)
+    .map(({ label, href }) => ({ label, href }));
+
+  readonly extractionContextKey = fingerprint({
+    selectionContext: this.selectionContext ?? null,
+    rejections: [...this.rejections.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    ),
+  });
+
+  readonly wholePageContentHash = (() => {
+    const origin = URL.parse(this.pageUrl)?.origin ?? this.pageUrl;
+    if (this.pageType === "job_detail") {
+      return fingerprint({
+        pageType: this.pageType,
+        pageUrl: this.pageUrl,
+        detailText: detailReadText(this.observation, this.pageText),
+        maxJobs: this.maxJobs,
+        extractionContextKey: this.extractionContextKey,
+      });
+    }
+    const normalizedText = this.run.hands.readLinkedText
+      ? this.pageText
+      : withoutRepeatedBlocks(this.pageText);
+    return fingerprint({
+      pageType: this.pageType,
+      origin,
+      ...(this.visiblePageLinks.length === 0 && !this.run.hands.readLinkedText
+        ? { pageUrl: this.pageUrl }
+        : {}),
+      pageText: normalizedText,
+      links: this.run.hands.readLinkedText ? [] : this.visiblePageLinks,
+      extractionContextKey: this.extractionContextKey,
+    });
+  })();
+
+  readonly cachedWholePageEntry = this.run.wholePageReadCache.get(
+    this.wholePageContentHash,
+  );
+
+  readonly cachedWholePage =
+    this.cachedWholePageEntry &&
+    (this.cachedWholePageEntry.pageUrl === this.pageUrl ||
+      this.cachedWholePageEntry.allLinkedOnPage)
+      ? this.cachedWholePageEntry.found
+      : undefined;
 }

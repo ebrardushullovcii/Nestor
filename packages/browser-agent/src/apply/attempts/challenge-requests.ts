@@ -30,7 +30,7 @@ export function isDedicatedChallengeHost(host: string): boolean {
  * Classifies an already-observed browser network request from a verification
  * provider without blocking or modifying any request.
  */
-export function classifyChallengeRequest(
+function classifyChallengeRequest(
   request: SubmissionActionRequest,
 ): ClassifiedChallengeRequest | null {
   const host = normalizeHost(request.host);

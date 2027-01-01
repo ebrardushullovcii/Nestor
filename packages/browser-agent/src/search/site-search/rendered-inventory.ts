@@ -1,6 +1,5 @@
 import type { ListingCard, SourceInventory } from "@nestor/contracts";
 import type { Page } from "playwright";
-import type { ApplyPageHands } from "../../apply/types";
 import { postingUrlKey } from "../shared/known-postings";
 import {
   createPaginationWindowTracker,
@@ -8,6 +7,10 @@ import {
 } from "../paging/page-tracker";
 import { UNDATED_PAGINATION_CHECK_CADENCE } from "../paging/undated-pages";
 import { readInventoryHtml } from "../html/read-inventory";
+import type {
+  ApplyFormObservation,
+  ApplyPageHands,
+} from "../../page/page-types";
 
 const LISTING_UPDATE_IDLE_MS = 10_000;
 
@@ -17,7 +20,78 @@ export const moreListingsLabel = (label: string): boolean =>
     label.replace(/\s+/gu, " ").trim(),
   );
 
-export type ReadRenderedDocument = () => Promise<{ url: string; html: string }>;
+type ReadRenderedDocument = () => Promise<{ url: string; html: string }>;
+
+/** Press the page's own "more" control and wait for its batch. Says why when no new cards came. */
+async function openMoreListings(
+  input: {
+    hands: ApplyPageHands;
+    source: { id: string; label: string };
+    signal?: AbortSignal;
+  },
+  readDocument: ReadRenderedDocument,
+  inventory: ReturnType<typeof readInventoryHtml>,
+  observation: ApplyFormObservation,
+  cardCount: number,
+): Promise<string | null> {
+  const action = observation.actions.find(
+    (action) =>
+      action.visible && !action.disabled && moreListingsLabel(action.label),
+  );
+  if (!action)
+    return observation.actions.some(
+      (action) =>
+        action.visible && action.disabled && moreListingsLabel(action.label),
+    )
+      ? `${cardCount} listings; More is disabled and no loading indicator is present.`
+      : "The remaining results control could not be resolved.";
+  input.signal?.throwIfAborted();
+  const outcome = await input.hands.clickElement(action.ref);
+  if (!outcome.ok)
+    return "The remaining results control did not open its batch.";
+  const before = JSON.stringify(
+    inventory.cards.map(({ url, text }) => [url, text]),
+  );
+  const idleSince = performance.now();
+  let changed = false;
+  while (true) {
+    input.signal?.throwIfAborted();
+    const nextDocument = await readDocument();
+    const next = readInventoryHtml(
+      nextDocument.html,
+      nextDocument.url,
+      input.source,
+    );
+    const view = await input.hands.observe();
+    const moreStillPresent = view.actions.some(
+      (action) => action.visible && moreListingsLabel(action.label),
+    );
+    if (
+      (!view.loading && !next.needsInteraction && !moreStillPresent) ||
+      JSON.stringify(next.cards.map(({ url, text }) => [url, text])) !== before
+    ) {
+      changed = true;
+      break;
+    }
+    if (!view.loading) {
+      if (
+        view.actions.some(
+          (action) =>
+            action.visible &&
+            action.disabled &&
+            moreListingsLabel(action.label),
+        )
+      )
+        return `${cardCount} listings; More is disabled and no loading indicator is present.`;
+      break;
+    }
+    if (performance.now() - idleSince >= LISTING_UPDATE_IDLE_MS) break;
+    await input.hands.wait(500);
+  }
+  return changed
+    ? null
+    : "The site showed no new cards after the remaining-results control was clicked.";
+}
 
 /** Collect semantic cards as each rendered batch arrives, before model work.
  * Ambiguous pages still go to the browser agent; no board routes are guessed.
@@ -280,72 +354,14 @@ export async function collectRenderedInventory(input: {
         `${inventory.unread} linked ${inventory.unread === 1 ? "card" : "cards"} on ${url} could not be read from the page markup; read them from the page.`,
       );
     if (inventory.needsInteraction && !streamStopped) {
-      const action = observation.actions.find(
-        (action) =>
-          action.visible && !action.disabled && moreListingsLabel(action.label),
+      const problem = await openMoreListings(
+        input,
+        readDocument,
+        inventory,
+        observation,
+        cards.size,
       );
-      if (!action)
-        return partial(
-          observation.actions.some(
-            (action) =>
-              action.visible &&
-              action.disabled &&
-              moreListingsLabel(action.label),
-          )
-            ? `${cards.size} listings; More is disabled and no loading indicator is present.`
-            : "The remaining results control could not be resolved.",
-        );
-      input.signal?.throwIfAborted();
-      const outcome = await input.hands.clickElement(action.ref);
-      if (!outcome.ok)
-        return partial("The remaining results control did not open its batch.");
-      const before = JSON.stringify(
-        inventory.cards.map(({ url, text }) => [url, text]),
-      );
-      const idleSince = performance.now();
-      let changed = false;
-      while (true) {
-        input.signal?.throwIfAborted();
-        const nextDocument = await readDocument();
-        const next = readInventoryHtml(
-          nextDocument.html,
-          nextDocument.url,
-          input.source,
-        );
-        const view = await input.hands.observe();
-        const moreStillPresent = view.actions.some(
-          (action) => action.visible && moreListingsLabel(action.label),
-        );
-        if (
-          (!view.loading && !next.needsInteraction && !moreStillPresent) ||
-          JSON.stringify(next.cards.map(({ url, text }) => [url, text])) !==
-            before
-        ) {
-          changed = true;
-          break;
-        }
-        if (!view.loading) {
-          if (
-            view.actions.some(
-              (action) =>
-                action.visible &&
-                action.disabled &&
-                moreListingsLabel(action.label),
-            )
-          )
-            return partial(
-              `${cards.size} listings; More is disabled and no loading indicator is present.`,
-            );
-          break;
-        }
-        if (performance.now() - idleSince >= LISTING_UPDATE_IDLE_MS) break;
-        await input.hands.wait(500);
-      }
-      if (!changed) {
-        return partial(
-          "The site showed no new cards after the remaining-results control was clicked.",
-        );
-      }
+      if (problem) return partial(problem);
       appendedBatch = true;
       continue;
     }

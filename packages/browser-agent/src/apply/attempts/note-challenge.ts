@@ -7,7 +7,6 @@ import {
   redactVerificationText,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import type { ApplyFormObservation } from "../types";
 import { describeObservedRequests } from "./challenge-requests";
 import {
   MAX_SIGNAL_CHARS,
@@ -27,6 +26,7 @@ import {
   refreshVisibleChallengeFrames,
   recordPuzzleLoadAndReload,
 } from "./challenge-state";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export function noteChallengeScreenshot(
   ledger: ChallengeAttemptLedger,

@@ -1,6 +1,5 @@
 import { frameAt, pushEvent } from "./attempt-history";
 import type { ApplyWriteResult, BrowserPointerInput } from "@nestor/contracts";
-import type { ApplyFormObservation } from "../types";
 import { describeObservedRequests } from "./challenge-requests";
 import {
   CHALLENGE_IDENTITY_PATTERN,
@@ -24,6 +23,7 @@ import {
   refreshVisibleChallengeFrames,
   recordPuzzleLoadAndReload,
 } from "./challenge-state";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export function noteChallengePointer(
   ledger: ChallengeAttemptLedger,

@@ -1,5 +1,5 @@
 import type { ModelImageInput } from "@nestor/contracts";
-import type { BrowserPermissionPolicy } from "./agent/browser-permissions";
+import type { BrowserPermissionPolicy } from "../page/browser-permissions";
 import type {
   AgentDebugFindings,
   DiscoveryAccessBlockerReason,

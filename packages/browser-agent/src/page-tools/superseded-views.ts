@@ -13,7 +13,7 @@ interface WrittenView<Meta = undefined> {
   meta: Meta;
 }
 
-export interface SupersededViewDescriptor<Meta = undefined> {
+interface SupersededViewDescriptor<Meta = undefined> {
   id: string;
   baseId: string | null;
   url: string | null;
@@ -21,7 +21,7 @@ export interface SupersededViewDescriptor<Meta = undefined> {
   meta: Meta;
 }
 
-export interface ViewLedgerOptions<Meta = undefined> {
+interface ViewLedgerOptions<Meta = undefined> {
   /** A newer text view cannot replace text that exists only in the pixels. */
   keepImageEvidence?: boolean;
   /** Custom lossless receipt for a superseded view. Defaults to the one-line receipt. */

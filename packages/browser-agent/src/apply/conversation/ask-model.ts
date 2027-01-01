@@ -1,10 +1,7 @@
 import type { AgentLoopModel } from "@nestor/agent-runtime";
 import type { ApplyConversation } from "./apply-conversation";
-import {
-  noteSavedAnswerChanges,
-  restartAnswerUpdates,
-  refreshAnswers,
-} from "./saved-answer-updates";
+import { refreshAnswers } from "./apply-conversation";
+import { noteSavedAnswerChanges, restartAnswerUpdates } from "./refresh-facts";
 
 /** One turn of the model, with the saved-answer changes since the last one. */
 export function createApplyModel(chat: ApplyConversation): AgentLoopModel {

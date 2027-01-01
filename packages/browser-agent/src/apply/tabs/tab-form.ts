@@ -1,49 +1,11 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import type { ApplyAgentResult, ApplyFormObservation } from "../types";
+import type { ApplyAgentResult } from "../types";
 import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
 import { isSessionSubStepUrl } from "./employer-tabs";
-import { type ReviewFormBucket, createReviewFormBucket } from "./review-form";
+import type { AuxiliaryTabFormState } from "./review-form";
 import { isSameAuxiliaryApplicationRoute } from "./tab-upload-state";
-
-export interface AuxiliaryTabFormState extends ReviewFormBucket {
-  tabId: string;
-  filled: ApplyAgentResult["filled"];
-  lastObservation: ApplyFormObservation | null;
-  lastOrigin: string | null;
-  lastRouteUrl: string | null;
-  entryUrl: string | null;
-  postSendSupersededAttachmentKeys: Set<string>;
-  postSendSupersededControlLabels: Set<string>;
-  postSendSupersededDocumentIds: Set<string>;
-  fileInputObserved: boolean;
-  fileInputRoutes?: Set<string | null>;
-  uploadsAttempted: number;
-  hasFormWork: boolean;
-  lastWorkOrder: number;
-}
-
-export function createAuxiliaryTabFormState(
-  tabId: string,
-): AuxiliaryTabFormState {
-  return {
-    tabId,
-    ...createReviewFormBucket(),
-    filled: [],
-    lastObservation: null,
-    lastOrigin: null,
-    lastRouteUrl: null,
-    entryUrl: null,
-    postSendSupersededAttachmentKeys: new Set(),
-    postSendSupersededControlLabels: new Set(),
-    postSendSupersededDocumentIds: new Set(),
-    fileInputObserved: false,
-    fileInputRoutes: new Set(),
-    uploadsAttempted: 0,
-    hasFormWork: false,
-    lastWorkOrder: 0,
-  };
-}
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export function resetAuxiliaryTabFormForRouteChange(
   tabState: AuxiliaryTabFormState,

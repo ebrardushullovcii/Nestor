@@ -1,13 +1,14 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 import { screenKey } from "../form-state/form-replay";
 import { resolveAuxiliaryTabPrivacy } from "./tab-attachments";
-import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { hasApplicantEmployerFormWork } from "./employer-tabs";
+import type { ApplyFormObservation } from "../../page/page-types";
 import {
   createAuxiliaryTabFormState,
   type AuxiliaryTabFormState,
-} from "./tab-form";
+} from "./review-form";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function getOrCreateAuxTabForm(
   run: ApplyRun,
@@ -19,13 +20,6 @@ export function getOrCreateAuxTabForm(
     run.auxiliaryTabForms.set(tabId, state);
   }
   return state;
-}
-
-export function auxiliaryTab(
-  run: ApplyRun,
-  observation: ApplyFormObservation | null,
-) {
-  return observation?.tabs?.find((tab) => tab.active && !tab.primary);
 }
 
 export function isPrivateAuxTab(
@@ -80,11 +74,8 @@ export function promoteEmployerAuxTab(
   return true;
 }
 
-export function tabScreenKey(
-  run: ApplyRun,
-  observation: ApplyFormObservation,
-): string {
-  const auxId = auxiliaryTab(run, observation)?.id;
+export function tabScreenKey(observation: ApplyFormObservation): string {
+  const auxId = auxiliaryTab(observation)?.id;
   return auxId
     ? `tab:${auxId}|${screenKey(observation)}`
     : screenKey(observation);
@@ -95,14 +86,11 @@ export function isTrackedFormPage(
   observation: ApplyFormObservation | null,
 ): observation is ApplyFormObservation {
   if (!observation) return false;
-  const aux = auxiliaryTab(run, observation);
+  const aux = auxiliaryTab(observation);
   return !aux || isTrackedEmployerAuxTab(run, observation, aux.id);
 }
 
-export function parseHttpUrl(
-  run: ApplyRun,
-  value: string | null | undefined,
-): URL | null {
+export function parseHttpUrl(value: string | null | undefined): URL | null {
   const parsed = URL.parse(value ?? "");
   return parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")
     ? parsed

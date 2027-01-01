@@ -1,5 +1,4 @@
 import type { KnownJobUrlLookup } from "@nestor/contracts";
-import type { ApplyFormObservation } from "../../apply/types";
 import {
   type KnownPostingMatch,
   type KnownPostingQuery,
@@ -13,6 +12,7 @@ import {
   formatKnownPostingCoverageSummary,
   resolveKnownPostingMatches,
 } from "./known-postings";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 const PAGE_ITEM_RE = /\[Page item (\d+)\]\n([\s\S]*?)\[End page item \1\]/gu;
 

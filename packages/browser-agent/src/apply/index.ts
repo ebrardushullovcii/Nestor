@@ -10,12 +10,9 @@ export {
 } from "./form-state/form-replay";
 
 export { explicitApplicationCountry } from "./answers/countries";
-export {
-  APPLY_TOOL_NAMES,
-  getApplyToolDefinitions,
-  type ApplyToolDefinition,
-  type ApplyToolName,
-} from "./tools/tool-list";
+export { getApplyToolDefinitions, type ApplyToolName } from "./tools/tool-list";
+
+export { type ApplyToolDefinition } from "./tools/argument-values";
 
 export { parseApplyProposal } from "./tools/parse-proposal";
 export { type ApplyProposalParse } from "./tools/argument-values";
@@ -27,30 +24,29 @@ export {
   createApplyUserPrompt,
 } from "./prompts/apply-prompts";
 
-export { applyStepShape, describeObservation } from "./page/page-changes";
-export { applyObservationView } from "./page/page-view";
+export { applyStepShape, describeObservation } from "../page/page-changes";
+export { applyObservationView } from "../page/page-view";
 
 export {
   inferActionKind,
   inferQuestionKind,
   isControlAnswered,
-} from "./page/control-classification";
+} from "../page/control-classification";
 
 export {
   APPLICATION_DOCUMENT_GROUNDING,
   buildCoverLetterRequest,
   coverLetterDeliveryFor,
-  detectPostingLanguage,
   isCoverLetterControl,
   requiredLetterFileType,
   type CoverLetterRequest,
 } from "./documents/cover-letter";
 
-export { createApplyPageHands } from "./page/page-hands";
+export { createApplyPageHands } from "../page/page-hands";
 export {
   buildApplyFormObservation,
   readStepPosition,
-} from "./page/build-observation";
+} from "../page/build-observation";
 
 export { buildPendingQuestion } from "./needs-you/pending-question";
 export {
@@ -65,7 +61,7 @@ export { questionPrompt } from "./form-state/question-text";
 export {
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
-} from "./form-state/field-answers";
+} from "../page/field-answers";
 
 export {
   fileUploadProblems,
@@ -79,7 +75,6 @@ export {
 } from "./tools/task-local-credentials";
 
 export type {
-  ApplyActionKind,
   ApplyAgentConfig,
   ApplyAgentOutcome,
   ApplyAgentResult,
@@ -88,25 +83,29 @@ export type {
   ApplyAnswerSources,
   ApplyAttachedDocument,
   ApplyAuthority,
-  ApplyBlocker,
-  ApplyBlockerCode,
-  ApplyControlKind,
   ApplyDocument,
   ApplyFilledControl,
-  ApplyFormAction,
-  ApplyFormControl,
-  ApplyFormObservation,
   ApplyLetterProvider,
-  ApplyLinkDestination,
-  ApplyPageHands,
-  ApplyPageLink,
   ApplyPause,
   ApplyPauseCode,
   ApplyPrePressSnapshot,
   ApplyProposal,
   ApplySafetyHooks,
-  ApplyStepPosition,
 } from "./types";
+
+export type {
+  ApplyActionKind,
+  ApplyBlocker,
+  ApplyBlockerCode,
+  ApplyControlKind,
+  ApplyFormAction,
+  ApplyFormControl,
+  ApplyFormObservation,
+  ApplyLinkDestination,
+  ApplyPageHands,
+  ApplyPageLink,
+  ApplyStepPosition,
+} from "../page/page-types";
 
 export { applicationFacts } from "./facts/application-facts";
 export { isSameEmployer } from "./facts/history-records";

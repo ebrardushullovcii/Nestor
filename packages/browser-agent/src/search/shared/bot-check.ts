@@ -1,7 +1,7 @@
 import type { Page } from "playwright";
-import type { ApplyFormObservation } from "../../apply/types";
 import { htmlToPlainText } from "../html/html-to-text";
 import { listingPageText } from "../html/listing-page-text";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /** The same challenge detector for a read-only HTTP snapshot. */
 export function blockedByCheck(html: string): boolean {
@@ -66,7 +66,7 @@ const CHALLENGE_TEXT =
   /^(?:verify (?:you are|you're|that you are) (?:a )?human|checking your browser|performing security verification|verifying (?:you are human|your browser)|checking if the site connection is secure|enable javascript and cookies to continue)\b/iu;
 
 /** A challenge must replace the page, rather than merely be mentioned on it. */
-export function isBotCheckInterstitial(
+function isBotCheckInterstitial(
   observation: BotCheckPage,
   hasChallengeElement = false,
 ): boolean {

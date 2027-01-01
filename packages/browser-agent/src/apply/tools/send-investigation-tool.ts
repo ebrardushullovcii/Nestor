@@ -8,9 +8,10 @@ import {
   SubmissionEvidenceDestinationSchema,
 } from "@nestor/contracts";
 import type { ApplyRun } from "../run/apply-run";
-import { auxiliaryTab, isTrackedEmployerAuxTab } from "../tabs/helper-tabs";
-import { saveProgress } from "../page/save-progress";
+import { isTrackedEmployerAuxTab } from "../tabs/helper-tabs";
+import { saveProgress } from "../observing/save-progress";
 import { saveInvestigation } from "../sends/report-page";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** Where the model looked to find out what became of a send. */
 export function createSendInvestigationTool(run: ApplyRun): AgentLoopTool {
@@ -62,7 +63,7 @@ export function createSendInvestigationTool(run: ApplyRun): AgentLoopTool {
       // Investigation calls can arrive after a tab switch or a redirect.
       // A primary tab may also be showing private mail. Keep the model's
       // result, but attribute a path only to the bound application origin.
-      const tab = auxiliaryTab(run, run.page);
+      const tab = auxiliaryTab(run.page);
       const applicationOrigin =
         run.input.application.applicationOrigin ??
         URL.parse(run.input.application.startingUrl)?.origin;

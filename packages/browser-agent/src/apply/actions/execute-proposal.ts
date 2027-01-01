@@ -2,9 +2,9 @@ import { describeBrowserError, type ApplyWriteResult } from "@nestor/contracts";
 import {
   formatBoundedPickerInspection,
   type BoundedPickerInspectionView,
-} from "../page/picker-options";
+} from "../../page/picker-options";
 import { questionPrompt } from "../form-state/question-text";
-import type { ApplyFormControl, ApplyProposal } from "../types";
+import type { ApplyProposal } from "../types";
 import {
   pickerRunOptions,
   refused,
@@ -15,6 +15,7 @@ import {
 } from "./execution";
 import { writeControl } from "./write-control";
 import { writeFacts } from "./write-facts";
+import type { ApplyFormControl } from "../../page/page-types";
 
 type Proposal<Tool extends ApplyProposal["tool"]> = Extract<
   ApplyProposal,

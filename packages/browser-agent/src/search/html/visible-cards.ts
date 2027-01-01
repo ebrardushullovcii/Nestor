@@ -247,7 +247,7 @@ function readHeadinglessCard(
 
 // `sameListAsVacancy` reads a card that a link is laid over on the strength
 // of its shape alone, once another card of that shape was read as a vacancy.
-export function readCandidate(
+function readCandidate(
   page: InventoryPage,
   visit: number,
   sameListAsVacancy = false,

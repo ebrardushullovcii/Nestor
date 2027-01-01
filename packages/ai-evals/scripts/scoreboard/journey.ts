@@ -19,7 +19,7 @@ const handlers: Record<string, (app: App, result: Result) => Promise<void>> = {
 };
 const likely: Record<string, string> = {
   google:
-    "packages/browser-agent/src/google-sign-in* and apply/policy-executor.ts",
+    "packages/browser-agent/src/page/browser-permissions.ts",
   "saved-sign-in":
     "apps/desktop/src/main/services/browser/embedded-browser-runtime* or packages/browser-agent/src/apply",
   "browser-import":

@@ -1,12 +1,7 @@
 import type { ApplicationUploadInvalidation } from "@nestor/contracts";
 import { screenKey } from "../form-state/form-replay";
 import { questionPrompt } from "../form-state/question-text";
-import type {
-  ApplyAgentResult,
-  ApplyFormControl,
-  ApplyFormObservation,
-  PriorUploadReceipt,
-} from "../types";
+import type { ApplyAgentResult, PriorUploadReceipt } from "../types";
 import {
   headingSignatureOf,
   sameNonEmptyPrompt,
@@ -14,8 +9,12 @@ import {
   type RetainedAttachmentSeen,
   type TrackedAttemptedAttachment,
 } from "./tracked-attachment";
-import { textShowsFileNamePositively } from "./file-names-in-text";
+import { textShowsFileNamePositively } from "../../page/file-names-in-text";
 import { observedAttachmentLifecycle } from "./upload-state";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 export interface UploadCheckInput {
   observation: ApplyFormObservation;

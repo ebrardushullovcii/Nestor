@@ -245,7 +245,7 @@ export function applicationResumeFactsMessage(
 }
 
 /** Keep each checkpoint and its relationship to the original, exact detail. */
-export function modelApplicationActivity<T extends { detail: string }>(
+function modelApplicationActivity<T extends { detail: string }>(
   activity: readonly T[] | undefined,
 ) {
   const firstByDetail = new Map<string, number>();

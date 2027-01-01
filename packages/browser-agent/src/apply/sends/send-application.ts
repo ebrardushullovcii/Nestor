@@ -7,31 +7,21 @@ import {
 import { type ApplyExecutionOutcome } from "../actions/execution";
 import { questionPrompt } from "../form-state/question-text";
 import { isApplicantAnswerControl } from "../form-state/step-receipts";
-import type {
-  ApplyFormControl,
-  ApplyFormObservation,
-  ApplyProposal,
-} from "../types";
+import type { ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { safeReviewFilled } from "../form-state/review-answers";
 import { fieldKeyFor } from "../form-state/field-keys";
 import {
   getOrCreateAuxTabForm,
-  auxiliaryTab,
   isPrivateAuxTab,
   promoteEmployerAuxTab,
   isTrackedFormPage,
 } from "../tabs/helper-tabs";
-import {
-  pressControls,
-  isSameForm,
-  verificationControl,
-} from "./verification-form";
+import { verificationControl } from "./verification-form";
 import { openSendForPress } from "./open-send";
 import { saveAfterPress } from "./after-press";
 import { settleSendWatch, watchSend } from "./late-requests";
-import { describeView } from "../page/describe-view";
-import { continueOpenSend } from "./continue-open-send";
+import { describeView } from "../observing/describe-view";
 import { settleFormBeforeSend, carryVerifiedAttachments } from "./settle-form";
 import { describeSendForm } from "./describe-send-form";
 import { keepOnlySentForm } from "./keep-sent-form";
@@ -42,7 +32,13 @@ import {
   recordSubmitAttempt,
 } from "./remember-press";
 import { note } from "../run/run-records";
-import { readPage } from "../page/observe";
+import { readPage } from "../observing/observe";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import { pressControls, isSameForm } from "./send-evidence";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** Press the send control the model chose, and record what the press did. */
 export async function sendApplication(
@@ -102,7 +98,7 @@ export async function sendApplication(
   }
   // A new press uses the fresh form, even if an earlier send still has
   // an unresolved outcome. Its ledger entry and snapshot stay intact.
-  const activeAuxiliaryTab = auxiliaryTab(run, prePress);
+  const activeAuxiliaryTab = auxiliaryTab(prePress);
   const isTrackedEmployerAux = Boolean(
     activeAuxiliaryTab &&
     promoteEmployerAuxTab(run, prePress, activeAuxiliaryTab.id),
@@ -113,15 +109,15 @@ export async function sendApplication(
       : null;
   const prePressVerifyCode =
     !activeAuxiliaryTab || Boolean(trackedAuxTabState)
-      ? verificationControl(run, prePress)
+      ? verificationControl(prePress)
       : undefined;
-  const prePressSendControl = pressControls(run, prePress).find(
+  const prePressSendControl = pressControls(prePress).find(
     (entry) => entry.ref === outcome.finalActionRef,
   );
   const isPostVerificationSubmit = Boolean(
     prePressVerifyCode &&
     prePressSendControl &&
-    isSameForm(run, prePressSendControl, prePressVerifyCode),
+    isSameForm(prePressSendControl, prePressVerifyCode),
   );
   settleFormBeforeSend(run, {
     activeAuxiliaryTab,
@@ -189,8 +185,7 @@ export async function sendApplication(
     ),
   ];
   const formOrigin = sendControl?.frame?.origin ?? url?.origin;
-  if (formOrigin && !auxiliaryTab(run, prePress))
-    watchSend(run, callId, formOrigin);
+  if (formOrigin && !auxiliaryTab(prePress)) watchSend(run, callId, formOrigin);
   let browserActionStarted = false;
   const submitApplication = run.config.submitApplication;
   const submitReviewFilled = safeReviewFilled(run);
@@ -280,7 +275,7 @@ export async function sendApplication(
   } finally {
     // An employer form in another tab keeps its result too; a
     // mailbox send never does.
-    const pressTab = auxiliaryTab(run, prePress);
+    const pressTab = auxiliaryTab(prePress);
     if (!pressTab || !isPrivateAuxTab(run, prePress, pressTab.id))
       pressFacts = saveAfterPress(
         run,
@@ -302,4 +297,42 @@ export async function sendApplication(
     });
   }
   return { stop: null, content: receipt.content };
+}
+
+/** Press again for a send that is still open, such as a second confirmation. */
+async function continueOpenSend(
+  run: ApplyRun,
+  input: {
+    callId: string;
+    continuingSend: string;
+    outcome: Extract<ApplyExecutionOutcome, { kind: "ready_to_send" }>;
+  },
+) {
+  const { callId, continuingSend, outcome } = input;
+  run.sendToolCalls.set(callId, continuingSend);
+  run.pageObservationFresh = false;
+  const result = await run.config.hands.clickElement(outcome.finalActionRef, {
+    applicationSend: true,
+  });
+  let afterPress: ApplyFormObservation | null = null;
+  let facts: ApplicationAfterPressObservation | undefined;
+  try {
+    afterPress = await readPage(run, continuingSend);
+  } finally {
+    facts = saveAfterPress(
+      run,
+      continuingSend,
+      "submit_application",
+      result.clickFacts?.requestsAfterClick ?? [],
+      afterPress,
+    );
+  }
+  return {
+    stop: {
+      kind: "ok",
+      status: result.ok ? "done" : "failed",
+      progress: result.ok,
+      content: `Continued sendCallId=${continuingSend}. Press result: ${result.ok ? result.observedValue : result.error}. After-press facts: ${JSON.stringify(facts && { ...facts, pageText: undefined })}. Inspect the page and record the outcome on that sendCallId.\n\n${run.page ? describeView(run, run.page) : "Page unavailable."}`,
+    } satisfies AgentLoopToolOutcome,
+  };
 }

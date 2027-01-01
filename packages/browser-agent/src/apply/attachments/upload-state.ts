@@ -1,12 +1,12 @@
-import type { ApplyFormObservation } from "../types";
 import {
   fileNameMatchesInText,
   textShowsFileNamePositively,
-} from "./file-names-in-text";
+} from "../../page/file-names-in-text";
 import type {
   UploadEvidenceOptions,
   FileControl,
-} from "../form-state/field-answers";
+} from "../../page/field-answers";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /**
  * Snapshot taken right before replacing an already-retained attachment with a
@@ -21,7 +21,7 @@ export interface SameNameReplacementBaseline {
 }
 
 /** Current evidence about the file for review, independent of finishing or sending. */
-export function observedAttachmentState(
+function observedAttachmentState(
   observation: ApplyFormObservation,
   fileName: string,
   control: FileControl | undefined,
@@ -223,18 +223,6 @@ export type FileUploadProblem = {
   state: "rejected" | "unconfirmed" | "uploading";
   rule: string;
 };
-
-export function retainedForFormSubmission(control: FileControl): boolean {
-  const upload = control.upload;
-  return (
-    control.kind === "file" &&
-    upload?.formSubmits === true &&
-    !!upload.fileName &&
-    upload.fileName === upload.selectedFileName &&
-    upload.fileSize !== undefined &&
-    upload.fileSize === upload.selectedFileSize
-  );
-}
 
 /** A selected local file is not evidence that the site accepted its upload. */
 export function fileUploadProblems(

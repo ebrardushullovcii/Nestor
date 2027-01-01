@@ -32,7 +32,7 @@ export async function collectPublicFeed(
 }
 
 /** One read of a public board: what it has listed so far and how it stands. */
-export class FeedRead {
+class FeedRead {
   readonly cards = new Map<string, ListingCard>();
   readonly seenInRun = new Set<string>();
   readonly tracker: ReturnType<typeof trackPages>;
@@ -55,7 +55,7 @@ export class FeedRead {
 }
 
 /** Who the employer is, read once, and what its hosted pages answer. */
-export async function readEmployer(read: FeedRead, rows: readonly unknown[]) {
+async function readEmployer(read: FeedRead, rows: readonly unknown[]) {
   if (rows.length && !read.employer) {
     read.employer = await readFeedEmployer(
       read.input,
@@ -92,7 +92,7 @@ export async function readEmployer(read: FeedRead, rows: readonly unknown[]) {
 }
 
 /** This page's rows as cards, pointing at an address a person can open. */
-export async function pageCardsOf(read: FeedRead, rows: readonly unknown[]) {
+async function pageCardsOf(read: FeedRead, rows: readonly unknown[]) {
   const embed = read.hostedPages?.embedded ? read.feed.embedded : undefined;
   const pageCards = read.employer
     ? (
@@ -137,7 +137,7 @@ export async function pageCardsOf(read: FeedRead, rows: readonly unknown[]) {
 }
 
 /** What the whole read amounts to. */
-export function feedInventory(read: FeedRead): SourceInventory {
+function feedInventory(read: FeedRead): SourceInventory {
   const outsideWindowCount = read.tracker.outsideWindowCount;
   const complete =
     !read.incomplete &&

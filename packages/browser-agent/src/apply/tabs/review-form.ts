@@ -3,11 +3,11 @@ import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
 } from "../form-state/step-receipts";
+import type { ApplyAgentResult } from "../types";
 import type {
-  ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
-} from "../types";
+} from "../../page/page-types";
 
 export interface ReviewFieldOwner {
   formIndex: number | undefined;
@@ -35,7 +35,7 @@ export interface ReviewFormBucket {
   } | null;
 }
 
-export function createReviewFormBucket(): ReviewFormBucket {
+function createReviewFormBucket(): ReviewFormBucket {
   return {
     reviewFilled: new Map(),
     reviewLabels: new Map(),
@@ -142,4 +142,43 @@ export function recordBucketFilledWrite(input: {
   } else if (nonReadable || deliberatelyCleared) {
     bucket.reviewFilled.delete(fieldKey);
   }
+}
+
+export interface AuxiliaryTabFormState extends ReviewFormBucket {
+  tabId: string;
+  filled: ApplyAgentResult["filled"];
+  lastObservation: ApplyFormObservation | null;
+  lastOrigin: string | null;
+  lastRouteUrl: string | null;
+  entryUrl: string | null;
+  postSendSupersededAttachmentKeys: Set<string>;
+  postSendSupersededControlLabels: Set<string>;
+  postSendSupersededDocumentIds: Set<string>;
+  fileInputObserved: boolean;
+  fileInputRoutes?: Set<string | null>;
+  uploadsAttempted: number;
+  hasFormWork: boolean;
+  lastWorkOrder: number;
+}
+
+export function createAuxiliaryTabFormState(
+  tabId: string,
+): AuxiliaryTabFormState {
+  return {
+    tabId,
+    ...createReviewFormBucket(),
+    filled: [],
+    lastObservation: null,
+    lastOrigin: null,
+    lastRouteUrl: null,
+    entryUrl: null,
+    postSendSupersededAttachmentKeys: new Set(),
+    postSendSupersededControlLabels: new Set(),
+    postSendSupersededDocumentIds: new Set(),
+    fileInputObserved: false,
+    fileInputRoutes: new Set(),
+    uploadsAttempted: 0,
+    hasFormWork: false,
+    lastWorkOrder: 0,
+  };
 }

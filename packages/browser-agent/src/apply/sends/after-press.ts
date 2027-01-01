@@ -3,6 +3,8 @@ import {
   sendEvidenceKey,
   sendEvidencePage,
   formatSendRequestProblem,
+  pressControls,
+  isSendControl,
 } from "./send-evidence";
 import {
   traceEvent,
@@ -17,27 +19,23 @@ import {
   compactResponseText,
   MAX_REPLAY_RESPONSE_TEXT_CHARS,
 } from "./response-text";
-import type { ApplyFormObservation } from "../types";
 import type { RecordedSendPress } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
-import {
-  auxiliaryTab,
-  isPrivateAuxTab,
-  parseHttpUrl,
-} from "../tabs/helper-tabs";
-import { pressControls, isSendControl } from "./verification-form";
+import { isPrivateAuxTab, parseHttpUrl } from "../tabs/helper-tabs";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 // Which page may hold this send's result: the tab it was pressed in, or the
 // employer's page in another tab (a confirmation popup, or the main tab
 // after a popup form closed). Never a mailbox or an unrelated site.
-export function sendEvidenceTab(
+function sendEvidenceTab(
   run: ApplyRun,
   press: RecordedSendPress,
   observation: ApplyFormObservation | null,
 ): "same" | "other" | null {
   if (!observation) return "same";
   if (isVerificationMailboxUrl(observation.url)) return null;
-  const aux = auxiliaryTab(run, observation);
+  const aux = auxiliaryTab(observation);
   if (!aux) return press.tabId ? "other" : "same";
   if (isPrivateAuxTab(run, observation, aux.id)) return null;
   if (press.tabId === aux.id) return "same";
@@ -45,7 +43,7 @@ export function sendEvidenceTab(
   const pressHost = URL.parse(
     press.control.frame?.origin ?? press.url ?? "",
   )?.hostname;
-  const pageHost = parseHttpUrl(run, observation.url)?.hostname;
+  const pageHost = parseHttpUrl(observation.url)?.hostname;
   return pressHost &&
     pageHost &&
     (pageHost === pressHost ||
@@ -72,8 +70,8 @@ export function saveAfterPress(
   const sendControlPresent =
     observation && pageTab === "same"
       ? safePageUrl(observation.url) === safePageUrl(press.url) &&
-        pressControls(run, observation).some((control) =>
-          isSendControl(run, control, press.control),
+        pressControls(observation).some((control) =>
+          isSendControl(control, press.control),
         )
       : null;
   const facts: ApplicationAfterPressObservation = {

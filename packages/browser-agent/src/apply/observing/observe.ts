@@ -1,7 +1,7 @@
 import { setObservationChars, setTimedPage } from "../timing/apply-clock";
 import { noteChallengeObservation } from "../attempts/note-challenge";
 import { noteStallObservation } from "../attempts/note-stall-input";
-import { safePageUrl } from "../sends/send-evidence";
+import { safePageUrl, isSameForm } from "../sends/send-evidence";
 import {
   setAuxiliaryVerificationTraceOmitted,
   rememberPrivateMailboxText,
@@ -11,12 +11,9 @@ import {
 } from "@nestor/core/run-trace";
 import { normalizeObservationRoute } from "../attachments/attachment-receipt";
 import { evictClosedAuxiliaryTabAttachments } from "../tabs/tab-attachments";
-import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import {
-  isPrivateReviewValue,
-  reconcileReview,
-} from "../form-state/review-answers";
+import { reconcileReview } from "../form-state/review-answers";
+import { isPrivateReviewValue } from "../sends/send-outcome-state";
 import {
   reviewLabel,
   missingChoiceQuestion,
@@ -24,7 +21,6 @@ import {
 } from "../form-state/field-keys";
 import {
   getOrCreateAuxTabForm,
-  auxiliaryTab,
   isPrivateAuxTab,
   tabScreenKey,
   isTrackedFormPage,
@@ -36,7 +32,6 @@ import {
 } from "../attachments/run-attachments";
 import {
   verificationFormIdentity,
-  isSameForm,
   verificationControl,
   bindVerificationForm,
   restoreVerificationPress,
@@ -51,14 +46,16 @@ import {
 import { reconcileReviewFormBucket } from "../tabs/read-review-form";
 import { resetAuxiliaryTabFormForRouteChange } from "../tabs/tab-form";
 import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
-import { describeObservation } from "./page-changes";
+import { describeObservation } from "../../page/page-changes";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function observe(
   run: ApplyRun,
   next: ApplyFormObservation,
   afterSend?: string,
 ) {
-  const activeAuxiliary = auxiliaryTab(run, next);
+  const activeAuxiliary = auxiliaryTab(next);
   run.verificationLookup.observe(activeAuxiliary);
   if (!activeAuxiliary) setAuxiliaryVerificationTraceOmitted(false);
   else if (
@@ -122,17 +119,13 @@ export function observe(
       if (!openAuxIds.has(tabId)) run.knownAuxTabIds.delete(tabId);
     }
   }
-  const codeControl = verificationControl(run, next);
+  const codeControl = verificationControl(next);
   setVerificationPagePrivate(codeControl !== undefined);
   run.page = next;
   run.pageObservationFresh = true;
   if (isTrackedFormPage(run, next)) {
-    noteChallengeObservation(
-      run.challengeAttempts,
-      tabScreenKey(run, next),
-      next,
-    );
-    noteStallObservation(run.interactionLoops, tabScreenKey(run, next), next);
+    noteChallengeObservation(run.challengeAttempts, tabScreenKey(next), next);
+    noteStallObservation(run.interactionLoops, tabScreenKey(next), next);
   }
   if (activeAuxiliary) {
     if (run.sendingAuxiliaryTab?.tabId !== activeAuxiliary.id) {
@@ -173,8 +166,8 @@ export function observe(
         bucket: tabState,
         next,
         fieldKeyFor: (...args) => fieldKeyFor(run, ...args),
-        reviewLabel: (...args) => reviewLabel(run, ...args),
-        missingChoiceQuestion: (...args) => missingChoiceQuestion(run, ...args),
+        reviewLabel,
+        missingChoiceQuestion,
         isPrivateReviewValue: (...args) => isPrivateReviewValue(run, ...args),
         safePageUrl,
         nowIso: () => run.now().toISOString(),
@@ -187,7 +180,7 @@ export function observe(
   run.formObservationSeq += 1;
   seedRetainedAttachments(run, next);
   run.primaryObservation = next;
-  if (parseHttpUrl(run, next.url) && !isVerificationMailboxUrl(next.url)) {
+  if (parseHttpUrl(next.url) && !isVerificationMailboxUrl(next.url)) {
     run.lastSafePrimaryObservation = next;
   }
   run.primaryUploadTracker.observe(next);
@@ -211,7 +204,7 @@ export function observe(
   }
   const prior = run.receiptOnly ? undefined : run.input.priorWaitingSend;
   const formIdentity = prior?.verificationForm
-    ? verificationFormIdentity(run, next.url)
+    ? verificationFormIdentity(next.url)
     : undefined;
   if (
     codeControl &&
@@ -247,7 +240,7 @@ export function observe(
       if (
         (outcome === "waiting" || outcome === "uncertain") &&
         safePageUrl(next.url) === safePageUrl(press.url) &&
-        isSameForm(run, codeControl, press.control)
+        isSameForm(codeControl, press.control)
       )
         bindVerificationForm(run, id, next, codeControl);
     }

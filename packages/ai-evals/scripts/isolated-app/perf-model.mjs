@@ -18,7 +18,7 @@ const toolCall = (id, name, args) => ({
 });
 
 // The search's JSON questions, told apart by what they send
-// (packages/browser-agent/src/search/listing-engine.ts).
+// (packages/browser-agent/src/search/fit/fit-request.ts).
 function answerJson(messages) {
   let data;
   try {

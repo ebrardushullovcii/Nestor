@@ -10,7 +10,7 @@ import {
   isControlAnswered,
   toAnswerControlType,
 } from "./control-classification";
-import type { ApplyControlKind, ApplyFormControl } from "../types";
+import type { ApplyControlKind, ApplyFormControl } from "./page-types";
 
 /**
  * Turning a raw page read into something the loop can reason about.

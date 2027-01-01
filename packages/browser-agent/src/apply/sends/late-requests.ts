@@ -4,7 +4,7 @@ import type { SendMutationWatch } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
 import { saveAfterPress } from "./after-press";
 
-export async function saveLateSendRequests(
+async function saveLateSendRequests(
   run: ApplyRun,
   sendCallId: string,
   watch: SendMutationWatch,

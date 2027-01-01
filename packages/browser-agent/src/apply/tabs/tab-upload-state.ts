@@ -1,17 +1,17 @@
-import type {
-  ApplyAgentResult,
-  ApplyFormControl,
-  ApplyFormObservation,
-} from "../types";
+import type { ApplyAgentResult } from "../types";
 import {
   fileNameMatchesInText,
   textShowsFileNamePositively,
-} from "../attachments/file-names-in-text";
+} from "../../page/file-names-in-text";
 import {
   countPositiveNonEditableFileMentionsBySurface,
   type PositiveFileMentionCounts,
 } from "../attachments/files-on-page";
 import type { ObservedAttachmentLifecycle } from "../attachments/upload-state";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 export interface AuxiliaryTrackedAttachment {
   entry: ApplyAgentResult["attachments"][number];

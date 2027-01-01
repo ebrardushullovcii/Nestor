@@ -7,7 +7,7 @@ import type {
   ApplyBlocker,
   ApplyFormObservation,
   ApplyPageHands,
-} from "../types";
+} from "../../page/page-types";
 
 function observation(blocker: ApplyBlocker | null): ApplyFormObservation {
   return {

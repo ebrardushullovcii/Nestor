@@ -4,7 +4,6 @@ import type {
   BrowserPageImage,
   BrowserPointerInput,
 } from "@nestor/contracts";
-import type { ApplyFormObservation } from "../types";
 import {
   isChallengeFrameOrigin,
   observationChallengeContext,
@@ -33,8 +32,9 @@ import {
   extractRestrictionNotices,
   formProgressFingerprint,
 } from "./stall-page";
+import type { ApplyFormObservation } from "../../page/page-types";
 
-export function refreshInaccessibleFrames(
+function refreshInaccessibleFrames(
   state: EmbeddedFrameStallState,
   observation: ApplyFormObservation | null,
 ): string[] {

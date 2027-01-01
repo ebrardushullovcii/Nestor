@@ -11,13 +11,13 @@ import {
   type DiscoveryAccessBlockerReason,
   type SourceDebugPhaseCompletionMode,
 } from "@nestor/contracts";
-import type { ApplyFormObservation } from "../../apply/types";
-import type { AgentResult } from "../../types";
+import type { AgentResult } from "../../agent/types";
 import { sanitizeUrl } from "../shared/job-identity";
 import { LISTING_INDEX_GUIDANCE } from "./prompts";
 import type { SearchRun } from "./search-run";
 import { asStringList, savedCount } from "./run-records";
 import { deferredSchema } from "./extract-page-jobs";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 function toBlockerReason(
   value: unknown,
@@ -42,7 +42,7 @@ function toBlockerReason(
 }
 
 /** Every listing page this search read or passed through. */
-export function listCoveredPages(run: SearchRun) {
+function listCoveredPages(run: SearchRun) {
   // Pages covered: every listing page read, plus every other address the
   // search visited (numbered pages and search results the model moved
   // through without marking a read), except a posting's own page and a

@@ -14,7 +14,6 @@ import {
 } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { sanitizeReplyText } from "./reply-text";
-import type { ReplyCheckAgentInput } from "./reply-check-agent";
 import { asNonBlank, ok } from "../page-tools/tool-kit";
 
 export interface ReplyCheckTrackedApplication {
@@ -157,7 +156,7 @@ export function createReplyApplicationTool(
 
 export function createMessageProcessedTool(
   validJobIds: ReadonlySet<number>,
-  isMessageProcessed: NonNullable<ReplyCheckAgentInput["isMessageProcessed"]>,
+  isMessageProcessed: (message: ReplyCheckMessageLookup) => boolean,
 ): AgentLoopTool {
   return {
     definition: {

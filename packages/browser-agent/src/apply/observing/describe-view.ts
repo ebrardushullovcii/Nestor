@@ -3,23 +3,19 @@ import {
   recordFullView,
   recordDeltaView,
 } from "../conversation/view-history";
-import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import {
   provenanceKeyFor,
   countProvenanceKeys,
   computeControlProvenance,
 } from "../form-state/control-provenance";
-import {
-  auxiliaryTab,
-  isTrackedEmployerAuxTab,
-  tabScreenKey,
-} from "../tabs/helper-tabs";
+import { isTrackedEmployerAuxTab, tabScreenKey } from "../tabs/helper-tabs";
 import { describeBrowserError } from "@nestor/contracts";
 import { unresolvedSendsFact, actionLineageFact } from "../sends/send-facts";
 import { readPage } from "./observe";
-import { applyObservationView } from "./page-view";
-import { formatApplyObservationView } from "./page-changes";
+import { applyObservationView, auxiliaryTab } from "../../page/page-view";
+import { formatApplyObservationView } from "../../page/page-changes";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export function describeView(
   run: ApplyRun,
@@ -28,7 +24,7 @@ export function describeView(
 ): string {
   run.modelActivity.throwIfAborted();
   const controlProvenance = computeControlProvenance(run, page);
-  const activeAux = auxiliaryTab(run, page);
+  const activeAux = auxiliaryTab(page);
   const skipWriteChanges = Boolean(
     activeAux && !isTrackedEmployerAuxTab(run, page, activeAux.id),
   );
@@ -39,7 +35,7 @@ export function describeView(
       : {
           writeChanges: run.fieldWrites.noteChanges(
             page,
-            tabScreenKey(run, page),
+            tabScreenKey(page),
             (control) => provenanceKeyFor(run, page, control),
             countProvenanceKeys(run, page),
           ),

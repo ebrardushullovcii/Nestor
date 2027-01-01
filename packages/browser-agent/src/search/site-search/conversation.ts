@@ -15,7 +15,6 @@ import { createJobSearchPrompts } from "./prompts";
 import type { SearchRun } from "./search-run";
 import {
   savedCount,
-  withCheckProgress,
   checkBotCheck,
   emit,
   describeStepForPerson,
@@ -31,6 +30,7 @@ import { indexFingerprint } from "./page-text";
 import { reportProgress } from "./search-tools";
 import { sanitizeUrl } from "../shared/job-identity";
 import { buildResult } from "./finish-search";
+import { withCheckProgress } from "./search-run";
 
 /** What the model reads before its first step. */
 export async function openingMessages(

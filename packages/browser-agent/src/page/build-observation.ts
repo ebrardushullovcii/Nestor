@@ -4,6 +4,7 @@ import type {
   RawApplyPlacement,
 } from "@nestor/contracts";
 import { inferActionKind, normalizeSignal } from "./control-classification";
+import { readControls } from "./read-controls";
 import type {
   ApplyFormAction,
   ApplyFormObservation,
@@ -11,8 +12,7 @@ import type {
   ApplyPageLink,
   ApplyPlacement,
   ApplyStepPosition,
-} from "../types";
-import { readControls } from "./read-controls";
+} from "./page-types";
 
 /** Reads "Step 2 of 4" style progress out of whatever the page happens to call it. */
 export function readStepPosition(

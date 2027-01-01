@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
-import { safePageUrl } from "./send-evidence";
-import type { ApplyFormControl, ApplyFormObservation } from "../types";
-import type { PressControl, RecordedSendPress } from "../run/run-records";
+import { safePageUrl, isSameForm } from "./send-evidence";
+import type { RecordedSendPress } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
-import { auxiliaryTab } from "../tabs/helper-tabs";
 import { watchSend } from "./late-requests";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
-export function verificationFormIdentity(
-  run: ApplyRun,
-  url: string | null | undefined,
-) {
+export function verificationFormIdentity(url: string | null | undefined) {
   const parsed = URL.parse(url ?? "");
   return parsed && ["http:", "https:"].includes(parsed.protocol)
     ? {
@@ -19,49 +19,7 @@ export function verificationFormIdentity(
     : undefined;
 }
 
-export function pressControls(
-  run: ApplyRun,
-  observation: ApplyFormObservation,
-): PressControl[] {
-  return [
-    ...observation.actions,
-    ...observation.clickables,
-    ...observation.links,
-    ...observation.controls,
-  ];
-}
-
-export function isSameForm(
-  run: ApplyRun,
-  control: PressControl,
-  original: PressControl,
-) {
-  // The page read gives fields a scope key. Buttons carry their form index.
-  return (
-    (!control.scopeKey ||
-      !original.scopeKey ||
-      control.scopeKey === original.scopeKey) &&
-    control.formIndex === original.formIndex &&
-    JSON.stringify(control.frame) === JSON.stringify(original.frame)
-  );
-}
-
-export function isSendControl(
-  run: ApplyRun,
-  control: PressControl,
-  original: PressControl,
-) {
-  return (
-    isSameForm(run, control, original) &&
-    (control.ref === original.ref ||
-      (original.label !== "" && control.label === original.label))
-  );
-}
-
-export function verificationControl(
-  run: ApplyRun,
-  observation: ApplyFormObservation,
-) {
+export function verificationControl(observation: ApplyFormObservation) {
   return observation.controls.find(
     (control) =>
       control.visible &&
@@ -71,15 +29,14 @@ export function verificationControl(
 }
 
 export function observedVerificationForm(
-  run: ApplyRun,
   observation: ApplyFormObservation,
   press: RecordedSendPress,
 ) {
-  const code = verificationControl(run, observation);
+  const code = verificationControl(observation);
   return code &&
     press.verificationForm &&
     safePageUrl(observation.url) === safePageUrl(press.verificationForm.url) &&
-    isSameForm(run, code, press.verificationForm.control)
+    isSameForm(code, press.verificationForm.control)
     ? press.verificationForm
     : undefined;
 }
@@ -95,7 +52,7 @@ export function bindVerificationForm(
     press &&
     !press.tabId &&
     code &&
-    !auxiliaryTab(run, observation) &&
+    !auxiliaryTab(observation) &&
     (code.frame?.origin ?? observation.origin) ===
       (press.control.frame?.origin ?? URL.parse(press.url ?? "")?.origin)
   )
@@ -126,11 +83,11 @@ export function verificationFormForReport(run: ApplyRun, id: string) {
   if (press?.tabId) return undefined;
   // An explicit waiting report can bind the observed primary form after a redirect.
   const code =
-    run.primaryObservation && verificationControl(run, run.primaryObservation);
+    run.primaryObservation && verificationControl(run.primaryObservation);
   if (run.primaryObservation && code) {
     const url = run.primaryObservation.url ?? null;
     if (press) press.verificationForm = { url, control: code };
-    return verificationFormIdentity(run, url);
+    return verificationFormIdentity(url);
   }
-  return verificationFormIdentity(run, press?.verificationForm?.url);
+  return verificationFormIdentity(press?.verificationForm?.url);
 }

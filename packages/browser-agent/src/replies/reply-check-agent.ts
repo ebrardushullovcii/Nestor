@@ -15,7 +15,6 @@ import {
   withReasoningTask,
   type LLMClient,
 } from "../agent/contracts";
-import type { ApplyPageHands } from "../apply/types";
 import { KEYBOARD_INSTRUCTIONS } from "../page-tools/keyboard-tools";
 import { KNOWN_WEBMAIL } from "./webmail";
 import { originOf, sanitizeReplyText } from "./reply-text";
@@ -29,6 +28,7 @@ import {
 } from "./tracked-applications";
 import { createReadOnlyMailboxTools } from "./mailbox-tools";
 import { createFinishReplyCheckTool } from "./finish-reply-check";
+import type { ApplyPageHands } from "../page/page-types";
 
 export interface ReplyCheckAgentInput {
   hands: ApplyPageHands;

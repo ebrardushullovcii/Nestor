@@ -1,11 +1,10 @@
+import type { ApplyAgentResult, ApplyProposal } from "../types";
+import type { createContextParts } from "@nestor/agent-runtime";
 import type {
-  ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
   ApplyPageHands,
-  ApplyProposal,
-} from "../types";
-import type { ApplyRun } from "./apply-run";
+} from "../../page/page-types";
 
 export type PressControl = Pick<
   ApplyFormControl,
@@ -60,14 +59,21 @@ export type DeferredFillRecord = {
 };
 
 export function storeContextPart(
-  run: ApplyRun,
+  run: { contextParts: ReturnType<typeof createContextParts> },
   text: string,
   pageChars = 16_000,
 ): string {
   return run.contextParts.store(text, pageChars);
 }
 
-export function note(run: ApplyRun, text: string) {
+export function note(
+  run: {
+    notes: string[];
+    timeline: ApplyAgentResult["timeline"];
+    now: () => Date;
+  },
+  text: string,
+) {
   run.notes.push(text);
   run.timeline.push({
     at: run.now().toISOString(),

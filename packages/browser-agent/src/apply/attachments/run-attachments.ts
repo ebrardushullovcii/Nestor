@@ -7,11 +7,10 @@ import {
   scopeConflictsWithPress,
 } from "./post-verification-attachments";
 import { questionPrompt } from "../form-state/question-text";
-import type { ApplyFormObservation } from "../types";
 import type { UploadAttemptRecord } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
-import { auxiliaryTab, isPrivateAuxTab } from "../tabs/helper-tabs";
+import { isPrivateAuxTab } from "../tabs/helper-tabs";
 import {
   verificationControl,
   observedVerificationForm,
@@ -21,6 +20,8 @@ import { isCoverLetterControl } from "../documents/cover-letter";
 import { headingSignatureOf } from "./tracked-attachment";
 import { seedPriorUploadReceipts } from "./prior-uploads";
 import { recordAuxiliaryPostSendAttachmentInvalidation } from "../tabs/tab-form";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function seedRetainedAttachments(
   run: ApplyRun,
@@ -92,13 +93,13 @@ export function reconcileAttachments(
     suppressAuxPostSendInvalidation?: boolean;
   },
 ) {
-  const activeTabId = auxiliaryTab(run, observation)?.id;
+  const activeTabId = auxiliaryTab(observation)?.id;
   const isNonPrivateActiveAux = Boolean(
     activeTabId && !isPrivateAuxTab(run, observation, activeTabId),
   );
   const observedCode =
     !activeTabId || isNonPrivateActiveAux
-      ? verificationControl(run, observation)
+      ? verificationControl(observation)
       : undefined;
   const matchingWaitingSendId =
     (!activeTabId || isNonPrivateActiveAux) && !options?.forNewSend
@@ -108,8 +109,7 @@ export function reconcileAttachments(
             ([id, press]) =>
               run.sendDecisions.get(id) === "waiting" &&
               (press.tabId ?? undefined) === activeTabId &&
-              (observedVerificationForm(run, observation, press) !==
-                undefined ||
+              (observedVerificationForm(observation, press) !== undefined ||
                 (Boolean(observedCode) &&
                   !press.verificationForm &&
                   safePageUrl(observation.url) === safePageUrl(press.url) &&
@@ -189,15 +189,11 @@ export function reconcileAttachments(
   }
 }
 
-export function isPendingUpload(
-  run: ApplyRun,
-  attempt: UploadAttemptRecord | null,
-) {
+export function isPendingUpload(attempt: UploadAttemptRecord | null) {
   return attempt?.pending === true;
 }
 
 export function isObservedUploadRejection(
-  run: ApplyRun,
   attempt: UploadAttemptRecord | null,
 ): boolean {
   return Boolean(
@@ -217,7 +213,7 @@ export function isObservedUploadRejection(
 
 export function currentScreenResets(run: ApplyRun) {
   const currentScreen =
-    run.page && !auxiliaryTab(run, run.page) ? screenKey(run.page) : null;
+    run.page && !auxiliaryTab(run.page) ? screenKey(run.page) : null;
   return currentScreen
     ? run.uploadResets.filter((reset) => reset.screen === currentScreen)
     : run.uploadResets;
@@ -236,7 +232,6 @@ export function describeDocuments(run: ApplyRun) {
 }
 
 export function isApplicationLetterOrStatement(
-  run: ApplyRun,
   control: ApplyFormObservation["controls"][number],
 ) {
   return isCoverLetterControl(control);

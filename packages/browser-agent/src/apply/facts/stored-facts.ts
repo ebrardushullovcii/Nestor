@@ -1,8 +1,8 @@
 import { currentCountryTimezone } from "../answers/current-timezone";
 import { githubUsername } from "../answers/github-username";
-import { phoneCallingCode, phoneLocalNumber } from "../answers/phone-answer";
 import type { ApplyAnswer, ApplyAnswerSources } from "../types";
 import { confirmedProfile } from "./owner-facts";
+import { phoneCallingCode, phoneLocalNumber } from "../../page/phone-codes";
 
 interface StoredFact {
   value: string;

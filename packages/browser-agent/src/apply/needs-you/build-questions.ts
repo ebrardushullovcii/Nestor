@@ -7,12 +7,12 @@ import { reviewFieldKey } from "../form-state/form-replay";
 import { buildPendingQuestion } from "./pending-question";
 import { questionPrompt } from "../form-state/question-text";
 import type { ApplyRun } from "../run/apply-run";
-import type { ApplyFormControl } from "../types";
 import {
   cleanNeedsYouPrompt,
   groupedControls,
   groupedPicker,
 } from "./handed-controls";
+import type { ApplyFormControl } from "../../page/page-types";
 
 type Handed = Exclude<ApplyPersonRequest, string>;
 type GroupRequest = Extract<Handed, { refs: unknown }>;
@@ -105,7 +105,7 @@ export function askAboutGroup(
         control.choiceGroupKey === first.choiceGroupKey &&
         JSON.stringify(control.frame) === JSON.stringify(first.frame),
     );
-  const picker = groupedPicker(run, members);
+  const picker = groupedPicker(members);
   const options = radioGroup
     ? observation.controls
         .filter(
@@ -121,14 +121,12 @@ export function askAboutGroup(
       ? (run.handedOptions.get(picker.ref) ?? picker.options)
       : [];
   const descriptions = members.length
-    ? members.map((control) =>
-        cleanNeedsYouPrompt(run, questionPrompt(control)),
-      )
-    : companions.map(({ label }) => cleanNeedsYouPrompt(run, label));
+    ? members.map((control) => cleanNeedsYouPrompt(questionPrompt(control)))
+    : companions.map(({ label }) => cleanNeedsYouPrompt(label));
   return {
     question: {
       id: `group_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`,
-      prompt: cleanNeedsYouPrompt(run, item.question),
+      prompt: cleanNeedsYouPrompt(item.question),
       description: [...new Set(descriptions.filter(Boolean))].join("\n"),
       kind:
         eligibilityKind ??
@@ -171,8 +169,8 @@ export function askAboutField(
     suggestion: null,
     reason,
   });
-  const customPrompt = askedAs ? cleanNeedsYouPrompt(run, askedAs) : "";
-  const originalPrompt = cleanNeedsYouPrompt(run, built.prompt);
+  const customPrompt = askedAs ? cleanNeedsYouPrompt(askedAs) : "";
+  const originalPrompt = cleanNeedsYouPrompt(built.prompt);
   return {
     ...built,
     prompt: customPrompt || originalPrompt,
@@ -229,7 +227,7 @@ export function askInWords(
 ): ApplicationAttemptQuestion {
   return {
     id: `named_${createHash("sha256").update(`${run.input.application.applicationId}|${index}|${item}`).digest("hex").slice(0, 24)}`,
-    prompt: cleanNeedsYouPrompt(run, item),
+    prompt: cleanNeedsYouPrompt(item),
     kind: "other",
     answerControlType: "text",
     isRequired: true,

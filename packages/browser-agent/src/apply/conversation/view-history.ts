@@ -1,5 +1,5 @@
-import type { ApplyFormObservation } from "../types";
-import type { ApplyObservationView } from "../page/page-view";
+import type { ApplyObservationView } from "../../page/page-view";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /**
  * Deterministic checkpoint batch size (in wire UTF-16 chars, ~14.5K tokens)
@@ -22,7 +22,7 @@ export const APPLY_SUPERSEDED_CONTENT_BATCH_CHARS = 56_000;
  * start a new self-contained epoch so the entire earlier epoch can fold safely
  * at the next checkpoint without dangling delta references.
  */
-export const APPLY_DELTA_CHAIN_REFRESH_CHARS = 36_000;
+const APPLY_DELTA_CHAIN_REFRESH_CHARS = 36_000;
 
 interface RecordedApplyView {
   id: string;
@@ -126,7 +126,7 @@ export function formatSupersededApplyViewReceipt(
   return `[Page view ${view.id}: ${view.url ?? "no address"} (${details.join(", ")}), since replaced by ${replacedById}.]`;
 }
 
-export interface ApplyViewCompactionOptions {
+interface ApplyViewCompactionOptions {
   /** Override delta-chain full-refresh threshold (defaults to APPLY_DELTA_CHAIN_REFRESH_CHARS). */
   deltaChainRefreshChars?: number;
 }

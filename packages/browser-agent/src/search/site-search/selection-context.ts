@@ -1,7 +1,7 @@
 import { toJobSearchGoals } from "@nestor/contracts";
 import { buildSharedEligibilityGuidance } from "@nestor/core";
 import { buildRequestedListingSelectionContextObject } from "./requested-listing-verification";
-import type { AgentConfig } from "../../types";
+import type { AgentConfig } from "../../agent/types";
 import { SEARCH_ELIGIBILITY_GUIDANCE } from "./prompts";
 import {
   postingWindowInstruction,
@@ -10,7 +10,7 @@ import {
   searchSelectivity,
 } from "./prompt-parts";
 
-export const EXTRACTION_DYNAMIC_KEYS = new Set([
+const EXTRACTION_DYNAMIC_KEYS = new Set([
   "requestedListing",
   "pageDecisions",
   "pageUrl",
@@ -19,7 +19,7 @@ export const EXTRACTION_DYNAMIC_KEYS = new Set([
   "pageText",
 ]);
 
-export const EXTRACTION_SITE_SCOPED_KEYS = new Set([
+const EXTRACTION_SITE_SCOPED_KEYS = new Set([
   "request",
   "sourceInstructions",
   "siteLabel",
@@ -27,7 +27,7 @@ export const EXTRACTION_SITE_SCOPED_KEYS = new Set([
   "sourceUrl",
 ]);
 
-export function canonicalizeSelectionValue(
+function canonicalizeSelectionValue(
   value: unknown,
   seen: WeakSet<object> = new WeakSet(),
 ): unknown {
@@ -149,4 +149,38 @@ export function buildExtractionSelectionContext(
     sourceInstructions: config.promptContext.siteInstructions ?? [],
     pageDecisions,
   });
+}
+
+/** The part of the selection facts that stays the same between pages, so parallel reads can share one warmed prefix. */
+export function stableSelectionKey(
+  selectionContext: string | null,
+): string | undefined {
+  if (!selectionContext) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(selectionContext);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return selectionContext;
+    }
+    const byKey = (a: [string, unknown], b: [string, unknown]) =>
+      a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    const sharedEntries = entries
+      .filter(
+        ([key]) =>
+          !EXTRACTION_DYNAMIC_KEYS.has(key) &&
+          !EXTRACTION_SITE_SCOPED_KEYS.has(key),
+      )
+      .sort(byKey);
+    const siteEntries = entries
+      .filter(([key]) => EXTRACTION_SITE_SCOPED_KEYS.has(key))
+      .sort(byKey);
+    const stableEntries = [...sharedEntries, ...siteEntries].map(
+      ([key, value]) => [key, canonicalizeSelectionValue(value)],
+    );
+    return stableEntries.length > 0
+      ? JSON.stringify(Object.fromEntries(stableEntries))
+      : undefined;
+  } catch {
+    return selectionContext;
+  }
 }

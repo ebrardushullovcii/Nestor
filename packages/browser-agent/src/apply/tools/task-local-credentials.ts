@@ -1,6 +1,9 @@
 import type { ApplyWriteResult } from "@nestor/contracts";
-import { normalizeSignal } from "../page/control-classification";
-import type { ApplyFormObservation, ApplyPageHands } from "../types";
+import { normalizeSignal } from "../../page/control-classification";
+import type {
+  ApplyFormObservation,
+  ApplyPageHands,
+} from "../../page/page-types";
 
 export interface TaskLocalCredentialReference {
   /** Opaque command identity. It never contains an account identifier. */

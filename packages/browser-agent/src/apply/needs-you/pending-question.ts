@@ -1,12 +1,12 @@
 import type { ApplicationAttemptQuestion } from "@nestor/contracts";
 import { meaningHash, meaningTargetHash } from "../answers/answer-meaning";
-import { normalizeSignal } from "../page/control-classification";
+import { normalizeSignal } from "../../page/control-classification";
 import { questionPrompt } from "../form-state/question-text";
+import type { ApplyAnswer } from "../types";
 import type {
-  ApplyAnswer,
   ApplyFormControl,
   ApplyFormObservation,
-} from "../types";
+} from "../../page/page-types";
 
 function questionIdFor(
   control: ApplyFormControl,

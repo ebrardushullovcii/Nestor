@@ -6,7 +6,6 @@ import {
   withReasoningTask,
   type LLMClient,
 } from "../agent/contracts";
-import type { ApplyPageHands } from "../apply/types";
 import { KEYBOARD_INSTRUCTIONS } from "../page-tools/keyboard-tools";
 import type { ReplyCheckTrackedApplication } from "./tracked-applications";
 import {
@@ -21,6 +20,7 @@ import {
   createFinishBoardCheckTool,
 } from "./finish-board-check";
 import { describeBoardPage, createReadOnlyBoardTools } from "./board-tools";
+import type { ApplyPageHands } from "../page/page-types";
 
 export interface BoardCheckAgentInput {
   hands: ApplyPageHands;

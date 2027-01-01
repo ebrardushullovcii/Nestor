@@ -14,7 +14,7 @@ import { postingRouteHash } from "../shared/job-identity";
  * is chosen by what the text says (ADR 0041).
  */
 
-export const PART_TEXT_CHARS = 36_000;
+const PART_TEXT_CHARS = 36_000;
 const PART_OVERLAP_CHARS = 300;
 const EXTRACTION_INPUT_BUDGET_RATIO = 0.72;
 const EXTRACTION_RESERVED_OUTPUT_AND_PROMPT_TOKENS = 4_224;
@@ -62,7 +62,7 @@ export function isExtractionInputLimitError(error: unknown): boolean {
   );
 }
 
-export interface PageLink {
+interface PageLink {
   label: string;
   href: string;
 }
@@ -89,7 +89,7 @@ function samePageJump(href: string, pageUrl: string): boolean {
 }
 
 /** The page's lines in windows of about `size` characters, each starting with the last lines of the one before. */
-export function splitPageText(text: string, size = PART_TEXT_CHARS): string[] {
+function splitPageText(text: string, size = PART_TEXT_CHARS): string[] {
   const lines = text
     .replace(/\r/gu, "")
     .split("\n")
@@ -152,7 +152,7 @@ export function linksInText(
   return found;
 }
 
-export function formatPagePart(
+function formatPagePart(
   text: string,
   links: readonly PageLink[],
   part: { index: number; total: number },
@@ -290,7 +290,7 @@ function splitLinkedPageText(text: string, size: number): string[] {
  * tag-dense board with many repeated tag/category/nav links is still read in a
  * small handful of coherent parts instead of tiny slivers.
  */
-export function partSizeFor(
+function partSizeFor(
   pageText: string,
   links: readonly PageLink[],
   pageUrl: string,

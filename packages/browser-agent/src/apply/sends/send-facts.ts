@@ -1,21 +1,14 @@
-import { safePageUrl } from "./send-evidence";
+import { safePageUrl, pressControls, isSendControl } from "./send-evidence";
 import { screenKey } from "../form-state/form-replay";
 import { buildAttachmentStateFact } from "../attachments/attachment-facts";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
-import {
-  auxiliaryTab,
-  isTrackedEmployerAuxTab,
-  tabScreenKey,
-} from "../tabs/helper-tabs";
+import { isTrackedEmployerAuxTab, tabScreenKey } from "../tabs/helper-tabs";
 import { currentScreenResets } from "../attachments/run-attachments";
-import {
-  pressControls,
-  isSendControl,
-  observedVerificationForm,
-} from "./verification-form";
+import { observedVerificationForm } from "./verification-form";
 import { challengeFact } from "../attempts/challenge-state";
 import { stallFact } from "../attempts/stall-fact";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function unresolvedSendsFact(run: ApplyRun): string {
   const open = [...run.pressedSends].filter(
@@ -28,7 +21,7 @@ export function unresolvedSendsFact(run: ApplyRun): string {
       (outcome === "waiting" ||
         (outcome === "uncertain" &&
           run.primaryObservation &&
-          observedVerificationForm(run, run.primaryObservation, press)))
+          observedVerificationForm(run.primaryObservation, press)))
     );
   });
   const verifyingIds = new Set(verifying.map(([verifyingId]) => verifyingId));
@@ -91,7 +84,7 @@ export function attemptSendSummaryFact(run: ApplyRun): string {
   const { confirmedIds, failedIds, uncertainIds, waitingIds } =
     sendOutcomeBuckets(run);
   const currentScreen =
-    run.page && !auxiliaryTab(run, run.page) ? screenKey(run.page) : null;
+    run.page && !auxiliaryTab(run.page) ? screenKey(run.page) : null;
   const screenResets = currentScreenResets(run);
   const screenStatuses = currentScreen
     ? (run.screenUploadStatuses.get(currentScreen) ?? [])
@@ -181,7 +174,7 @@ export function attemptSendSummaryFact(run: ApplyRun): string {
 }
 
 export function actionLineageFact(run: ApplyRun): string {
-  const activeAux = run.page ? auxiliaryTab(run, run.page) : undefined;
+  const activeAux = run.page ? auxiliaryTab(run.page) : undefined;
   const isUnboundOrPrivateAux = Boolean(
     run.page &&
     activeAux &&
@@ -189,7 +182,7 @@ export function actionLineageFact(run: ApplyRun): string {
   );
   const primaryPage = run.page && !activeAux ? run.page : null;
   const currentWriteScreen =
-    run.page && !isUnboundOrPrivateAux ? tabScreenKey(run, run.page) : null;
+    run.page && !isUnboundOrPrivateAux ? tabScreenKey(run.page) : null;
   const uploads = primaryPage
     ? run.uploadAttempts.get(screenKey(primaryPage))
     : undefined;
@@ -232,9 +225,8 @@ export function failedSendFact(run: ApplyRun, id: string): string {
     press &&
     run.primaryObservation &&
     safePageUrl(run.primaryObservation.url) === refusal.pageUrl &&
-    pressControls(run, run.primaryObservation).some(
-      (control) =>
-        control.visible && isSendControl(run, control, press.control),
+    pressControls(run.primaryObservation).some(
+      (control) => control.visible && isSendControl(control, press.control),
     );
   return `Send ledger: sendCallId=${id} failed on ${refusal.pageUrl ?? "the application form"}.${sameForm ? " The current page still shows the same form and send control." : ""} Recorded evidence: ${refusal.evidence}`;
 }

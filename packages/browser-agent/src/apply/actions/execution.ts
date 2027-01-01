@@ -3,13 +3,13 @@ import type {
   ApplyPersonRequest,
   ApplyWriteResult,
 } from "@nestor/contracts";
-import type { StoreContextPart } from "../page/picker-options";
+import type { StoreContextPart } from "../../page/picker-options";
 import type {
   ApplyAgentConfig,
   ApplyAttachedDocument,
   ApplyFilledControl,
-  ApplyFormObservation,
 } from "../types";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /** State records actions; it never decides whether the model may act. */
 export interface ApplyGuardState {

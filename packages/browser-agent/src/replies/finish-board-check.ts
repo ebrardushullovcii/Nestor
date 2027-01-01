@@ -11,7 +11,7 @@ import {
   resolveObservedHistoryUrl,
 } from "./board-address";
 
-export const boardCheckStatusValues = [
+const boardCheckStatusValues = [
   "available",
   "signed_out",
   "unavailable",
@@ -19,7 +19,7 @@ export const boardCheckStatusValues = [
 
 export type BoardCheckStatus = (typeof boardCheckStatusValues)[number];
 
-export const boardCheckOutcomeValues = [
+const boardCheckOutcomeValues = [
   "rejected",
   "replied",
   "assessment",

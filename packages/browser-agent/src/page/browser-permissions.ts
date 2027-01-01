@@ -2,7 +2,7 @@ import {
   BrowserAgentPermissionsSchema,
   type BrowserAgentPermissions,
 } from "@nestor/contracts";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
+import type { ApplyFormObservation, ApplyPageHands } from "./page-types";
 
 type GoogleIdentityContext = {
   intendedEmail: string | null;
@@ -24,16 +24,6 @@ export interface BrowserPermissionPolicy {
   onGoogleAccountSelected?: (account: string) => void | Promise<void>;
   /** Existing activity for this application prevents an uncertain repeat. */
   googleAccountAlreadySelected?: (account: string) => boolean;
-}
-
-export async function currentBrowserPermissions(
-  policy: BrowserPermissionPolicy,
-): Promise<BrowserAgentPermissions> {
-  return BrowserAgentPermissionsSchema.parse(
-    policy.readBrowserPermissions
-      ? await policy.readBrowserPermissions()
-      : (policy.browserPermissions ?? {}),
-  );
 }
 /** Readiness is decided by the application model after the page returns. */
 export function browserStepReadyForAgent(

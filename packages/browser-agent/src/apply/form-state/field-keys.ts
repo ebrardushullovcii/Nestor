@@ -1,10 +1,13 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
 import { reviewFieldKey, screenKey } from "./form-replay";
 import { questionLabel } from "./question-text";
-import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
-export function reviewLabel(run: ApplyRun, control: ApplyFormControl) {
+export function reviewLabel(control: ApplyFormControl) {
   const ownLabel = normalizeFormQuestionPrompt(
     control.label || control.placeholder,
   );
@@ -17,19 +20,15 @@ export function reviewLabel(run: ApplyRun, control: ApplyFormControl) {
     : normalizeFormQuestionPrompt(questionLabel(control, ""));
 }
 
-export function missingChoiceQuestion(
-  run: ApplyRun,
-  control: ApplyFormControl,
-) {
+export function missingChoiceQuestion(control: ApplyFormControl) {
   return (
     (control.kind === "radio" ||
       control.answerControlType === "multi_choice") &&
-    reviewLabel(run, control) === normalizeFormQuestionPrompt(control.label)
+    reviewLabel(control) === normalizeFormQuestionPrompt(control.label)
   );
 }
 
-export function reviewRefKey(
-  run: ApplyRun,
+function reviewRefKey(
   observation: ApplyFormObservation,
   control: ApplyFormControl,
 ) {
@@ -46,7 +45,6 @@ export function reviewRefKey(
 }
 
 export function stablePickerAlias(
-  run: ApplyRun,
   control: ApplyFormControl,
 ): { kind: "state" | "value"; label: string } | null {
   if (control.kind !== "select" && control.kind !== "combobox") return null;
@@ -114,19 +112,15 @@ export function stablePickerAlias(
   return base ? { kind: strippedValue ? "value" : "state", label: base } : null;
 }
 
-export function identitiesFor(
-  run: ApplyRun,
-  control: ApplyFormControl,
-): string[] {
+function identitiesFor(control: ApplyFormControl): string[] {
   const { kind, scopeKey, frame, formIndex } = control;
   const scope = JSON.stringify([kind, frame, scopeKey ?? formIndex]);
   const group = control.choiceGroupKey;
   const grouped =
     kind === "radio" || control.answerControlType === "multi_choice";
   const [id, name] = JSON.parse(control.nativeIdentity ?? "[]") as string[];
-  const label = reviewLabel(run, control);
-  const alias =
-    !grouped && !name && !id ? stablePickerAlias(run, control) : null;
+  const label = reviewLabel(control);
+  const alias = !grouped && !name && !id ? stablePickerAlias(control) : null;
   return [
     ...(grouped && group && label
       ? [`${scope}|group:${group}|label:${label}`]
@@ -143,7 +137,7 @@ export function identitiesFor(
   ];
 }
 
-export function getObservationIdentities(
+function getObservationIdentities(
   run: ApplyRun,
   observation: ApplyFormObservation,
 ) {
@@ -152,7 +146,7 @@ export function getObservationIdentities(
   const byControl = new Map<ApplyFormControl, string[]>();
   const ownersByIdentity = new Map<string, Set<string>>();
   for (const [index, candidate] of observation.controls.entries()) {
-    const ids = identitiesFor(run, candidate);
+    const ids = identitiesFor(candidate);
     byControl.set(candidate, ids);
     const bucket =
       candidate.choiceGroupKey &&
@@ -179,16 +173,15 @@ export function fieldKeyFor(
   observation: ApplyFormObservation,
   control: ApplyFormControl,
 ) {
-  const refKey = reviewRefKey(run, observation, control);
-  const hasQuestion =
-    !!reviewLabel(run, control) && !missingChoiceQuestion(run, control);
+  const refKey = reviewRefKey(observation, control);
+  const hasQuestion = !!reviewLabel(control) && !missingChoiceQuestion(control);
   const prior = run.refFieldKeys.get(refKey);
   if (!hasQuestion && prior) return prior;
   const { byControl, ownersByIdentity } = getObservationIdentities(
     run,
     observation,
   );
-  const rawIdentities = byControl.get(control) ?? identitiesFor(run, control);
+  const rawIdentities = byControl.get(control) ?? identitiesFor(control);
   const identities = rawIdentities
     .filter((identity) => (ownersByIdentity.get(identity)?.size ?? 0) <= 1)
     .map((identity) => `${screenKey(observation)}|${identity}`);

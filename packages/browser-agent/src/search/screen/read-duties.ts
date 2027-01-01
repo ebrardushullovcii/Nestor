@@ -20,7 +20,7 @@ import { readListingHtml } from "../html/read-listing-html";
  * or reject verdict (within this wave or across later waves), while identical
  * duty bodies still deduplicate into a single Stage-2 judgment.
  */
-export async function readCardDutyEvidence(
+async function readCardDutyEvidence(
   screen: TitleScreen,
   card: ListingCard,
   stage1Key: string,

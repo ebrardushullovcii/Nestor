@@ -1211,7 +1211,7 @@ async function runBenchmark3(mods, iterations) {
         };
       },
     };
-    const wrappedModel = timing.model(baseModel);
+    const wrappedModel = mods.timedModel(timing, baseModel);
     const timedModel = {
       chatWithTools: async (messages, tools, options) => {
         const t0 = performance.now();
@@ -1304,8 +1304,8 @@ async function runBenchmark3(mods, iterations) {
         foldTotalMs += performance.now() - t0;
         return rewrites;
       },
-      onTurnEvent: timing.onTurnEvent,
-      onToolTiming: timing.onToolTiming,
+      onTurnEvent: (event) => mods.onTurnEvent(timing, event),
+      onToolTiming: (event) => mods.onToolTiming(timing, event),
     });
     const totalDuration = performance.now() - start;
 
@@ -1977,17 +1977,23 @@ async function loadWorkspaceModules() {
     const presentControl = await vite.ssrLoadModule(
       "/packages/browser-runtime/src/controls/present-control.ts",
     );
-    const pageHands = await vite.ssrLoadModule(
-      "/packages/browser-agent/src/apply/page-hands.ts",
+    const buildObservation = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/page/build-observation.ts",
     );
-    const applyPrompts = await vite.ssrLoadModule(
-      "/packages/browser-agent/src/apply/prompts/apply-prompts.ts",
+    const pageView = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/page/page-view.ts",
+    );
+    const pageChanges = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/page/page-changes.ts",
     );
     const agentRuntime = await vite.ssrLoadModule(
       "/packages/agent-runtime/src/index.ts",
     );
-    const applyTiming = await vite.ssrLoadModule(
-      "/packages/browser-agent/src/apply/apply-timing.ts",
+    const applyClock = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/apply/timing/apply-clock.ts",
+    );
+    const timedCalls = await vite.ssrLoadModule(
+      "/packages/browser-agent/src/apply/timing/timed-calls.ts",
     );
     const modelTransport = await vite.ssrLoadModule(
       "/packages/ai-providers/src/model-request-transport.ts",
@@ -2013,13 +2019,16 @@ async function loadWorkspaceModules() {
         withListboxesReader: listboxRelation.withListboxesReader,
         readClosedShadowControls: closedShadow.readClosedShadowControls,
         clickPresent: presentControl.clickPresent,
-        buildApplyFormObservation: pageHands.buildApplyFormObservation,
-        applyObservationView: applyPrompts.applyObservationView,
-        formatApplyObservationView: applyPrompts.formatApplyObservationView,
+        buildApplyFormObservation: buildObservation.buildApplyFormObservation,
+        applyObservationView: pageView.applyObservationView,
+        formatApplyObservationView: pageChanges.formatApplyObservationView,
         runAgentLoop: agentRuntime.runAgentLoop,
         createContextParts: agentRuntime.createContextParts,
         foldSupersededContent: agentRuntime.foldSupersededContent,
-        createApplyTiming: applyTiming.createApplyTiming,
+        createApplyTiming: applyClock.createApplyTiming,
+        onTurnEvent: applyClock.onTurnEvent,
+        onToolTiming: applyClock.onToolTiming,
+        timedModel: timedCalls.timedModel,
         performModelRequest: modelTransport.performModelRequest,
         installMutationResponseBodyObserver:
           mutationResponseBody.installMutationResponseBodyObserver,

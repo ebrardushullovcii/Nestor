@@ -1,11 +1,11 @@
-import { describeBrowserPermissions } from "../../agent/browser-permissions";
+import { describeBrowserPermissions } from "../../page/browser-permissions";
 import { buildSharedEligibilityGuidance } from "@nestor/core";
-import type { AgentConfig } from "../../types";
+import type { AgentConfig } from "../../agent/types";
 import {
   COUNTRY_SCOPE_GUIDANCE,
   PRE_WRITER_AVAILABILITY,
   preWriterConflictRule,
-} from "../shared/person-eligibility";
+} from "../../agent/person-eligibility";
 import {
   describeRemoteHandling,
   wherePersonCanWork,
@@ -31,6 +31,73 @@ const PUBLICATION_DATE_GUIDANCE =
 const ACCESS_BLOCKER_GUIDANCE =
   "When finishing after a failed access attempt, report CAPTCHA, Cloudflare, or other browser/human verification as blockedBy=security_check. Use blockedBy=sign_in for an account sign-in requirement.";
 
+/** The prompts for reading one vacancy the person or a search already named. */
+function requestedListingPrompts(
+  config: AgentConfig,
+  requestedListing: NonNullable<AgentConfig["requestedListing"]>,
+  today: string,
+): { system: string; user: string } {
+  const { promptContext } = config;
+  const requestedListingPayload = {
+    url: requestedListing.url,
+    title: requestedListing.title,
+    text: requestedListing.text,
+  };
+  if (requestedListing.verifyEligibility) {
+    const openedEmployerUrl =
+      config.startingUrls[0] && config.startingUrls[0] !== requestedListing.url
+        ? config.startingUrls[0]
+        : null;
+    return {
+      system: [
+        KEYBOARD_INSTRUCTIONS,
+        "Pre-writer posting verification: verify whether this supplied vacancy is currently open and eligible for this candidate before a tailored resume is written. Never apply.",
+        "Confirm live open status and hard eligibility directly on the employer's own live posting. Keep the requested listing identity separate from the page you land on. Do NOT stop on a third-party job board or aggregator page just because a description is visible there: follow the Apply or employer posting link to the employer's live posting whenever the current page is a job board or leaves hiring-country, physical-residence, or work-authorization scope unconfirmed. Check the posting's header, location metadata (including multi-location lists), URL/country labels, full description, explicit required spoken/written languages, and any visible application-entry eligibility or cooldown notices — not only the prose body. Preserve this vacancy's own full text, live employer location, and any real direct application URL shown (never record a login, account, error, or blog/article URL as applicationUrl or canonicalUrl; leave applicationUrl null when no direct employer apply URL exists). Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone.",
+        LISTING_INDEX_GUIDANCE,
+        PUBLICATION_DATE_GUIDANCE,
+        "Use save_jobs_from_data with the requested URL or the followed employer URL and requestedListingMatch: { same: true, reason: '...' }. For a different vacancy use requestedListingMatch: { same: false, reason: '...' }. Report hard exclusions via rejection: { category, reason } or extract_jobs rejected. Include fullPostingText: false if only card text is available. Finish with needsPerson: false for unavailable vacancies.",
+        PRE_WRITER_AVAILABILITY,
+        COUNTRY_SCOPE_GUIDANCE,
+        preWriterConflictRule(requestedListing.eligibilityConflictPolicy),
+        `Where the person lives, may work, speaks languages, and would move (including any confirmed saved work-authorization answers and country-list fallbacks): ${JSON.stringify(wherePersonCanWork(config))}.`,
+        buildSharedEligibilityGuidance(),
+        describeBrowserPermissions(config),
+        "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Reuse the browser's imported session and follow the browser settings above if sign-in is needed. Passwords stay in the vault. Attempt sign-in and site checks before handing off a missing secret, non-email MFA or a real attempt that still failed on the open page. Finish with the exact outcome for this vacancy.",
+        `Today's UTC date is ${today}.`,
+      ].join("\n"),
+      user: [
+        `This site: ${promptContext.siteLabel}.`,
+        ...(promptContext.siteInstructions ?? []),
+        `Requested listing: ${JSON.stringify(requestedListingPayload)}`,
+        openedEmployerUrl
+          ? `Verify ${requestedListing.url} (opened directly at employer URL ${openedEmployerUrl}). The current page is shown below.`
+          : `Verify ${requestedListing.url}. The current page is shown below.`,
+      ].join("\n"),
+    };
+  }
+  return {
+    system: [
+      KEYBOARD_INSTRUCTIONS,
+      "Read the supplied posting address; record the vacancy's full text, current unavailability or where it led. This is a search listing read only, not an application.",
+      "Read the supplied address without judging fit. Keep the requested listing identity separate from the page you land on. A redirect may show a login, the employer's application page, a closed notice or a board; give that evidence to the page reader. Preserve this vacancy's own text and any direct application link shown; a login redirect is not a listing or application URL. When the vacancy's full description is readable on the page, finish normally with needsPerson: false even if the Apply button requires signing in, creating an account or completing a profile — leave applicationUrl null when no direct employer apply URL exists. Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone. Never apply.",
+      LISTING_INDEX_GUIDANCE,
+      PUBLICATION_DATE_GUIDANCE,
+      PRESERVE_WORK_LOCATION,
+      "For an unavailable vacancy, use save_jobs_from_data with its requested URL, the facts known from the card, and rejection: { category, reason } ('closed' ONLY when the posting itself is closed, expired, filled, or removed; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'place' for a live/open posting with an explicit country/region/residence/work-authorization exclusion; 'person_exclusion' for an already-submitted same posting, active employer cooldown/cap, or explicit required spoken/written language above the candidate's recorded proficiency (an unlisted language is unknown, never a rejection); 'unreadable' if the live page cannot be loaded or verified). Never report a live/open region-restricted posting as 'closed'. If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable or ineligible vacancy.",
+      `Where the person lives, may work and would move (for verifying explicit hiring-region or work-authorization exclusions when asked): ${JSON.stringify(wherePersonCanWork(config))}.`,
+      buildSharedEligibilityGuidance(),
+      describeBrowserPermissions(config),
+      "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Reuse the browser's imported session and follow the browser settings above if sign-in is needed. Passwords stay in the vault. Attempt sign-in and site checks before handing off a missing secret, non-email MFA or a real attempt that still failed on the open page. Finish with the exact outcome for this vacancy.",
+    ].join("\n"),
+    user: [
+      `This site: ${promptContext.siteLabel}.`,
+      ...(promptContext.siteInstructions ?? []),
+      `Requested listing: ${JSON.stringify(requestedListingPayload)}`,
+      `Read ${requestedListing.url}. The current page is shown below.`,
+    ].join("\n"),
+  };
+}
+
 export function createJobSearchPrompts(
   config: AgentConfig,
   today = new Date().toISOString().slice(0, 10),
@@ -39,69 +106,8 @@ export function createJobSearchPrompts(
   user: string;
 } {
   const { searchPreferences, promptContext } = config;
-  if (config.requestedListing) {
-    const requestedListingPayload = {
-      url: config.requestedListing.url,
-      title: config.requestedListing.title,
-      text: config.requestedListing.text,
-    };
-    if (config.requestedListing.verifyEligibility) {
-      const openedEmployerUrl =
-        config.startingUrls[0] &&
-        config.startingUrls[0] !== config.requestedListing.url
-          ? config.startingUrls[0]
-          : null;
-      return {
-        system: [
-          KEYBOARD_INSTRUCTIONS,
-          "Pre-writer posting verification: verify whether this supplied vacancy is currently open and eligible for this candidate before a tailored resume is written. Never apply.",
-          "Confirm live open status and hard eligibility directly on the employer's own live posting. Keep the requested listing identity separate from the page you land on. Do NOT stop on a third-party job board or aggregator page just because a description is visible there: follow the Apply or employer posting link to the employer's live posting whenever the current page is a job board or leaves hiring-country, physical-residence, or work-authorization scope unconfirmed. Check the posting's header, location metadata (including multi-location lists), URL/country labels, full description, explicit required spoken/written languages, and any visible application-entry eligibility or cooldown notices — not only the prose body. Preserve this vacancy's own full text, live employer location, and any real direct application URL shown (never record a login, account, error, or blog/article URL as applicationUrl or canonicalUrl; leave applicationUrl null when no direct employer apply URL exists). Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone.",
-          LISTING_INDEX_GUIDANCE,
-          PUBLICATION_DATE_GUIDANCE,
-          "Use save_jobs_from_data with the requested URL or the followed employer URL and requestedListingMatch: { same: true, reason: '...' }. For a different vacancy use requestedListingMatch: { same: false, reason: '...' }. Report hard exclusions via rejection: { category, reason } or extract_jobs rejected. Include fullPostingText: false if only card text is available. Finish with needsPerson: false for unavailable vacancies.",
-          PRE_WRITER_AVAILABILITY,
-          COUNTRY_SCOPE_GUIDANCE,
-          preWriterConflictRule(
-            config.requestedListing.eligibilityConflictPolicy,
-          ),
-          `Where the person lives, may work, speaks languages, and would move (including any confirmed saved work-authorization answers and country-list fallbacks): ${JSON.stringify(wherePersonCanWork(config))}.`,
-          buildSharedEligibilityGuidance(),
-          describeBrowserPermissions(config),
-          "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Reuse the browser's imported session and follow the browser settings above if sign-in is needed. Passwords stay in the vault. Attempt sign-in and site checks before handing off a missing secret, non-email MFA or a real attempt that still failed on the open page. Finish with the exact outcome for this vacancy.",
-          `Today's UTC date is ${today}.`,
-        ].join("\n"),
-        user: [
-          `This site: ${promptContext.siteLabel}.`,
-          ...(promptContext.siteInstructions ?? []),
-          `Requested listing: ${JSON.stringify(requestedListingPayload)}`,
-          openedEmployerUrl
-            ? `Verify ${config.requestedListing.url} (opened directly at employer URL ${openedEmployerUrl}). The current page is shown below.`
-            : `Verify ${config.requestedListing.url}. The current page is shown below.`,
-        ].join("\n"),
-      };
-    }
-    return {
-      system: [
-        KEYBOARD_INSTRUCTIONS,
-        "Read the supplied posting address; record the vacancy's full text, current unavailability or where it led. This is a search listing read only, not an application.",
-        "Read the supplied address without judging fit. Keep the requested listing identity separate from the page you land on. A redirect may show a login, the employer's application page, a closed notice or a board; give that evidence to the page reader. Preserve this vacancy's own text and any direct application link shown; a login redirect is not a listing or application URL. When the vacancy's full description is readable on the page, finish normally with needsPerson: false even if the Apply button requires signing in, creating an account or completing a profile — leave applicationUrl null when no direct employer apply URL exists. Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone. Never apply.",
-        LISTING_INDEX_GUIDANCE,
-        PUBLICATION_DATE_GUIDANCE,
-        PRESERVE_WORK_LOCATION,
-        "For an unavailable vacancy, use save_jobs_from_data with its requested URL, the facts known from the card, and rejection: { category, reason } ('closed' ONLY when the posting itself is closed, expired, filled, or removed; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'place' for a live/open posting with an explicit country/region/residence/work-authorization exclusion; 'person_exclusion' for an already-submitted same posting, active employer cooldown/cap, or explicit required spoken/written language above the candidate's recorded proficiency (an unlisted language is unknown, never a rejection); 'unreadable' if the live page cannot be loaded or verified). Never report a live/open region-restricted posting as 'closed'. If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable or ineligible vacancy.",
-        `Where the person lives, may work and would move (for verifying explicit hiring-region or work-authorization exclusions when asked): ${JSON.stringify(wherePersonCanWork(config))}.`,
-        buildSharedEligibilityGuidance(),
-        describeBrowserPermissions(config),
-        "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Reuse the browser's imported session and follow the browser settings above if sign-in is needed. Passwords stay in the vault. Attempt sign-in and site checks before handing off a missing secret, non-email MFA or a real attempt that still failed on the open page. Finish with the exact outcome for this vacancy.",
-      ].join("\n"),
-      user: [
-        `This site: ${promptContext.siteLabel}.`,
-        ...(promptContext.siteInstructions ?? []),
-        `Requested listing: ${JSON.stringify(requestedListingPayload)}`,
-        `Read ${config.requestedListing.url}. The current page is shown below.`,
-      ].join("\n"),
-    };
-  }
+  if (config.requestedListing)
+    return requestedListingPrompts(config, config.requestedListing, today);
   const postingWindow = postingWindowInstruction(config, today);
   if (config.inventoryOnly) {
     const thorough = promptContext.searchRequest?.depth === "thorough";

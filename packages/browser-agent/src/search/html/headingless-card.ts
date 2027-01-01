@@ -34,7 +34,7 @@ const WORK_MODE_OR_CTA_TEXT =
 const CARD_META_CHILD_ATTR =
   /(?:company|employer|location|locations|jobLocation|department|team|workplace|jobRole|position-title|position-locations)/iu;
 
-export interface HeadinglessCardHelpers {
+interface HeadinglessCardHelpers {
   attr: (node: Element, key: string) => string;
   descendants: (node: Node) => Element[];
   excluded: (node: Element) => boolean;
@@ -42,7 +42,7 @@ export interface HeadinglessCardHelpers {
   text: (node: Node) => string;
 }
 
-export interface HeadinglessVacancyCard {
+interface HeadinglessVacancyCard {
   anchor: Element;
   href: string;
   title: string;
@@ -88,7 +88,7 @@ function isCleanTitleText(value: string): boolean {
   return /[\p{L}]/u.test(trimmed);
 }
 
-export interface CardReading {
+interface CardReading {
   /**
    * A link laid over this card: the card's address, however many other
    * links the card holds.

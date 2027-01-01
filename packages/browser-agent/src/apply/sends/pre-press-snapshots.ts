@@ -9,18 +9,18 @@ import {
   resolveOutOfBandPrimarySnapshot as resolveOutOfBandPrimarySnapshotImpl,
   type PrimaryOutOfBandPrePress,
 } from "./pre-action-snapshots";
-import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import {
   isSafeReviewEntry,
   safeReviewFilled,
 } from "../form-state/review-answers";
 import {
-  auxiliaryTab,
   isPrivateAuxTab,
   isPromotableEmployerAuxTab,
   promoteEmployerAuxTab,
 } from "../tabs/helper-tabs";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function canBindAuxiliarySnapshotToSend(
   run: ApplyRun,
@@ -35,13 +35,13 @@ export function canBindAuxiliarySnapshotToSend(
   return true;
 }
 
-export function buildPrimaryPrePressSnapshot(
+function buildPrimaryPrePressSnapshot(
   run: ApplyRun,
   observation: ApplyFormObservation | null,
 ): PrimaryOutOfBandPrePress | null {
   return buildPrimaryPrePressSnapshotImpl({
     observation,
-    isAuxiliaryTab: (obs) => Boolean(auxiliaryTab(run, obs)),
+    isAuxiliaryTab: (obs) => Boolean(auxiliaryTab(obs)),
     safeReviewFilled: (...args) => safeReviewFilled(run, ...args),
     reviewAttachments: run.reviewAttachments,
     attemptedAttachments: run.attemptedAttachments,
@@ -64,7 +64,7 @@ export function capturePreActionSnapshot(
   observation: ApplyFormObservation | null,
 ): void {
   if (!observation) return;
-  const activeAux = auxiliaryTab(run, observation);
+  const activeAux = auxiliaryTab(observation);
   if (!activeAux) {
     run.lastClosedAuxPreActionSnapshot = null;
     run.lastPrimaryPreActionSnapshot = buildPrimaryPrePressSnapshot(
@@ -105,9 +105,7 @@ export function resolveOutOfBandAuxSnapshot(
   return resolveOutOfBandAuxiliarySnapshot({
     observation,
     targetSendId,
-    activeAuxTabId: observation
-      ? auxiliaryTab(run, observation)?.id
-      : undefined,
+    activeAuxTabId: observation ? auxiliaryTab(observation)?.id : undefined,
     isPrivateAuxTab: (...args) => isPrivateAuxTab(run, ...args),
     employerAuxiliarySendSnapshots: run.employerAuxiliarySendSnapshots,
     canBindAuxiliarySnapshotToSend: (...args) =>
@@ -147,7 +145,7 @@ export function resolveOutOfBandPrimarySnapshot(
     primaryFilledCount: run.filled.length,
     attemptedAttachments: run.attemptedAttachments,
     lastPrimaryPreActionSnapshot: run.lastPrimaryPreActionSnapshot,
-    isAuxiliaryTab: (obs) => Boolean(auxiliaryTab(run, obs)),
+    isAuxiliaryTab: (obs) => Boolean(auxiliaryTab(obs)),
     buildPrimarySnapshot: (...args) =>
       buildPrimaryPrePressSnapshot(run, ...args),
   });

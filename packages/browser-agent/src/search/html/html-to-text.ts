@@ -1,4 +1,10 @@
-import { decodeHtmlEntitiesSinglePass } from "./html-entities";
+import {
+  decodeHtmlEntitiesSinglePass,
+  HTML_MARKUP_PATTERN,
+  dropUndecodableCharacters,
+  decodeHtmlEntities,
+  normalizePlainText,
+} from "./html-entities";
 import {
   TAG_BLOCK,
   TAG_NON_TEXT,
@@ -18,7 +24,6 @@ import {
   scanTagClose,
   findRawTextClose,
 } from "./html-tags";
-import { normalizePlainText } from "./listing-page-text";
 
 function emitScannedTextRun(
   html: string,
@@ -370,4 +375,23 @@ export function htmlToPlainText(
 
 export function collapseWhitespace(value: string): string {
   return value.replace(/\s+/gu, " ").trim();
+}
+
+/**
+ * The text to store for one listing field: markup stripped, HTML entities
+ * decoded and undecodable characters dropped, so an employer written
+ * "Rose, Klein &amp; Marias" is stored — and read back on every screen — as
+ * "Rose, Klein & Marias", and no replacement glyph ever reaches a title.
+ */
+export function normalizeListingText<T extends string | null | undefined>(
+  value: T,
+): T {
+  if (typeof value !== "string") return value;
+  const decoded = HTML_MARKUP_PATTERN.test(value)
+    ? htmlToPlainText(value)
+    : decodeHtmlEntities(value);
+  const normalized = dropUndecodableCharacters(decoded);
+  // Required listing fields must stay non-empty: keep the original text rather
+  // than normalizing a value away entirely.
+  return (normalized.trim().length > 0 ? normalized : value) as T;
 }

@@ -12,17 +12,13 @@ import {
   recordAgentControlWrite,
   recordInteractionWrites,
 } from "../form-state/record-writes";
-import {
-  auxiliaryTab,
-  isPrivateAuxTab,
-  isTrackedFormPage,
-} from "../tabs/helper-tabs";
+import { isPrivateAuxTab, isTrackedFormPage } from "../tabs/helper-tabs";
 import { openSendForPress } from "../sends/open-send";
 import { saveAfterPress } from "../sends/after-press";
 import { capturePreActionSnapshot } from "../sends/pre-press-snapshots";
-import { observe, readPage } from "../page/observe";
-import { describeView } from "../page/describe-view";
-import { saveProgress } from "../page/save-progress";
+import { observe, readPage } from "../observing/observe";
+import { describeView } from "../observing/describe-view";
+import { saveProgress } from "../observing/save-progress";
 import { readHandedOptions } from "../needs-you/handed-controls";
 import { finish } from "../needs-you/finish-run";
 import { finishApplication } from "../needs-you/finish-application";
@@ -40,7 +36,8 @@ import {
 import { sendApplication } from "../sends/send-application";
 import { readLatestSelectResult } from "../run/run-config";
 import { storeContextPart } from "../run/run-records";
-import { applyStepShape } from "../page/page-changes";
+import { applyStepShape } from "../../page/page-changes";
+import { auxiliaryTab } from "../../page/page-view";
 
 export async function runProposal(
   run: ApplyRun,
@@ -75,13 +72,13 @@ export async function runProposal(
     includePage,
   });
   if (repeated) return repeated;
-  if (!auxiliaryTab(run, before) && proposal.tool === "navigate") {
+  if (!auxiliaryTab(before) && proposal.tool === "navigate") {
     run.lastClosedAuxPreActionSnapshot = null;
   }
   if (proposal.tool === "click" || proposal.tool === "follow_link") {
     capturePreActionSnapshot(run, before);
   }
-  if (!auxiliaryTab(run, before) && "ref" in proposal && proposal.ref)
+  if (!auxiliaryTab(before) && "ref" in proposal && proposal.ref)
     run.receipts.wrote(before, proposal.ref);
   run.latestSelectResult = null;
   // Single tool calls and fill_fields entries both run here, so the
@@ -148,7 +145,7 @@ export async function runProposal(
   let content: string;
   switch (outcome.kind) {
     case "filled": {
-      const activeAux = auxiliaryTab(run, before);
+      const activeAux = auxiliaryTab(before);
       if (activeAux && isPrivateAuxTab(run, before, activeAux.id)) {
         observe(run, outcome.observation);
         content =
@@ -183,8 +180,8 @@ export async function runProposal(
       content = outcome.note;
       if (
         !leftBrowsingPage &&
-        !auxiliaryTab(run, before) &&
-        !auxiliaryTab(run, outcome.observation) &&
+        !auxiliaryTab(before) &&
+        !auxiliaryTab(outcome.observation) &&
         (proposal.tool === "click" ||
           proposal.tool === "follow_link" ||
           proposal.tool === "navigate") &&

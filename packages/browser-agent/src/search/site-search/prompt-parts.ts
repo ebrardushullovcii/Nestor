@@ -1,9 +1,9 @@
 import { candidateZoneOffsets } from "@nestor/core";
-import type { AgentConfig } from "../../types";
+import type { AgentConfig } from "../../agent/types";
 import {
   workEligibilityForModel,
   candidateEligibility,
-} from "../shared/person-eligibility";
+} from "../../agent/person-eligibility";
 
 /**
  * What the search agent and the source-check agent are told.

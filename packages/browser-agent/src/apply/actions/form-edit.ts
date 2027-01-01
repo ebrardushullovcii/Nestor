@@ -3,16 +3,14 @@ import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
 } from "../form-state/step-receipts";
-import type { ApplyFormObservation, ApplyProposal } from "../types";
+import type { ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
-import {
-  getOrCreateAuxTabForm,
-  auxiliaryTab,
-  isPrivateAuxTab,
-} from "../tabs/helper-tabs";
-import { pressControls, isSameForm } from "../sends/verification-form";
+import { getOrCreateAuxTabForm, isPrivateAuxTab } from "../tabs/helper-tabs";
 import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { pressControls, isSameForm } from "../sends/send-evidence";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** A fresh edit belongs to the current form; a refused one keeps the answer the site showed last. */
 export function noteFormEdit(
@@ -58,7 +56,7 @@ export function noteFormEdit(
   // A fresh edit belongs to the current form, even while a previous
   // press is still open in the ledger.
   if (outcome.kind === "attached") {
-    const activeAux = auxiliaryTab(run, before);
+    const activeAux = auxiliaryTab(before);
     if (!activeAux) {
       run.sendingForm = null;
       run.lastPrimaryPreActionSnapshot = null;
@@ -71,7 +69,7 @@ export function noteFormEdit(
     proposal.tool === "type" &&
     proposal.text.trim()
   ) {
-    const activeAux = auxiliaryTab(run, before);
+    const activeAux = auxiliaryTab(before);
     if (!activeAux || !isPrivateAuxTab(run, before, activeAux.id)) {
       const targetBucket = activeAux
         ? getOrCreateAuxTabForm(run, activeAux.id)
@@ -139,18 +137,16 @@ export function forgetBrowsedPage(
   // would carry directory defaults and filter edits into the send receipt.
   const action =
     proposal.tool === "click"
-      ? pressControls(run, before).find(
-          (control) => control.ref === proposal.ref,
-        )
+      ? pressControls(before).find((control) => control.ref === proposal.ref)
       : undefined;
   const formAction =
     action &&
     (action.formIndex !== undefined || action.scopeKey) &&
-    before.controls.some((control) => isSameForm(run, control, action));
+    before.controls.some((control) => isSameForm(control, action));
   const leftBrowsingPage =
     outcome.kind === "moved" &&
-    !auxiliaryTab(run, before) &&
-    !auxiliaryTab(run, outcome.observation) &&
+    !auxiliaryTab(before) &&
+    !auxiliaryTab(outcome.observation) &&
     !run.sendingForm &&
     !outcome.openSendPress &&
     !thenContinue &&

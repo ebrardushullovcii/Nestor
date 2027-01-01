@@ -3,7 +3,6 @@ import {
   HTML5_C1_REPLACEMENTS,
   HTML5_NAMED_ENTITIES,
 } from "./html-entity-tables";
-import { htmlToPlainText } from "./html-to-text";
 
 // Emoji and pictographs a board prints inside a scraped field: a colour
 // location pin before the place, a sparkle before the role, a flag beside a
@@ -38,7 +37,7 @@ export function stripPictographGlyphs<T extends string | null | undefined>(
 // Structured-data descriptions arrive as HTML on some boards ("<strong>Job
 // Title<br></strong>Regional Manager"). Stored text must be plain so every
 // screen reads it the same way.
-const HTML_MARKUP_PATTERN = /<\/?[a-z][^>]*>/i;
+export const HTML_MARKUP_PATTERN = /<\/?[a-z][^>]*>/i;
 
 // Characters that carry no text: the replacement glyph a broken byte leaves
 // behind (written out by some boards as the literal entity "&#65533;"), the
@@ -56,31 +55,12 @@ const UNDECODABLE_TEXT_PATTERN =
  * so "Sales Development Representative Attribut<U+FFFD>" reads as a title rather
  * than as a decoding accident.
  */
-function dropUndecodableCharacters(value: string): string {
+export function dropUndecodableCharacters(value: string): string {
   return value
     .replace(UNDECODABLE_TEXT_PATTERN, "")
     .replace(/[ \t]{2,}/gu, " ")
     .replace(/^[\s,;:•·|–—-]+/u, "")
     .replace(/[\s,;:•·|–—-]+$/u, "");
-}
-
-/**
- * The text to store for one listing field: markup stripped, HTML entities
- * decoded and undecodable characters dropped, so an employer written
- * "Rose, Klein &amp; Marias" is stored — and read back on every screen — as
- * "Rose, Klein & Marias", and no replacement glyph ever reaches a title.
- */
-export function normalizeListingText<T extends string | null | undefined>(
-  value: T,
-): T {
-  if (typeof value !== "string") return value;
-  const decoded = HTML_MARKUP_PATTERN.test(value)
-    ? htmlToPlainText(value)
-    : decodeHtmlEntities(value);
-  const normalized = dropUndecodableCharacters(decoded);
-  // Required listing fields must stay non-empty: keep the original text rather
-  // than normalizing a value away entirely.
-  return (normalized.trim().length > 0 ? normalized : value) as T;
 }
 
 const ENTITY_PATTERN = /&(?:#x[0-9a-f]+|#\d+|[a-z]+);/iu;
@@ -252,5 +232,40 @@ export function decodeHtmlEntitiesSinglePass(text: string): string {
   }
   if (cursor === 0) return text;
   if (cursor < len) out += text.slice(cursor);
+  return out;
+}
+
+export function normalizePlainText(value: string): string {
+  const len = value.length;
+  if (len === 0) return "";
+  let out = "";
+  let blankLines = 0;
+  let pos = 0;
+  while (pos <= len) {
+    const nl = value.indexOf("\n", pos);
+    const end = nl === -1 ? len : nl;
+    let line = value.slice(pos, end).trim();
+    if (line.length > 0) {
+      if (line.indexOf("\u00a0") !== -1) {
+        line = line.replace(/\u00a0/gu, " ").trim();
+      }
+      if (line.length > 0) {
+        if (line.indexOf("\t") !== -1 || line.indexOf("  ") !== -1) {
+          line = line.replace(/[ \t]+/gu, " ");
+        }
+        if (out.length > 0) {
+          out += blankLines > 0 ? "\n\n" : "\n";
+        }
+        out += line;
+        blankLines = 0;
+      } else if (out.length > 0) {
+        blankLines++;
+      }
+    } else if (out.length > 0) {
+      blankLines++;
+    }
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
   return out;
 }

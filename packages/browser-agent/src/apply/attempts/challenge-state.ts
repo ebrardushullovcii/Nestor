@@ -6,7 +6,6 @@ import {
 } from "./attempt-history";
 import type { SubmissionActionRequest } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import type { ApplyFormObservation } from "../types";
 import type { ClassifiedChallengeRequest } from "./challenge-requests";
 import {
   MAX_PAGE_SIGNALS,
@@ -20,6 +19,7 @@ import {
   extractDomChallengeFrames,
   extractBlockedAuthControls,
 } from "./challenge-page";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 interface ScreenChallengeState {
   screen: string;

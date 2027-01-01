@@ -6,7 +6,10 @@ import {
   traceApplyLifecycle,
 } from "@nestor/core/run-trace";
 import { z } from "zod";
-import type { ApplyFormObservation, ApplyPageHands } from "../types";
+import type {
+  ApplyFormObservation,
+  ApplyPageHands,
+} from "../../page/page-types";
 
 export function traceApplyVault(
   hands: ApplyPageHands,

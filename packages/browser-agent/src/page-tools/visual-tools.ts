@@ -9,10 +9,10 @@ import {
   type BrowserPageImage,
   type BrowserPointerInput,
 } from "@nestor/contracts";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
-import { describeObservation } from "../apply/page/page-changes";
+import { describeObservation } from "../page/page-changes";
+import type { ApplyFormObservation, ApplyPageHands } from "../page/page-types";
 
-export interface VisualPageToolHooks {
+interface VisualPageToolHooks {
   onScreenshot?: (
     input: { frame?: string | undefined },
     image: BrowserPageImage,

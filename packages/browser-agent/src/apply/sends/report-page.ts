@@ -1,11 +1,8 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
-import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import {
-  auxiliaryTab,
-  isPromotableEmployerAuxTab,
-  parseHttpUrl,
-} from "../tabs/helper-tabs";
+import { isPromotableEmployerAuxTab, parseHttpUrl } from "../tabs/helper-tabs";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function safeSendReportPageUrl(
   run: ApplyRun,
@@ -29,11 +26,11 @@ export function safeSendReportPageUrl(
     return preCloseSafePageUrl;
   }
   if (observation) {
-    const activeAux = auxiliaryTab(run, observation);
+    const activeAux = auxiliaryTab(observation);
     if (
       (!activeAux ||
         isPromotableEmployerAuxTab(run, observation, activeAux.id)) &&
-      parseHttpUrl(run, observation.url) &&
+      parseHttpUrl(observation.url) &&
       !isVerificationMailboxUrl(observation.url)
     ) {
       return observation.url;
@@ -42,7 +39,7 @@ export function safeSendReportPageUrl(
   const primaryUrl = run.primaryObservation?.url ?? null;
   if (
     primaryUrl &&
-    parseHttpUrl(run, primaryUrl) &&
+    parseHttpUrl(primaryUrl) &&
     !isVerificationMailboxUrl(primaryUrl)
   ) {
     return primaryUrl;

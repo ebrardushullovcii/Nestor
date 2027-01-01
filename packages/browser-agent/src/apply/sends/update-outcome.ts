@@ -3,13 +3,12 @@ import { redactVerificationText } from "@nestor/core/run-trace";
 import { aggregateSendOutcome } from "./send-outcome-state";
 import { evictAuxiliaryTabAttachments } from "../tabs/tab-attachments";
 import type { ApplyRun } from "../run/apply-run";
-import { auxiliaryTab } from "../tabs/helper-tabs";
 import { reconcileAttachments } from "../attachments/run-attachments";
 import {
   verificationControl,
   restoreVerificationPress,
 } from "./verification-form";
-import { saveProgress } from "../page/save-progress";
+import { saveProgress } from "../observing/save-progress";
 import { reconcileReview } from "../form-state/review-answers";
 import { clearChallenges } from "../attempts/challenge-state";
 import { clearStalls } from "../attempts/stall-state";
@@ -18,6 +17,7 @@ import {
   clearDeferredPostSendInvalidations,
   flushDeferredPostSendInvalidations,
 } from "../attachments/upload-invalidations";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function updateSendOutcome(
   run: ApplyRun,
@@ -39,7 +39,7 @@ export function updateSendOutcome(
     run.primaryObservation &&
     !run.pressedSends.has(id)
   ) {
-    const code = verificationControl(run, run.primaryObservation);
+    const code = verificationControl(run.primaryObservation);
     if (code)
       restoreVerificationPress(
         run,
@@ -103,7 +103,7 @@ export function updateSendOutcome(
         run.auxiliaryTabForms.has(failedAuxTabId) &&
         run.page?.tabs?.some((tab) => tab.id === failedAuxTabId),
       );
-      if (run.page && auxiliaryTab(run, run.page)?.id === failedAuxTabId) {
+      if (run.page && auxiliaryTab(run.page)?.id === failedAuxTabId) {
         reconcileAttachments(run, run.page, {
           suppressAuxPostSendInvalidation: true,
         });

@@ -37,3 +37,18 @@ export const refuse = (error: string): ApplyProposalParse => ({
   ok: false,
   error,
 });
+
+/** Same shape the discovery tools hand the model, so one client serves both. */
+export interface ApplyToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: "object";
+      properties: Record<string, unknown>;
+      required?: string[];
+      additionalProperties?: boolean;
+    };
+  };
+}

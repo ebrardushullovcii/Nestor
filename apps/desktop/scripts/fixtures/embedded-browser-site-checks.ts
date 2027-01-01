@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { app, BrowserWindow, webContents } from "electron";
 import { getEmbeddedBrowser } from "../../src/main/services/browser/embedded-browser";
 import { createPlaywrightApplyPageMechanics } from "@nestor/browser-runtime";
-import { createApplyPageHands } from "../../../../packages/browser-agent/src/apply/page-hands";
+import { createApplyPageHands } from "../../../../packages/browser-agent/src/page/page-hands";
 import { createPageTools } from "../../../../packages/browser-agent/src/page-tools/page-tools";
 
 // https://developers.cloudflare.com/turnstile/troubleshooting/testing/

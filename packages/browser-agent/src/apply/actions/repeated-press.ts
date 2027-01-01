@@ -1,14 +1,12 @@
 import type { AgentLoopToolOutcome } from "@nestor/agent-runtime";
-import type { ApplyFormObservation, ApplyProposal } from "../types";
+import type { ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { auxiliaryTab } from "../tabs/helper-tabs";
-import {
-  pressControls,
-  isSameForm,
-  verificationControl,
-} from "../sends/verification-form";
+import { verificationControl } from "../sends/verification-form";
 import { openSendForPress } from "../sends/open-send";
-import { describeView } from "../page/describe-view";
+import { describeView } from "../observing/describe-view";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { pressControls, isSameForm } from "../sends/send-evidence";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** A press that would repeat a send, or that a check-only run may not make, is answered instead of made. */
 export function refuseRepeatedPress(
@@ -47,17 +45,13 @@ export function refuseRepeatedPress(
       kind: "ok",
       content: `This tool call already belongs to sendCallId=${usedClick}. Inspect the page and record its outcome on that sendCallId.\n\n${describeView(run, before)}`,
     };
-  if (
-    run.receiptOnly &&
-    proposal.tool === "click" &&
-    !auxiliaryTab(run, before)
-  ) {
-    const code = verificationControl(run, before);
-    const clicked = pressControls(run, before).find(
+  if (run.receiptOnly && proposal.tool === "click" && !auxiliaryTab(before)) {
+    const code = verificationControl(before);
+    const clicked = pressControls(before).find(
       (entry) => entry.ref === proposal.ref,
     );
     const isVerificationFormAction =
-      Boolean(code && clicked && isSameForm(run, clicked, code)) &&
+      Boolean(code && clicked && isSameForm(clicked, code)) &&
       [...before.actions, ...before.clickables].some(
         (action) => action.ref === proposal.ref,
       );

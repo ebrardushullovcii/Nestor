@@ -170,29 +170,6 @@ export function segmentHasNegativeContext(
   return false;
 }
 
-export function textShowsFilePositively(
-  text: string,
-  pattern: RegExp,
-  options?: { excludeInProgress?: boolean },
-): boolean {
-  if (!text || !pattern.test(text)) return false;
-  const segments = splitTextSegments(text);
-  const matchesTarget = (candidate: string) => pattern.test(candidate);
-  for (let index = 0; index < segments.length; index += 1) {
-    const segment = segments[index];
-    if (!segment || !pattern.test(segment)) continue;
-    if (
-      !segmentHasNegativeContext(segments, index, {
-        ...(options?.excludeInProgress ? { excludeInProgress: true } : {}),
-        matchesTarget,
-      })
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function textShowsFileNamePositively(
   text: string,
   fileName: string,

@@ -19,9 +19,7 @@ import {
 } from "../tools/fill-fields-tool";
 
 /** Runs the entries in order, then says how the page took them. */
-export async function fillFields(
-  batch: FillBatch,
-): Promise<AgentLoopToolOutcome> {
+async function fillFields(batch: FillBatch): Promise<AgentLoopToolOutcome> {
   const { run, request, failedEntries } = batch;
   for (const [index, entry] of batch.steps.entries()) {
     const ended = await fillEntry(batch, index, entry);

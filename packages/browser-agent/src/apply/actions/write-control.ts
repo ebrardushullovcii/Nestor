@@ -10,12 +10,7 @@ import {
 } from "@nestor/contracts";
 import { provideApplicationLetter } from "../documents/application-letter";
 import { questionPrompt } from "../form-state/question-text";
-import type {
-  ApplyAnswer,
-  ApplyDocument,
-  ApplyFormControl,
-  ApplyProposal,
-} from "../types";
+import type { ApplyAnswer, ApplyDocument, ApplyProposal } from "../types";
 import { citedStoredSource } from "../answers/cited-source";
 import {
   pickerRunOptions,
@@ -29,6 +24,7 @@ import {
   readBackFilledValue,
   writeFacts,
 } from "./write-facts";
+import type { ApplyFormControl } from "../../page/page-types";
 
 type WriteProposal = Extract<
   ApplyProposal,

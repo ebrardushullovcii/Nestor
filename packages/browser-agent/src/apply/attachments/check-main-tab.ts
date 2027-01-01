@@ -1,6 +1,5 @@
 import type { ApplicationUploadInvalidation } from "@nestor/contracts";
 import { questionPrompt } from "../form-state/question-text";
-import type { ApplyFormControl } from "../types";
 import {
   confirmAttached,
   holdsOtherFile,
@@ -24,6 +23,7 @@ import { keepsEarlierFile } from "./replaced-uploads";
 import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 import { isFileNameVisiblyPresentOnForm } from "./files-on-page";
 import type { ObservedAttachmentLifecycle } from "./upload-state";
+import type { ApplyFormControl } from "../../page/page-types";
 
 /** One upload of the main tab, and where it stands on the page right now. */
 interface MainTabUpload {

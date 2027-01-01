@@ -11,7 +11,7 @@ import { createApplyTools } from "./tools/create-apply-tools";
 import { runApplyConversation } from "./conversation/run-conversation";
 import { buildApplyResult } from "./result/build-result";
 import { traceInterruptedRun, closeRunPages } from "./run/close-run";
-import { readOpeningPage } from "./page/describe-view";
+import { readOpeningPage } from "./observing/describe-view";
 import { collectObservedEmployerUrls } from "./tabs/employer-tabs";
 
 export async function runApplyAgent(

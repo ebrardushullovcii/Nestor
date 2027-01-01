@@ -9,14 +9,15 @@ import {
   redactVerificationData,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import type { ApplyAgentResult, ApplyFormObservation } from "../types";
+import type { ApplyAgentResult } from "../types";
 import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
+import { resetAuxiliaryTabFormForRouteChange } from "./tab-form";
+import { sanitizeUploadPageUrl } from "./tab-upload-state";
+import type { ApplyFormObservation } from "../../page/page-types";
 import {
   type AuxiliaryTabFormState,
   createAuxiliaryTabFormState,
-  resetAuxiliaryTabFormForRouteChange,
-} from "./tab-form";
-import { sanitizeUploadPageUrl } from "./tab-upload-state";
+} from "./review-form";
 
 export interface OwnBrowserAuxiliaryHandoffSnapshot {
   tabId: string;
@@ -130,7 +131,7 @@ export function mergeOwnBrowserFilled(input: {
   return [...merged.values()];
 }
 
-export function selectOwnBrowserAuxiliaryTab(input: {
+function selectOwnBrowserAuxiliaryTab(input: {
   before: ApplyFormObservation;
   isPrivateTab: (observation: ApplyFormObservation, tabId: string) => boolean;
   isEmployerBoundTab: (

@@ -13,7 +13,6 @@ import { readJsonPointer } from "./page-api-response";
 import { summarizeObservedPageDates } from "../shared/observed-dates";
 import type { SearchRun } from "./search-run";
 import {
-  jobKey,
   addsDateEvidence,
   mergePostingDates,
   keep,
@@ -23,6 +22,7 @@ import {
 } from "./run-records";
 import { configuredRecencyWindowDays } from "./first-page";
 import { deferredSchema } from "./extract-page-jobs";
+import { jobKey } from "../shared/known-postings";
 
 export const postingTextListProperty = {
   type: "array",

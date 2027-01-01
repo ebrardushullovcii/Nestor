@@ -8,7 +8,11 @@ import {
   DeferredDiscoveryWorkSchema,
   EmployerPageLocationQuoteSchema,
 } from "@nestor/contracts";
-import { emptyKnownViewCounts, postingUrlKey } from "../shared/known-postings";
+import {
+  emptyKnownViewCounts,
+  postingUrlKey,
+  jobKey,
+} from "../shared/known-postings";
 import {
   buildKnownExtractionNotes,
   filterStructuredKnownItemsForExtraction,
@@ -16,7 +20,6 @@ import {
 import { summarizeObservedPageDates } from "../shared/observed-dates";
 import type { SearchRun } from "./search-run";
 import {
-  jobKey,
   asStringList,
   recordListingRead,
   emit,
@@ -24,24 +27,21 @@ import {
   describeSave,
 } from "./run-records";
 import { configuredRecencyWindowDays } from "./first-page";
-import {
-  type PageRejections,
-  type PageSaveRequest,
-  PageSave,
-  flushStreamingCheckpoints,
-  readPagePostings,
-} from "./page-read";
+import { flushStreamingCheckpoints, readPagePostings } from "./page-read";
 import {
   ingestExtracted,
   recordRequestedRejection,
   setKnownPostingsAside,
+  type PageRejections,
+  type PageSaveRequest,
+  PageSave,
 } from "./page-save";
 import { buildExtractionSelectionContext } from "./selection-context";
 
 export const deferredSchema = z.array(DeferredDiscoveryWorkSchema).optional();
 
 /** The listings the model ruled out. A malformed or repeated one is set aside and reported. */
-export function readPageRejections(
+function readPageRejections(
   run: SearchRun,
   input: {
     args: Record<string, unknown>;
@@ -96,7 +96,7 @@ export function readPageRejections(
 }
 
 /** Listings that are already saved are left out before the page is read. */
-export async function leaveOutKnownListings(
+async function leaveOutKnownListings(
   run: SearchRun,
   input: {
     pageType: "job_detail" | "search_results";
@@ -226,7 +226,7 @@ export async function extractPageJobs(
 }
 
 /** What the model reads back after a page read. */
-export function describePageSave(
+function describePageSave(
   page: PageSave,
   input: {
     savedListingsSkipped: number;

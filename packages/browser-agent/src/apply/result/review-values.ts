@@ -43,7 +43,7 @@ export function finalReviewFilled(
     postSendClearedLabels: run.postSendClearedLabels,
     isSafeValue: (entry) => isSafeReviewEntry(run, entry),
     filterOrigin:
-      (parseHttpUrl(run, run.primaryObservation?.url)
+      (parseHttpUrl(run.primaryObservation?.url)
         ? run.primaryObservation?.origin
         : run.lastSafePrimaryObservation?.origin) ??
       run.primaryObservation?.origin ??

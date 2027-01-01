@@ -5,8 +5,7 @@ import type {
 import { parseToolArguments } from "@nestor/agent-runtime";
 import { BrowserScreenshotInputSchema } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import { describeObservation } from "../apply/page/page-changes";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
+import { describeObservation } from "../page/page-changes";
 import { createKeyboardTools } from "../page-tools/keyboard-tools";
 import {
   asNonBlank,
@@ -21,6 +20,7 @@ import {
   ReadOnlyPage,
   typeTool,
 } from "./read-only-page";
+import type { ApplyFormObservation, ApplyPageHands } from "../page/page-types";
 
 export function describeBoardPage(page: ApplyFormObservation): string {
   const safeUrl = (raw: string | null | undefined): string =>

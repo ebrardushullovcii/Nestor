@@ -1,10 +1,13 @@
-import { controlValueFingerprint } from "./field-answers";
+import { controlValueFingerprint } from "../../page/field-answers";
 import { questionPrompt } from "./question-text";
-import type { ApplyFormControl, ApplyFormObservation } from "../types";
-import type { FieldWriteChange } from "../page/page-changes";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import type { FieldWriteChange } from "../../page/describe-fields";
 
 /** What a field shows, in words, from its committed value; "" when empty. */
-export function shownFieldValue(control: ApplyFormControl): string {
+function shownFieldValue(control: ApplyFormControl): string {
   const fp = controlValueFingerprint(control);
   if (!fp) return "";
   if (fp === "checked") return "ticked";

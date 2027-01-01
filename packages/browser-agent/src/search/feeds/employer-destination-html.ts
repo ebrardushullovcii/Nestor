@@ -17,7 +17,7 @@ import {
 } from "./feed-values";
 
 /** Bounded idle timeout for reading external non-API employer destination HTML during Search. */
-export const EMPLOYER_DESTINATION_HTML_TIMEOUT_MS = 8_000;
+const EMPLOYER_DESTINATION_HTML_TIMEOUT_MS = 8_000;
 
 export interface EmployerDestinationHtmlPosting {
   requestedUrl: string;
@@ -58,7 +58,7 @@ export interface EmployerDestinationHtmlHints {
   isGenericUrl?: (candidateUrl: string) => boolean;
 }
 
-export interface EmployerDestinationHtmlDeps {
+interface EmployerDestinationHtmlDeps {
   atsProviderForUrl(url: string): string | null;
   hasStructuredAtsPostingAdapter(url: string): boolean;
   isProviderBrandName(value: string): boolean;

@@ -2,22 +2,22 @@ import { redactVerificationText } from "@nestor/core/run-trace";
 import { buildAuxiliarySendPrePressSnapshot } from "../tabs/tab-attachments";
 import { buildEmployerAuxiliaryPrePressSnapshot } from "./employer-auxiliary-send";
 import type {
-  ApplyFormControl,
-  ApplyFormObservation,
   ApplyProposal,
   ApplyAttachedDocument,
   ApplyFilledControl,
 } from "../types";
 import type { PressControl } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
-import {
-  isPrivateReviewValue,
-  isSafeReviewEntry,
-} from "../form-state/review-answers";
+import { isSafeReviewEntry } from "../form-state/review-answers";
+import { isPrivateReviewValue } from "./send-outcome-state";
 import { fieldKeyFor } from "../form-state/field-keys";
 import { primaryCandidateUrls, auxiliaryPrivacy } from "../tabs/helper-tabs";
 import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
-import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import type { AuxiliaryTabFormState } from "../tabs/review-form";
 
 /** What the form held right before the press, as the send ledger keeps it. */
 export function buildSendSnapshots(

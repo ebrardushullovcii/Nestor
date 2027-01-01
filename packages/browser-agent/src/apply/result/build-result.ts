@@ -9,7 +9,7 @@ import { resolveFinalAttachmentReceipt } from "../attachments/attachment-receipt
 import { sanitizeSiteQuotaReached } from "../attachments/post-verification-attachments";
 import type { ApplyAgentResult } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { isPrivateReviewValue } from "../form-state/review-answers";
+import { isPrivateReviewValue } from "../sends/send-outcome-state";
 import { parseHttpUrl } from "../tabs/helper-tabs";
 import { currentScreenResets } from "../attachments/run-attachments";
 import { sendOutcomeBuckets } from "../sends/send-facts";
@@ -78,10 +78,7 @@ export async function buildApplyResult(
       }
     : undefined;
   const latestPrimaryObservation = run.primaryObservation;
-  const safePrimaryObservation = parseHttpUrl(
-    run,
-    latestPrimaryObservation?.url,
-  )
+  const safePrimaryObservation = parseHttpUrl(latestPrimaryObservation?.url)
     ? latestPrimaryObservation
     : run.lastSafePrimaryObservation;
   const sanitizedSiteQuotaReached = sanitizeSiteQuotaReached({

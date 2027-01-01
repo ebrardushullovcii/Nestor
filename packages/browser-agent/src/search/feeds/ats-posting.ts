@@ -170,7 +170,7 @@ export async function probeAtsPostingDetail(
  * Returns null cleanly on unsupported URLs, HTTP 404/errors, non-JSON HTML,
  * or incomplete payloads so callers can fall back to the browser.
  */
-export async function readAtsPostingDetail(
+async function readAtsPostingDetail(
   input: ListingSearchReader,
   url: string,
   hints?: { companyHint?: string },

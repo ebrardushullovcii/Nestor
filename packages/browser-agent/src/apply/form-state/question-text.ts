@@ -2,8 +2,11 @@ import {
   normalizeFormQuestionPrompt,
   cleanFormQuestionPrompt,
 } from "@nestor/contracts";
-import { normalizeSignal } from "../page/control-classification";
-import type { ApplyFormControl, ApplyFormObservation } from "../types";
+import { normalizeSignal } from "../../page/control-classification";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 /** The field's own label, for binding a short review card to a live control.
  * Permission and saved-answer checks must use questionPrompt's full context. */

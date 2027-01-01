@@ -5,8 +5,6 @@ import {
 import type {
   ApplyAgentResult,
   ApplyDocument,
-  ApplyFormControl,
-  ApplyFormObservation,
   PriorUploadReceipt,
 } from "../types";
 import {
@@ -18,12 +16,16 @@ import {
   uploadedFrom,
 } from "./tracked-attachment";
 import { isRejectedInObservationUploads } from "./upload-invalidations";
-import { textShowsFileNamePositively } from "./file-names-in-text";
+import { textShowsFileNamePositively } from "../../page/file-names-in-text";
 import { isFileNameVisiblyPresentOnForm } from "./files-on-page";
 import {
   observedAttachmentLifecycle,
   type SameNameReplacementBaseline,
 } from "./upload-state";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 export function buildSameNameReplacementBaseline(input: {
   before: ApplyFormObservation;

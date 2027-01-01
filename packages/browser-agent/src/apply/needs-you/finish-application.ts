@@ -9,11 +9,10 @@ import { captureOwnBrowserAuxiliaryHandoff } from "../tabs/own-browser-handoff";
 import type { EmployerAuxiliaryPrePressResult } from "../sends/employer-auxiliary-send";
 import type { PrimaryOutOfBandPrePress } from "../sends/pre-action-snapshots";
 import { executeApplyProposal } from "../actions/execute-proposal";
-import type { ApplyFormObservation, ApplyProposal } from "../types";
+import type { ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { isSafeReviewEntry } from "../form-state/review-answers";
 import {
-  auxiliaryTab,
   isPrivateAuxTab,
   isPromotableEmployerAuxTab,
 } from "../tabs/helper-tabs";
@@ -23,11 +22,13 @@ import {
   resolveOutOfBandPrimarySnapshot,
 } from "../sends/pre-press-snapshots";
 import { reportFinishedSend } from "../sends/report-finished-send";
-import { saveProgress } from "../page/save-progress";
+import { saveProgress } from "../observing/save-progress";
 import { readHandedOptions } from "./handed-controls";
 import { finish } from "./finish-run";
 import { storeContextPart } from "../run/run-records";
-import { readPage } from "../page/observe";
+import { readPage } from "../observing/observe";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** The model says it is done: record what it reports, close helper tabs and end the run. */
 export async function finishApplication(
@@ -61,7 +62,7 @@ export async function finishApplication(
       proposal.employerPageLocation.pageUrl,
     )?.origin;
     if (identifiedOrigin) {
-      const activeAux = auxiliaryTab(run, before);
+      const activeAux = auxiliaryTab(before);
       if (
         activeAux &&
         !isPrivateAuxTab(run, before, activeAux.id) &&
@@ -73,7 +74,7 @@ export async function finishApplication(
   }
   // Keep field refs on the page that supplied them. Mailbox steps still
   // return to the bound application before resolving the handoff.
-  const popup = auxiliaryTab(run, before);
+  const popup = auxiliaryTab(before);
   const handoffPopup =
     before &&
     popup &&
@@ -111,7 +112,7 @@ export async function finishApplication(
   }
   const preCloseObservation = before;
   const preCloseActiveAux = preCloseObservation
-    ? auxiliaryTab(run, preCloseObservation)
+    ? auxiliaryTab(preCloseObservation)
     : undefined;
   const preCloseSafePageUrl =
     preCloseObservation &&
@@ -195,7 +196,7 @@ export async function finishApplication(
     } catch (error) {
       proposalSignal.throwIfAborted();
       const primaryFallback =
-        run.primaryObservation && !auxiliaryTab(run, run.primaryObservation)
+        run.primaryObservation && !auxiliaryTab(run.primaryObservation)
           ? run.primaryObservation
           : null;
       run.page = primaryFallback;

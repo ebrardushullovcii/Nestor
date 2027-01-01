@@ -8,13 +8,13 @@ import {
   formatBoundedOptionList,
   LARGE_PICKER_OPTION_LIMIT,
   type BoundedPickerOptionsInput,
-} from "../page/picker-options";
-import { observedCommittedCallingCode } from "../answers/phone-answer";
+} from "../../page/picker-options";
+import type { ApplyProposal } from "../types";
 import type {
   ApplyFormControl,
   ApplyFormObservation,
-  ApplyProposal,
-} from "../types";
+} from "../../page/page-types";
+import { observedCommittedCallingCode } from "../../page/phone-codes";
 
 /** Browser facts describe the result; they do not approve or veto the action. */
 export function writeFacts(

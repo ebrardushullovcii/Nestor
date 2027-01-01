@@ -4,7 +4,6 @@ import type {
   SubmissionActionRequest,
 } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import type { ApplyFormObservation } from "../types";
 import type { InteractionLoopLedger } from "./stall-state";
 import {
   createEmptyState,
@@ -24,6 +23,7 @@ import {
   normalizeTrackableUrl,
   formProgressFingerprint,
 } from "./stall-page";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export function noteStallSubmit(
   ledger: InteractionLoopLedger,

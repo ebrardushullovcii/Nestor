@@ -7,6 +7,7 @@
 const SCREENS = "apps/desktop/src/renderer/src/features/job-finder";
 const CORE = "packages/job-finder/src";
 const SAVED_DATA = "packages/db/src/job-store";
+const BROWSER_AGENT = "packages/browser-agent/src";
 const BROWSER = "packages/browser-runtime/src";
 const BROWSER_WINDOW = "apps/desktop/src/main/services/browser";
 const size = (max) => [
@@ -58,6 +59,16 @@ export const jobFinderLintConfigs = [
       `${BROWSER}/shared/runtime-types.ts`,
       `${BROWSER_WINDOW}/embedded-browser.ts`,
     ],
+    rules: {
+      "max-lines": size(400),
+      "max-lines-per-function": size(300),
+    },
+  },
+  {
+    // The AI at work in a browser. A tool's description and its steps stay
+    // together. The applying types are only data shapes.
+    files: [`${BROWSER_AGENT}/**/*.ts`],
+    ignores: ["**/*.test.ts", `${BROWSER_AGENT}/apply/types.ts`],
     rules: {
       "max-lines": size(400),
       "max-lines-per-function": size(300),

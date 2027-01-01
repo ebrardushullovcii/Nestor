@@ -45,20 +45,6 @@ function splitLongLineIntoClauses(line: string): string[] {
 }
 
 /**
- * True when every line of `text` already appears in `container`, ignoring
- * spacing, punctuation and where the lines break. A body extracted from a
- * page is then a copy of that page's text and adds nothing to it.
- */
-export function textCoveredBy(text: string, container: string): boolean {
-  if (!container.trim()) return false;
-  const haystack = letters(container);
-  return text
-    .split("\n")
-    .map(letters)
-    .every((line) => !line || haystack.includes(line));
-}
-
-/**
  * Return only the lines (or clauses of long single-line blocks) from `text`
  * that do not already appear in `container`, or an empty string when
  * `container` already covers all meaningful content. Preserves exact wording

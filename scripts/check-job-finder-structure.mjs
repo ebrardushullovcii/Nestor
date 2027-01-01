@@ -15,6 +15,7 @@ import {
   sourceFiles,
 } from "./feature-structure.mjs";
 import {
+  BROWSER_AGENT_AREAS,
   BROWSER_RUNTIME_AREAS,
   DESKTOP_BROWSER_AREAS,
   JOB_FINDER_AREA_PARTS,
@@ -118,6 +119,54 @@ const PLACES = [
     typesMayStandAlone: true,
   },
   {
+    root: "packages/browser-agent/src/",
+    areas: BROWSER_AGENT_AREAS,
+    home: "packages/browser-agent/src/",
+    rootFiles: ["index.ts"],
+    // The two biggest jobs, by what the model or the app is doing.
+    subfolders: [
+      "apply/actions",
+      "apply/answers",
+      "apply/attachments",
+      "apply/attempts",
+      "apply/conversation",
+      "apply/documents",
+      "apply/facts",
+      "apply/fill-fields",
+      "apply/form-state",
+      "apply/needs-you",
+      "apply/observing",
+      "apply/prompts",
+      "apply/result",
+      "apply/run",
+      "apply/sends",
+      "apply/tabs",
+      "apply/timing",
+      "apply/tools",
+      "search/collect",
+      "search/feeds",
+      "search/feeds/providers",
+      "search/fit",
+      "search/html",
+      "search/model",
+      "search/paging",
+      "search/read",
+      "search/screen",
+      "search/shared",
+      "search/site-search",
+    ],
+    withTests: true,
+    typesMayStandAlone: true,
+    // Nothing calls these today. They were here before the folders were sorted.
+    notUsedYet: [
+      "browserStepReadyForAgent",
+      "createApplyUserPrompt",
+      "listingInventoryReady",
+      "readStructuredAtsPosting",
+      "requiresSavedNationalityAnswer",
+    ],
+  },
+  {
     root: "apps/desktop/src/main/services/browser/",
     areas: DESKTOP_BROWSER_AREAS,
     home: "apps/desktop/src/main/services/browser/",
@@ -186,7 +235,10 @@ function checkExports(place, file, text, index) {
     ? text.replace(/^export (?=interface|type)/gm, "")
     : text;
   for (const name of declaredExports(checked))
-    if (!index.some((entry) => entry.file !== file && entry.words.has(name)))
+    if (
+      !place.notUsedYet?.includes(name) &&
+      !index.some((entry) => entry.file !== file && entry.words.has(name))
+    )
       problems.push(`${file}: ${name} is exported but nothing else uses it`);
   return problems;
 }

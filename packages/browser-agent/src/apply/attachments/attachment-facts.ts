@@ -1,14 +1,10 @@
 import type { ApplicationAttemptProgress } from "@nestor/contracts";
-import { holdsAnswer } from "../form-state/field-answers";
+import { holdsAnswer } from "../../page/field-answers";
 
 export { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 import { screenKey } from "../form-state/form-replay";
 import { questionPrompt } from "../form-state/question-text";
-import type {
-  ApplyAgentResult,
-  ApplyFormControl,
-  ApplyFormObservation,
-} from "../types";
+import type { ApplyAgentResult } from "../types";
 import {
   type TrackedAttemptedAttachment,
   type LiveUploadStatus,
@@ -17,6 +13,10 @@ import {
   uploadedFrom,
 } from "./tracked-attachment";
 import { observedAttachmentLifecycle } from "./upload-state";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 function originOf(url: string | undefined): string | undefined {
   return url === undefined ? undefined : URL.parse(url)?.origin;

@@ -6,10 +6,10 @@ import {
   formatKnownStatusLabel,
   onlyNewJobs,
   postingUrlKey,
+  jobKey,
 } from "../shared/known-postings";
 import type { SearchRun } from "./search-run";
 import {
-  jobKey,
   mechanicallyPending,
   savedCount,
   keep,

@@ -187,7 +187,7 @@ export function seenCard(
   };
 }
 
-export function verdictOf(screen: TitleScreen, card: ListingCard) {
+function verdictOf(screen: TitleScreen, card: ListingCard) {
   return screen.input.refreshUrls?.includes(card.url) ||
     screen.saved.has(card.url)
     ? undefined

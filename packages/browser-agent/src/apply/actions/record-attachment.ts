@@ -6,16 +6,15 @@ import {
 } from "../attachments/attachment-facts";
 import { buildAuxiliaryAttachmentReceiptMeta } from "../tabs/tab-attachments";
 import type { ApplyExecutionOutcome } from "./execution";
-import type { ApplyFormObservation, ApplyProposal } from "../types";
+import type { ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
 import {
   getOrCreateAuxTabForm,
-  auxiliaryTab,
   isPrivateAuxTab,
   auxiliaryPrivacy,
 } from "../tabs/helper-tabs";
-import { observe } from "../page/observe";
+import { observe } from "../observing/observe";
 import { buildTrackedAttemptedAttachment } from "../attachments/tracked-attachment";
 import {
   buildSameNameReplacementBaseline,
@@ -23,6 +22,8 @@ import {
 } from "../attachments/replaced-uploads";
 import { supersedeAuxiliarySlotOnUpload } from "../tabs/tab-form";
 import { countPositiveNonEditableFileMentionsBySurface } from "../attachments/files-on-page";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** Remember an attached file, and tell the model whether the page shows it. */
 export function recordAttachment(
@@ -53,7 +54,7 @@ export function recordAttachment(
   },
 ) {
   const { before, proposal, outcome } = input;
-  const activeAux = auxiliaryTab(run, before);
+  const activeAux = auxiliaryTab(before);
   const control =
     ("ref" in proposal
       ? before.controls.find((c) => c.ref === proposal.ref)

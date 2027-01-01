@@ -1,8 +1,8 @@
 import type { ModelTokenUsage } from "@nestor/contracts";
 import type { LLMClient } from "../../agent/contracts";
-import type { ApplyPageHands } from "../types";
 import type { ApplyClock } from "./apply-clock";
 import { writeProfile, measureStep } from "./apply-clock";
+import type { ApplyPageHands } from "../../page/page-types";
 
 const messageJsonCharsCache = new WeakMap<
   object,

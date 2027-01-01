@@ -99,7 +99,7 @@ export function createWriteDocumentTool(run: ApplyRun): AgentLoopTool {
       const controls =
         run.page?.controls.filter(
           (control) =>
-            isApplicationLetterOrStatement(run, control) && !control.answered,
+            isApplicationLetterOrStatement(control) && !control.answered,
         ) ?? [];
       const control =
         typeof args.ref === "string"

@@ -2,7 +2,7 @@ import type { ApplyPickerOptions, ApplyWriteResult } from "@nestor/contracts";
 
 /** Inline picker threshold; larger option lists are filtered/bounded with on-demand access. */
 export const LARGE_PICKER_OPTION_LIMIT = 40;
-export const PICKER_OPTIONS_CONTEXT_PART_CHARS = 16_000;
+const PICKER_OPTIONS_CONTEXT_PART_CHARS = 16_000;
 
 export type StoreContextPart = (text: string, pageChars?: number) => string;
 
@@ -12,7 +12,7 @@ export interface ContextPartPointer {
   offset: 0;
 }
 
-export interface BoundedOptionListView {
+interface BoundedOptionListView {
   open: boolean;
   busy: boolean;
   complete: boolean;
@@ -41,7 +41,7 @@ export interface BoundedPickerInspectionView {
   note?: string;
 }
 
-export function normalizePickerOption(value: string): string {
+function normalizePickerOption(value: string): string {
   return value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
 }
 

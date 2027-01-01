@@ -4,7 +4,6 @@ import type {
   ViewportBounds,
 } from "./attempt-history";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import type { ApplyFormObservation } from "../types";
 import {
   sameStep,
   validationErrorsChanged,
@@ -12,6 +11,7 @@ import {
   sameObservationState,
   formProgressFingerprint,
 } from "./stall-page";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export interface EmbeddedFrameStallState {
   url: string | null;
@@ -141,7 +141,7 @@ export class InteractionLoopLedger {
   };
 }
 
-export function createEmptyStreak(
+function createEmptyStreak(
   ledger: InteractionLoopLedger,
   url: string | null,
 ): SameScreenStreakState {
@@ -245,7 +245,7 @@ export function resetStreak(
   }
 }
 
-export function rememberSignature(
+function rememberSignature(
   streak: SameScreenStreakState,
   signature: string | undefined,
 ): void {

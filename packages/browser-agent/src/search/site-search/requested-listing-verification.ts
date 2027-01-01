@@ -1,14 +1,14 @@
 import { z } from "zod";
 import { ListingRejectionCategorySchema } from "@nestor/contracts";
 import { buildSharedEligibilityGuidance } from "@nestor/core";
-import type { AgentConfig } from "../../types";
+import type { AgentConfig } from "../../agent/types";
 import { LISTING_INDEX_GUIDANCE } from "./prompts";
 import { postingUrlKey } from "../shared/known-postings";
 import {
   COUNTRY_SCOPE_GUIDANCE,
   PRE_WRITER_AVAILABILITY,
   preWriterConflictRule,
-} from "../shared/person-eligibility";
+} from "../../agent/person-eligibility";
 import { wherePersonCanWork } from "./prompt-parts";
 
 export const employerLocationQuoteProperty = {
@@ -45,7 +45,7 @@ export const VerificationRejectionCategorySchema = z.enum(
   VERIFICATION_REJECTION_CATEGORIES,
 );
 
-export type ListingRejectionDecision = {
+type ListingRejectionDecision = {
   category: ReturnType<typeof ListingRejectionCategorySchema.parse>;
   reason: string;
   exclusionKind?: "duplicate" | "cooldown" | "language" | undefined;

@@ -6,17 +6,12 @@ import {
 import type { SubmissionActionRequest } from "@nestor/contracts";
 import { collectOwnBrowserAuxiliaryAttachments } from "../tabs/own-browser-handoff";
 import type { EmployerAuxiliaryPrePressResult } from "./employer-auxiliary-send";
-import type {
-  ApplyFormObservation,
-  ApplyAttachedDocument,
-  ApplyFilledControl,
-} from "../types";
+import type { ApplyAttachedDocument, ApplyFilledControl } from "../types";
 import type { PressControl } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
 import { isSafeReviewEntry } from "../form-state/review-answers";
 import {
   getOrCreateAuxTabForm,
-  auxiliaryTab,
   isPrivateAuxTab,
   isTrackedEmployerAuxTab,
   tabScreenKey,
@@ -25,6 +20,8 @@ import {
 import { currentScreenResets } from "../attachments/run-attachments";
 import { updateSendOutcome } from "./update-outcome";
 import { noteStallSubmit } from "../attempts/note-stall-press";
+import type { ApplyFormObservation } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** Keep what was sent, on which page and with what result. */
 export function rememberPress(
@@ -225,7 +222,7 @@ export function tracePress(
   },
 ) {
   const { receipt, prePress, pressFacts, sendCallId } = input;
-  if (receipt.outcome && !auxiliaryTab(run, prePress)) {
+  if (receipt.outcome && !auxiliaryTab(prePress)) {
     const observedRequests = pressFacts?.requests ?? [];
     const submitRequests = observedRequests.filter(
       (request) => request.finalSubmit && !request.sourceAction,
@@ -309,10 +306,8 @@ export function recordSubmitAttempt(
   const { prePress, afterPress, decision, formOrigin, receipt, pressFacts } =
     input;
   noteStallSubmit(run.interactionLoops, {
-    beforeScreen: tabScreenKey(run, prePress),
-    afterScreen: afterPress
-      ? tabScreenKey(run, afterPress)
-      : tabScreenKey(run, prePress),
+    beforeScreen: tabScreenKey(prePress),
+    afterScreen: afterPress ? tabScreenKey(afterPress) : tabScreenKey(prePress),
     before: prePress,
     after: isTrackedFormPage(run, afterPress) ? afterPress : null,
     ref: decision.actionRef,
@@ -325,7 +320,7 @@ export function recordSubmitAttempt(
     browserPressIssued: true,
   });
   noteChallengeRejection(run.challengeAttempts, {
-    screen: tabScreenKey(run, prePress),
+    screen: tabScreenKey(prePress),
     before: prePress,
     after: isTrackedFormPage(run, afterPress) ? afterPress : null,
     label: decision.actionLabel,

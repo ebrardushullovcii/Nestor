@@ -225,3 +225,19 @@ export const DESKTOP_BROWSER_AREAS = {
   "profile-import": ["embedded-browser", "passwords"],
   companion: [],
 };
+
+/**
+ * The AI at work in a browser (`packages/browser-agent/src`): reading a page,
+ * the tools the model gets for it, and the jobs it does with them.
+ */
+export const BROWSER_AGENT_AREAS = {
+  // What a page looks like, and the model's side of a conversation.
+  page: [],
+  agent: ["page"],
+  "page-tools": ["page"],
+  // The jobs: learning a site, finding jobs, applying, reading replies.
+  "site-profile": ["agent", "page", "page-tools"],
+  search: ["agent", "page", "page-tools"],
+  apply: ["agent", "page", "page-tools", "site-profile"],
+  replies: ["agent", "page", "page-tools"],
+};

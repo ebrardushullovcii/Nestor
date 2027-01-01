@@ -2,10 +2,9 @@ import {
   controlValueFingerprint,
   describeControlAnswered,
   holdsAnswer,
-} from "../form-state/field-answers";
-import { observedCommittedCallingCode } from "../answers/phone-answer";
-import type { ApplyFormObservation } from "../types";
-import type { FieldWriteChange } from "./page-changes";
+} from "./field-answers";
+import type { ApplyFormObservation } from "./page-types";
+import { observedCommittedCallingCode } from "./phone-codes";
 
 /** What a field holds now, so the model can see its own answers took. */
 function describeAnswered(
@@ -200,4 +199,10 @@ export function placesOfRepeatedLabels<
     }
   }
   return places;
+}
+
+/** A field that no longer holds the model's last write to it. */
+export interface FieldWriteChange {
+  youSet: string;
+  times: number;
 }

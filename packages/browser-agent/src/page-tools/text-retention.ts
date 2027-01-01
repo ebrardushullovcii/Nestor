@@ -2,14 +2,14 @@ import type {
   ApplyFormControl,
   ApplyFormObservation,
   ApplyPageHands,
-} from "../apply/types";
+} from "../page/page-types";
 
-export const TEXT_RETENTION_MS = 300;
-export const CLEARED_TEXT_ERROR =
+const TEXT_RETENTION_MS = 300;
+const CLEARED_TEXT_ERROR =
   "The field cleared the answer instead of keeping it. Leave it for the person or try a different control once.";
 
 /** Refs alone are not identities: a rerender can assign one to another field. */
-export function textRetentionError(
+function textRetentionError(
   before: ApplyFormObservation,
   after: ApplyFormObservation,
   control: ApplyFormControl,

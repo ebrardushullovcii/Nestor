@@ -1,9 +1,10 @@
 import type { ApplicationUploadInvalidation } from "@nestor/contracts";
-import type { ApplyAgentResult, ApplyFormObservation } from "../types";
+import type { ApplyAgentResult } from "../types";
 import type {
   TrackedAttemptedAttachment,
   RetainedAttachmentSeen,
 } from "./tracked-attachment";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export function flushDeferredPostSendInvalidations(params: {
   auxiliaryTabId?: string | undefined;

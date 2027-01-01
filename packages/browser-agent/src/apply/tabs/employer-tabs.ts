@@ -2,8 +2,9 @@ import {
   isVerificationMailboxUrl,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import type { ApplyAgentResult, ApplyFormObservation } from "../types";
-import type { AuxiliaryTabFormState } from "./tab-form";
+import type { ApplyAgentResult } from "../types";
+import type { ApplyFormObservation } from "../../page/page-types";
+import type { AuxiliaryTabFormState } from "./review-form";
 
 const SESSION_SUBSTEP_PATH_RE =
   /\/apply\/(?:cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm|verify|submit|step(?:[-_/]?\d+)?)(?:\/|$)|\/verify\/?$/iu;
@@ -35,7 +36,7 @@ function isEmailComposeLabel(label: string): boolean {
  * True when a URL looks like a webmail/mailbox surface (either a recognized
  * mailbox host or a custom-domain `/compose`, `/inbox`, `/webmail`, `/owa` route).
  */
-export function isLikelyWebmailUrl(rawUrl: string | null | undefined): boolean {
+function isLikelyWebmailUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false;
   if (isVerificationMailboxUrl(rawUrl)) return true;
   const parsed = URL.parse(rawUrl);
@@ -51,7 +52,7 @@ export function isLikelyWebmailUrl(rawUrl: string | null | undefined): boolean {
  * (e.g. `To`/`Recipients`/`Cc`/`Bcc` or `Subject`/`Add a subject` paired with
  * a message body control, even on an unknown custom-domain webmail host).
  */
-export function isLikelyEmailComposeObservation(
+function isLikelyEmailComposeObservation(
   observation: ApplyFormObservation | null | undefined,
 ): boolean {
   if (!observation) return false;

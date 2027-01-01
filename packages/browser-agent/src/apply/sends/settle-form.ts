@@ -1,25 +1,23 @@
 import { safePageUrl } from "./send-evidence";
 import { carryForwardPostVerificationAttachments } from "../attachments/post-verification-attachments";
-import type {
-  ApplyFormControl,
-  ApplyFormObservation,
-  ApplyAttachedDocument,
-} from "../types";
+import type { ApplyAttachedDocument } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import {
-  isPrivateReviewValue,
-  reconcileReview,
-} from "../form-state/review-answers";
+import { reconcileReview } from "../form-state/review-answers";
+import { isPrivateReviewValue } from "./send-outcome-state";
 import {
   reviewLabel,
   missingChoiceQuestion,
   fieldKeyFor,
 } from "../form-state/field-keys";
 import { reconcileAttachments } from "../attachments/run-attachments";
-import { saveProgress } from "../page/save-progress";
+import { saveProgress } from "../observing/save-progress";
 import { flushDeferredPostSendInvalidations } from "../attachments/upload-invalidations";
 import { reconcileReviewFormBucket } from "../tabs/read-review-form";
-import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import type { AuxiliaryTabFormState } from "../tabs/review-form";
 
 /** Bring what is remembered about the form up to date before a new press. */
 export function settleFormBeforeSend(
@@ -67,8 +65,8 @@ export function settleFormBeforeSend(
         bucket: trackedAuxTabState,
         next: prePress,
         fieldKeyFor: (...args) => fieldKeyFor(run, ...args),
-        reviewLabel: (...args) => reviewLabel(run, ...args),
-        missingChoiceQuestion: (...args) => missingChoiceQuestion(run, ...args),
+        reviewLabel,
+        missingChoiceQuestion,
         isPrivateReviewValue: (...args) => isPrivateReviewValue(run, ...args),
         safePageUrl,
         nowIso: () => run.now().toISOString(),

@@ -13,7 +13,7 @@ const PAY_RULE =
   "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier. When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency (convert between currencies like EUR and USD rather than keeping the same number under a different currency symbol) consistent, and explain the conversion clearly in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.";
 
 /** What to do with a pay field in another currency or unit than the saved figure. */
-export function payCurrencyRule(convertSalaryCurrency: boolean): string {
+function payCurrencyRule(convertSalaryCurrency: boolean): string {
   return convertSalaryCurrency
     ? `Pay currency ("Convert salary currency" is ON): saved figures in the field's currency come first; otherwise for a different currency/unit (USD, GBP, SAR, INR or Lacs per annum), convert the saved figure into the field's currency and period at a current market exchange rate and continue without asking. If unsure of today's rate, look it up once in a second tab, close it and return. Keep tax basis, apply period/unit (Lacs per annum = yearly amount ÷ 100,000), round sensibly, type only the converted figure (never type a foreign-currency string like 'EUR 45,000'), pick the matching band for ranges, and state figure, rate and math in groundedIn (e.g. "Converted from saved €85,000/year at ~1.08 USD/EUR ≈ $91,800/year"). A conversion is never a reason to pause.`
     : `Pay currency (the person's setting "Convert salary currency" is OFF): a tax-basis rule alone (such as converting net to gross in EUR) does not authorize converting into a different currency. A saved answer in one currency (such as EUR) never answers a field explicitly denominated in a different local currency or unit (such as USD, GBP, SAR, INR or Lacs per annum) unless the person saved a figure or explicit currency-conversion rule for that target currency/unit: never type a foreign-currency string like 'EUR 45,000' into an INR/other-currency field and never invent an exchange rate. Leave the field blank and ask once via forPerson.`;
@@ -52,7 +52,7 @@ import type { ApplyAgentConfig } from "../types";
 import {
   candidateEligibility,
   COUNTRY_SCOPE_GUIDANCE,
-} from "../../search/shared/person-eligibility";
+} from "../../agent/person-eligibility";
 
 /**
  * The privacy and terms settings cover what this application needs; keeping
@@ -105,7 +105,7 @@ const POST_SUBMIT_PROMPT_RULE =
 // action, a pressed send must be settled first); this tells the model how a
 // challenge that opened after Send is settled, so it is never stuck between
 // "record failed first" and "a blank page proves nothing".
-export const PAIRED_BROWSER_SWITCH_RULE =
+const PAIRED_BROWSER_SWITCH_RULE =
   "You are in Nestor's built-in browser with automatic switching enabled to the person's paired browser. To continue there, call finish with needsPerson:true, the onPage step and continueInCompanion:true: Nestor opens a fresh tab in the paired browser and continues this application there without replaying any action. Use onPage: own_browser with continueInCompanion:true for a verified browser rejection or a repeating access wall, and onPage: captcha with continueInCompanion:true when a required verification step (such as an hCaptcha or reCAPTCHA that opens after Submit) stays blank, never renders or cannot be completed here after a real attempt. Include instructions for the person in case the paired browser cannot open. Before any send press nothing else is needed. After a send press, settle that press first, from its request facts and the page: if a challenge opened after Submit, that press's request facts show no request reaching the employer's site (no finalSubmit and no POST/PUT/PATCH to the employer's host) and the unsent form is still on the page, the application is held behind the challenge and was not sent. Record failed on that sendCallId with that evidence (record_send_outcome, or sendOutcome inside the same finish), then switch with continueInCompanion:true; the failed press stays consumed and a send in the paired browser is a fresh decision. The blank challenge is not the evidence; the request facts and the still-unsent form are. If any request reached the employer, the page left the form, or the result is pending, the send is uncertain: record uncertain, keep it on its original receipt or verification path and do not switch. Do not repeat an unchanged challenge or submission.";
 
 // Lives in the task message so dense multi-section forms avoid unnecessary scroll/screenshot/observe tours.
@@ -123,7 +123,7 @@ const DECLARATION_LABELS = {
   marketing_contact_consent: "marketing or future-role contact consent",
 } as const;
 
-export function formatLocalDateTimeWithOffset(date: Date): string {
+function formatLocalDateTimeWithOffset(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   const offsetMinutes = -date.getTimezoneOffset();
   const sign = offsetMinutes >= 0 ? "+" : "-";
@@ -133,7 +133,7 @@ export function formatLocalDateTimeWithOffset(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${sign}${hours}:${minutes}`;
 }
 
-export function localTimeZoneLabel(): string | null {
+function localTimeZoneLabel(): string | null {
   try {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     return zone && zone.trim().length > 0 ? zone.trim() : null;

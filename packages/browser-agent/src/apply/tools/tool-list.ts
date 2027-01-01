@@ -1,6 +1,7 @@
 import { VISUAL_PAGE_TOOL_DEFINITIONS } from "../../page-tools/visual-tools";
 import { KEYBOARD_TOOL_DEFINITIONS } from "../../page-tools/keyboard-tools";
 import { FINISH_TOOLS } from "./finish-tool";
+import type { ApplyToolDefinition } from "./argument-values";
 
 const GROUNDED_IN_PARAMETER = {
   type: "array",
@@ -44,44 +45,26 @@ const LEAVE_SITE_REASON_DESCRIPTION =
  * applicant record and settings. The host records writes and send outcomes.
  */
 
-export const APPLY_TOOL_NAMES = [
-  "screenshot",
-  "pointer",
-  "type_keys",
-  "press_key",
-  "observe",
-  "inspect_pickers",
-  "read_text",
-  "navigate",
-  "follow_link",
-  "click",
-  "type",
-  "select",
-  "set_checkbox",
-  "upload",
-  "scroll",
-  "wait",
-  "go_back",
-  "submit_application",
-  "finish",
-] as const;
-
-export type ApplyToolName = (typeof APPLY_TOOL_NAMES)[number];
-
-/** Same shape the discovery tools hand the model, so one client serves both. */
-export interface ApplyToolDefinition {
-  type: "function";
-  function: {
-    name: string;
-    description: string;
-    parameters: {
-      type: "object";
-      properties: Record<string, unknown>;
-      required?: string[];
-      additionalProperties?: boolean;
-    };
-  };
-}
+export type ApplyToolName =
+  | "screenshot"
+  | "pointer"
+  | "type_keys"
+  | "press_key"
+  | "observe"
+  | "inspect_pickers"
+  | "read_text"
+  | "navigate"
+  | "follow_link"
+  | "click"
+  | "type"
+  | "select"
+  | "set_checkbox"
+  | "upload"
+  | "scroll"
+  | "wait"
+  | "go_back"
+  | "submit_application"
+  | "finish";
 
 /** Reading the page, following links and pressing. */
 const LOOKING_TOOLS: readonly ApplyToolDefinition[] = [

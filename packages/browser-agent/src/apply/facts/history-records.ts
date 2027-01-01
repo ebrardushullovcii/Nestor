@@ -5,7 +5,7 @@ import {
 } from "@nestor/core/run-trace";
 import type { ApplyAnswerSources } from "../types";
 
-export function employerTokens(name: string | null | undefined): string[] {
+function employerTokens(name: string | null | undefined): string[] {
   if (!name) return [];
   const tokens = name
     .normalize("NFKD")
@@ -107,7 +107,7 @@ export function normalizedUrlKey(
   return `${parsed.origin.toLowerCase()}${pathname}${parsed.search}${routeHash}`;
 }
 
-export function hasMultipleEmployers(companies: readonly string[]): boolean {
+function hasMultipleEmployers(companies: readonly string[]): boolean {
   for (let i = 0; i < companies.length; i++) {
     for (let j = i + 1; j < companies.length; j++) {
       if (!isSameEmployer(companies[i], companies[j])) return true;
@@ -179,13 +179,11 @@ export function sanitizeApplicationRecordUrls<
   };
 }
 
-export function urlOrigin(url: string | null | undefined): string | null {
+function urlOrigin(url: string | null | undefined): string | null {
   return URL.parse(url ?? "")?.origin ?? null;
 }
 
-export function firstPathSegment(
-  url: string | null | undefined,
-): string | null {
+function firstPathSegment(url: string | null | undefined): string | null {
   const parsed = URL.parse(url ?? "");
   if (!parsed) return null;
   const segment = parsed.pathname.split("/").find(Boolean);
@@ -274,4 +272,36 @@ export function normalizeJobTitle(title: string | null | undefined): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, " ")
     .trim();
+}
+
+/** The site of an address, and its first folder, which many boards give to one employer. */
+export function sitePlaces(url: string): string[] {
+  const origin = urlOrigin(url);
+  if (!origin) return [];
+  const segment = firstPathSegment(url);
+  return segment ? [origin, `${origin}/${segment}`] : [origin];
+}
+
+/** The sites, or folders of a shared site, where this application's addresses name one employer only. */
+export function placesOfOneEmployer(
+  urls: readonly string[],
+  named: readonly { company: string | null | undefined; urls: string[] }[],
+): Set<string> {
+  const companies = new Map<string, Set<string>>();
+  for (const { company, urls: companyUrls } of named) {
+    const name = company?.trim();
+    if (!name || !employerTokens(name).length) continue;
+    for (const place of companyUrls.flatMap(sitePlaces)) {
+      const known = companies.get(place) ?? new Set();
+      companies.set(place, known.add(name));
+    }
+  }
+  const hasOneEmployer = (place: string) =>
+    !hasMultipleEmployers([...(companies.get(place) ?? [])]);
+  const places = new Set<string>();
+  for (const url of urls) {
+    const widest = sitePlaces(url).find(hasOneEmployer);
+    if (widest) places.add(widest);
+  }
+  return places;
 }

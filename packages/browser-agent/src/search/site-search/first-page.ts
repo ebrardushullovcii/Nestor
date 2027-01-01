@@ -4,17 +4,20 @@ import {
   SourceDebugPhaseEvidenceSchema,
   type JobPosting,
 } from "@nestor/contracts";
-import { isAllowedUrl } from "./allowed-url";
 import type { LLMClient } from "../../agent/contracts";
-import type { ApplyPageHands } from "../../apply/types";
-import type { AgentConfig, AgentResult } from "../../types";
+import type {
+  AgentConfig,
+  AgentResult,
+  AgentNavigationPolicy,
+} from "../../agent/types";
 import { collectRenderedInventory } from "./rendered-inventory";
 import { buildRoleScreenWorkPlaces } from "../screen/listing-screening";
 import { decideUndatedPaginationContinuation } from "../paging/undated-pages";
 import { MS_PER_DAY } from "../shared/observed-dates";
 import type { JobSearchAgentInput } from "./search-run";
-import { jobKey } from "./run-records";
 import { listsOnlyActiveOpeningsForUrl } from "../feeds/public-boards";
+import type { ApplyPageHands } from "../../page/page-types";
+import { jobKey } from "../shared/known-postings";
 
 export function configuredRecencyWindowDays(
   config: AgentConfig,
@@ -26,7 +29,7 @@ export function configuredRecencyWindowDays(
 }
 
 /** Asks the model whether to keep paging when the cards show no dates. */
-export function undatedPageDecision(
+function undatedPageDecision(
   input: JobSearchAgentInput,
   given: {
     config: AgentConfig;
@@ -263,4 +266,42 @@ export async function readFirstPage(
     renderedPages,
     remainingWork,
   };
+}
+
+type AllowedUrlResult = { valid: true } | { valid: false; error: string };
+
+function isAllowedUrl(
+  url: string,
+  policy: AgentNavigationPolicy,
+): AllowedUrlResult {
+  try {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      return {
+        valid: false,
+        error: `Invalid URL scheme: ${parsedUrl.protocol}`,
+      };
+    }
+
+    const hostname = parsedUrl.hostname.toLowerCase();
+    const isAllowed = policy.allowedHostnames.some((allowedHostname) => {
+      const normalizedAllowedHostname = allowedHostname.toLowerCase();
+      return (
+        hostname === normalizedAllowedHostname ||
+        (policy.allowSubdomains === true &&
+          hostname.endsWith(`.${normalizedAllowedHostname}`))
+      );
+    });
+
+    if (!isAllowed) {
+      return {
+        valid: false,
+        error: `Navigation to ${hostname} is not allowed. Stay within ${policy.allowedHostnames.join(", ")}.`,
+      };
+    }
+
+    return { valid: true };
+  } catch {
+    return { valid: false, error: "Invalid URL format" };
+  }
 }

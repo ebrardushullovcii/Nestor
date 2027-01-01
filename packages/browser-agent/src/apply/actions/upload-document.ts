@@ -1,19 +1,18 @@
 import { createHash } from "node:crypto";
 import type { ApplyWriteResult } from "@nestor/contracts";
-import { inferActionKind } from "../page/control-classification";
+import { inferActionKind } from "../../page/control-classification";
 import { questionPrompt } from "../form-state/question-text";
-import type {
-  ApplyDocument,
-  ApplyFormControl,
-  ApplyFormObservation,
-  ApplyProposal,
-} from "../types";
+import type { ApplyDocument, ApplyProposal } from "../types";
 import {
   refused,
   type ActionStep,
   type ApplyExecutionOutcome,
 } from "./execution";
 import { failedWriteText } from "./write-facts";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 type UploadProposal = Extract<ApplyProposal, { tool: "upload" }>;
 

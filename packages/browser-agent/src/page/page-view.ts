@@ -1,10 +1,10 @@
-import type { ApplyFormObservation } from "../types";
 import {
   type ApplyFieldView,
   describeFields,
   placesOfRepeatedLabels,
+  type FieldWriteChange,
 } from "./describe-fields";
-import type { FieldWriteChange } from "./page-changes";
+import type { ApplyFormObservation } from "./page-types";
 
 /** Collapse blank runs in page text into single spaces or line breaks. */
 export function collapseBlankRuns(text: string): string {
@@ -309,4 +309,8 @@ export function describeVisibility(
       `Field visibility no longer reported for: ${removed.join(", ")}.`,
     );
   return described;
+}
+
+export function auxiliaryTab(observation: ApplyFormObservation | null) {
+  return observation?.tabs?.find((tab) => tab.active && !tab.primary);
 }

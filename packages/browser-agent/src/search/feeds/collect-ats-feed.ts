@@ -39,7 +39,7 @@ export async function collectAtsFeed(
 }
 
 /** One read of a hiring system list: what it has listed so far and how it stands. */
-export class ListRead {
+class ListRead {
   readonly cards = new Map<string, ListingCard>();
   readonly seenInRun = new Set<string>();
   readonly tracker: ReturnType<typeof trackPages>;
@@ -66,7 +66,7 @@ export class ListRead {
 }
 
 /** The employer's name from its own public record, when the list does not carry it. */
-export async function readEmployerName(list: ListRead, rows: unknown[]) {
+async function readEmployerName(list: ListRead, rows: unknown[]) {
   if (list.adapter.employer && list.company === undefined && rows.length) {
     const employerUrl = list.adapter.employer.url(list.board);
     try {
@@ -88,7 +88,7 @@ export async function readEmployerName(list: ListRead, rows: unknown[]) {
 }
 
 /** Keeps the total the provider reports, and says so when it changes. */
-export function noteTotal(
+function noteTotal(
   list: ListRead,
   input: { data: Data; offset: number; rows: readonly unknown[] },
 ) {
@@ -106,11 +106,7 @@ export function noteTotal(
 }
 
 /** This page's rows as cards, and which of them are new in this read. */
-export function pageCardsOf(
-  list: ListRead,
-  rows: readonly unknown[],
-  data: Data,
-) {
+function pageCardsOf(list: ListRead, rows: readonly unknown[], data: Data) {
   const observedAt = new Date().toISOString();
   const pageCardMap = new Map<string, ListingCard>();
   const freshUrls = new Set<string>();
@@ -178,7 +174,7 @@ export function pageCardsOf(
 }
 
 /** What the whole read amounts to. */
-export function listInventory(list: ListRead): SourceInventory {
+function listInventory(list: ListRead): SourceInventory {
   if (list.total === null)
     list.issues.add(
       "The provider did not report a total; this page cannot prove complete coverage.",

@@ -8,11 +8,8 @@ import {
   requiredLetterFileType,
 } from "./cover-letter";
 import { questionPrompt } from "../form-state/question-text";
-import type {
-  ApplyAgentConfig,
-  ApplyDocument,
-  ApplyFormControl,
-} from "../types";
+import type { ApplyAgentConfig, ApplyDocument } from "../types";
+import type { ApplyFormControl } from "../../page/page-types";
 
 type LetterOutcome =
   | {
@@ -104,7 +101,7 @@ export function letterFormControl(control: ApplyFormControl): {
 }
 
 /** The same local draft request is used while filling and at the guarded write. */
-export function applicationLetterRequest(
+function applicationLetterRequest(
   config: ApplyAgentConfig,
   control: ApplyFormControl,
 ): Parameters<NonNullable<ApplyAgentConfig["letters"]>["provide"]>[0] {

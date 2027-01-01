@@ -21,7 +21,7 @@ import {
   workEligibilityForModel,
   candidateEligibility,
   COUNTRY_SCOPE_GUIDANCE,
-} from "../shared/person-eligibility";
+} from "../../agent/person-eligibility";
 import {
   employerLocationQuoteProperty,
   VERIFICATION_REJECTION_CATEGORIES,

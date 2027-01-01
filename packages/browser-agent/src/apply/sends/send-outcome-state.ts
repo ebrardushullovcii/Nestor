@@ -1,3 +1,7 @@
+import {
+  redactVerificationText,
+  wasObservedInPrivateMailbox,
+} from "@nestor/core/run-trace";
 import type { CandidateProfile } from "@nestor/contracts";
 
 type SendDecisionOutcome = "submitted" | "failed" | "uncertain" | "waiting";
@@ -176,5 +180,23 @@ export function isApplicantIdentityFieldLabel(label: string): boolean {
     APPLICANT_NAME_COMPOUND_PATTERN.test(raw) ||
     APPLICANT_EMAIL_LABEL_PATTERN.test(leaf) ||
     APPLICANT_PHONE_LABEL_PATTERN.test(leaf)
+  );
+}
+
+export function isPrivateReviewValue(
+  run: { readonly profileIdentity: CanonicalProfileIdentity },
+  value: string,
+  fieldLabel?: string,
+  isCodeField = false,
+): boolean {
+  return (
+    redactVerificationText(value) !== value ||
+    (!(
+      !isCodeField &&
+      fieldLabel &&
+      isApplicantIdentityFieldLabel(fieldLabel) &&
+      isCanonicalProfileIdentityValue(value, run.profileIdentity)
+    ) &&
+      wasObservedInPrivateMailbox(value))
   );
 }

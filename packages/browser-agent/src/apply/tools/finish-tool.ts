@@ -1,5 +1,5 @@
 import { PROFILE_ANSWER_TARGETS } from "@nestor/contracts";
-import type { ApplyToolDefinition } from "./tool-list";
+import type { ApplyToolDefinition } from "./argument-values";
 
 export const RECEIPT_CHECK_PARAMETER = {
   type: "object",

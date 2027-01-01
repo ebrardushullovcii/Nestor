@@ -1,30 +1,13 @@
-import type { ApplyFormObservation, ApplyPlacement } from "../types";
 import { type ApplyFieldView, renderField } from "./describe-fields";
 import {
   type ApplyObservationView,
   applyObservationView,
   describeVisibility,
 } from "./page-view";
-
-/** A field that no longer holds the model's last write to it. */
-export interface FieldWriteChange {
-  youSet: string;
-  times: number;
-}
+import type { ApplyFormObservation, ApplyPlacement } from "./page-types";
 
 export function describeObservation(observation: ApplyFormObservation): string {
   return formatApplyObservationView(applyObservationView(observation));
-}
-
-/** Exact equality only: no interpretation or selection of what a field means. */
-export function describeObservationUpdate(
-  observation: ApplyFormObservation,
-  previous: ApplyFormObservation | null,
-): string {
-  return formatApplyObservationView(
-    applyObservationView(observation),
-    previous ? applyObservationView(previous) : undefined,
-  );
 }
 
 /** Unchanged lines keep their exact words and position in the current page text. */

@@ -2,7 +2,6 @@ import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
 import type { ApplyFinishSendOutcome } from "@nestor/contracts";
 import type { EmployerAuxiliaryPrePressResult } from "./employer-auxiliary-send";
 import type { PrimaryOutOfBandPrePress } from "./pre-action-snapshots";
-import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { verificationFormForReport } from "./verification-form";
 import { ledgerIdFor } from "./open-send";
@@ -11,6 +10,7 @@ import { updateSendOutcome } from "./update-outcome";
 import { safeSendReportPageUrl } from "./report-page";
 import { canBindAuxiliarySnapshotToSend } from "./pre-press-snapshots";
 import { note } from "../run/run-records";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export async function reportFinishedSend(
   run: ApplyRun,

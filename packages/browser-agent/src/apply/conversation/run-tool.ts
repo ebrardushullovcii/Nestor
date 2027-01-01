@@ -15,8 +15,8 @@ import {
   takeLateSendRequests,
 } from "../sends/late-requests";
 import { actionLineageFact, unresolvedSendsFact } from "../sends/send-facts";
-import { auxiliaryTab } from "../tabs/helper-tabs";
 import type { ApplyConversation } from "./apply-conversation";
+import { auxiliaryTab } from "../../page/page-view";
 
 const NO_OPEN_SENDS =
   "Send ledger: all previously listed sends now have a recorded outcome.";
@@ -54,7 +54,7 @@ async function runToolPrivately(
   context: AgentLoopToolContext,
 ) {
   const name = tool.definition.function.name;
-  const tabId = () => auxiliaryTab(run, run.page)?.id ?? null;
+  const tabId = () => auxiliaryTab(run.page)?.id ?? null;
   const privateStep =
     verificationIsPrivate() ||
     (name === "open_tab" &&

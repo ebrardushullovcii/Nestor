@@ -72,7 +72,7 @@ function raceWithSignal<T>(
   });
 }
 
-export function catalogIssue(
+function catalogIssue(
   rows: unknown[],
   data: Record<string, unknown> = {},
 ): string | undefined {

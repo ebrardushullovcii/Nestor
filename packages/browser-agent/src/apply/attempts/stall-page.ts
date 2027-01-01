@@ -13,11 +13,11 @@ import {
   redactVerificationText,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import type { ApplyFormObservation } from "../types";
 import {
   isChallengeFrameOrigin,
   observationChallengeContext,
 } from "./challenge-page";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 const MAX_ERROR_CHARS = 140;
 

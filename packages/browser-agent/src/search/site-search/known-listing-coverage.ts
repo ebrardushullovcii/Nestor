@@ -14,7 +14,7 @@ import {
 import { moreListingsLabel } from "./rendered-inventory";
 import { omitKnownListingItems } from "../shared/known-on-page";
 
-export interface FilteredKnownExtractionInput {
+interface FilteredKnownExtractionInput {
   pageText: string;
   lookupKnownUrls?: KnownJobUrlLookup | undefined;
   sourceId?: string | undefined;
@@ -23,7 +23,7 @@ export interface FilteredKnownExtractionInput {
   rejectedUrlKeys: ReadonlySet<string>;
 }
 
-export interface FilteredKnownExtractionResult {
+interface FilteredKnownExtractionResult {
   pageText: string;
   savedListingsSkipped: number;
   allStructuredItemsKnown: boolean;
@@ -137,7 +137,7 @@ export async function filterStructuredKnownItemsForExtraction(
   };
 }
 
-export interface ReconcileExtractedKnownInput {
+interface ReconcileExtractedKnownInput {
   added: JobPosting[];
   collected: JobPosting[];
   foundCount: number;
@@ -147,7 +147,7 @@ export interface ReconcileExtractedKnownInput {
   jobKeyOf: (posting: JobPosting) => string;
 }
 
-export interface ReconcileExtractedKnownResult {
+interface ReconcileExtractedKnownResult {
   extractedKnownExactCount: number;
   extractedKnownExactKeys: Set<string>;
   lockedSuppressedKeys: Set<string>;

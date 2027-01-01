@@ -6,18 +6,16 @@ import {
 } from "../sends/send-outcome-state";
 import type { ApplyAnswerSources } from "../types";
 import {
-  employerTokens,
   isSameEmployer,
   normalizedUrlKey,
-  hasMultipleEmployers,
   employersKnownAndIncompatible,
   type SanitizedHistoryApplication,
   sanitizeApplicationRecordUrls,
-  urlOrigin,
-  firstPathSegment,
   recordAddresses,
   compactUnrelatedApplication,
   normalizeJobTitle,
+  sitePlaces,
+  placesOfOneEmployer,
 } from "./history-records";
 
 // A growing partial block would change its cache key on every addition.
@@ -235,38 +233,6 @@ function sharedAddresses(
     );
   }
   return shared;
-}
-
-/** The site of an address, and its first folder, which many boards give to one employer. */
-function sitePlaces(url: string): string[] {
-  const origin = urlOrigin(url);
-  if (!origin) return [];
-  const segment = firstPathSegment(url);
-  return segment ? [origin, `${origin}/${segment}`] : [origin];
-}
-
-/** The sites, or folders of a shared site, where this application's addresses name one employer only. */
-function placesOfOneEmployer(
-  urls: readonly string[],
-  named: readonly { company: string | null | undefined; urls: string[] }[],
-): Set<string> {
-  const companies = new Map<string, Set<string>>();
-  for (const { company, urls: companyUrls } of named) {
-    const name = company?.trim();
-    if (!name || !employerTokens(name).length) continue;
-    for (const place of companyUrls.flatMap(sitePlaces)) {
-      const known = companies.get(place) ?? new Set();
-      companies.set(place, known.add(name));
-    }
-  }
-  const hasOneEmployer = (place: string) =>
-    !hasMultipleEmployers([...(companies.get(place) ?? [])]);
-  const places = new Set<string>();
-  for (const url of urls) {
-    const widest = sitePlaces(url).find(hasOneEmployer);
-    if (widest) places.add(widest);
-  }
-  return places;
 }
 
 /**

@@ -2,14 +2,14 @@ import type {
   ApplicationUploadInvalidation,
   ApplySiteQuotaReached,
 } from "@nestor/contracts";
+import type { ApplyAttachedDocument } from "../types";
+import type { TrackedAttemptedAttachment } from "./tracked-attachment";
 import type {
-  ApplyAttachedDocument,
   ApplyFormControl,
   ApplyFormObservation,
-} from "../types";
-import type { TrackedAttemptedAttachment } from "./tracked-attachment";
+} from "../../page/page-types";
 
-export interface ScopedControlLike {
+interface ScopedControlLike {
   scopeKey?: string | undefined;
 }
 

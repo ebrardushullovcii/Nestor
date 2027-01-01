@@ -67,7 +67,7 @@ export interface PageInventory {
 }
 
 /** The one vacancy the page itself is about, when it is about one. */
-export function readOwnVacancy(page: InventoryPage) {
+function readOwnVacancy(page: InventoryPage) {
   // A vacancy can have its own unlinked heading alongside linked
   // recommendations. Look for the page's vacancy outside those cards.
   if (

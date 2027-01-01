@@ -1,6 +1,8 @@
 import type { ApplicationAfterPressObservation } from "@nestor/contracts";
 import { sanitizeRecordedUrl, traceSafe } from "@nestor/core/run-trace";
-import type { ApplyAgentConfig, ApplyFormObservation } from "../types";
+import type { ApplyAgentConfig } from "../types";
+import type { ApplyFormObservation } from "../../page/page-types";
+import type { PressControl } from "../run/run-records";
 
 type PriorSiteSendOutcomeEntry = Awaited<
   ReturnType<NonNullable<ApplyAgentConfig["readPriorSiteSendOutcomes"]>>
@@ -102,4 +104,34 @@ export function countPriorOriginFailedSends(
     if (outcome === "not_submitted") failed += 1;
   }
   return failed;
+}
+
+export function pressControls(
+  observation: ApplyFormObservation,
+): PressControl[] {
+  return [
+    ...observation.actions,
+    ...observation.clickables,
+    ...observation.links,
+    ...observation.controls,
+  ];
+}
+
+export function isSameForm(control: PressControl, original: PressControl) {
+  // The page read gives fields a scope key. Buttons carry their form index.
+  return (
+    (!control.scopeKey ||
+      !original.scopeKey ||
+      control.scopeKey === original.scopeKey) &&
+    control.formIndex === original.formIndex &&
+    JSON.stringify(control.frame) === JSON.stringify(original.frame)
+  );
+}
+
+export function isSendControl(control: PressControl, original: PressControl) {
+  return (
+    isSameForm(control, original) &&
+    (control.ref === original.ref ||
+      (original.label !== "" && control.label === original.label))
+  );
 }

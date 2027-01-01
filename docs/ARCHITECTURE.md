@@ -229,7 +229,7 @@ resumes (including German), sidebar Assistant, and 3-turn Live Assistant:
 - **Source-generic prompt refinements closed the remaining Ember `high` gaps**
   in multi-trial live A/B testing: distinguishing focused specialty requests and
   hands-on Senior/Staff IC roles from generic generalist roles in `FIT_INSTRUCTION`
-  (`packages/browser-agent/src/search/listing-engine.ts`) raised `search:eval`
+  (`packages/browser-agent/src/search/fit/fit-request.ts`) raised `search:eval`
   pass rate from `1/3` to `2/2` (hitting `8/8` Precision@8 on trial 2); explicit
   external-channel boundaries, complete-turn closure, and copy-ready drafting
   rules in `ASSISTANT_SYSTEM_PROMPT` (`packages/job-finder/src/assistant/prompt.ts`)

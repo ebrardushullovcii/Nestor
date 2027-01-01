@@ -8,9 +8,8 @@ import {
   withReasoningTask,
   type LLMClient,
 } from "../agent/contracts";
-import type { ApplyPageHands } from "../apply/types";
-import { withBrowserPermissions } from "../agent/browser-permissions";
-import type { AgentResult } from "../types";
+import { withBrowserPermissions } from "../page/browser-permissions";
+import type { AgentResult } from "../agent/types";
 import { readCachedSearchResult } from "./site-search/search-result-cache";
 import {
   type JobSearchAgentInput,
@@ -29,8 +28,7 @@ import {
   runSearchConversation,
   closeSearch,
 } from "./site-search/conversation";
-
-export { summarizeObservedPageDates } from "./shared/observed-dates";
+import type { ApplyPageHands } from "../page/page-types";
 
 export async function runJobSearchAgent(
   input: JobSearchAgentInput,

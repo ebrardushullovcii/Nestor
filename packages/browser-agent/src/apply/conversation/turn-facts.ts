@@ -1,15 +1,18 @@
 import { applicationModelFactsMessages } from "../facts/model-facts";
-import type { ApplyConversation, HistorySnapshot } from "./apply-conversation";
+import type { ApplyRun } from "../run/apply-run";
 import { priorSiteSendMessages } from "../facts/earlier-attempts";
 
 export type TurnFacts = ReturnType<typeof buildTurnFacts>;
 
 /** The person's facts, history and open questions as the model reads them on this turn. */
 export function buildTurnFacts(
-  chat: Pick<
-    ApplyConversation,
-    "run" | "openingSources" | "origin" | "signInSessions" | "sharedGuidance"
-  >,
+  chat: {
+    run: ApplyRun;
+    openingSources: ApplyRun["config"]["sources"];
+    origin: string;
+    signInSessions: string;
+    sharedGuidance: string;
+  },
   snapshot: HistorySnapshot,
   formUrl: string | undefined,
   frozenUnrelatedHistory?: ReturnType<
@@ -67,3 +70,9 @@ export function buildTurnFacts(
     ].map((content) => ({ role: "user" as const, content })),
   };
 }
+
+export type HistorySnapshot = Awaited<ReturnType<ReadHistory>> | undefined;
+
+export type ReadHistory = NonNullable<
+  ApplyRun["config"]["readApplicationHistory"]
+>;

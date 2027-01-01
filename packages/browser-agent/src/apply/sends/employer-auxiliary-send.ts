@@ -10,25 +10,14 @@ import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
 } from "../form-state/step-receipts";
+import type { ApplyAgentResult, EmployerAuxiliarySendSnapshot } from "../types";
+import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
+import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 import type {
-  ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
-} from "../types";
-import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
-import type { AuxiliaryTabFormState } from "../tabs/tab-form";
-import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
-
-export interface EmployerAuxiliarySendSnapshot {
-  tabId: string;
-  finalUrl: string;
-  observation: ApplyFormObservation;
-  filled: ApplyAgentResult["filled"];
-  reviewFilled: ApplyAgentResult["filled"];
-  observedFieldKeys: string[];
-  attachments: ApplyAgentResult["attachments"];
-  attachmentReceipt?: ApplicationAttachmentReceipt;
-}
+} from "../../page/page-types";
+import type { AuxiliaryTabFormState } from "../tabs/review-form";
 
 export interface EmployerAuxiliaryPrePressResult {
   prePressSnapshot: {
@@ -289,25 +278,4 @@ export function buildLiveEmployerAuxiliaryPrePressSnapshot(input: {
     redactText,
     backingRefs,
   });
-}
-
-/**
- * Captures a live send snapshot for an out-of-band confirmed submission on a
- * tracked, non-private employer auxiliary tab.
- */
-export function captureLiveEmployerAuxiliarySendSnapshot(input: {
-  observation: ApplyFormObservation;
-  activeAuxTabId: string;
-  auxiliaryTabForms: ReadonlyMap<string, AuxiliaryTabFormState>;
-  reviewAttachments: ReadonlyMap<
-    string,
-    ApplyAgentResult["attachments"][number]
-  >;
-  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
-  isSafeValue: (entry: ApplyAgentResult["filled"][number]) => boolean;
-  redactText: (text: string) => string;
-}): EmployerAuxiliarySendSnapshot | null {
-  return (
-    buildLiveEmployerAuxiliaryPrePressSnapshot(input)?.sendSnapshot ?? null
-  );
 }

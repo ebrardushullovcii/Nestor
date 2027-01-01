@@ -1,6 +1,6 @@
 import type { ApplyRawPageHands } from "@nestor/contracts";
-import type { ApplyPageHands } from "../types";
 import { buildApplyFormObservation } from "./build-observation";
+import type { ApplyPageHands } from "./page-types";
 
 /**
  * Wraps the browser layer's mechanics into the hands the loop uses.

@@ -6,7 +6,7 @@ import type {
   ApplyActionKind,
   ApplyControlKind,
   ApplyFormControl,
-} from "../types";
+} from "./page-types";
 
 /**
  * Reading a form control's meaning from what it says about itself.
@@ -298,4 +298,15 @@ export function isControlAnswered(control: ApplyFormControl): boolean {
     default:
       return control.value.trim().length > 0;
   }
+}
+
+export function fieldNamesAnotherPerson(
+  control: Pick<
+    ApplyFormControl,
+    "label" | "groupLabel" | "placeholder" | "hint" | "sectionPath"
+  >,
+): boolean {
+  return /\b(?:references?|referees?|supervisors?|referrers?|person who referred you|emergency contacts?|another person|other person|someone else|spouse|partner)\b/iu.test(
+    `${control.sectionPath?.join(" ") ?? ""} ${control.groupLabel} ${control.label} ${control.hint ?? ""} ${control.placeholder}`,
+  );
 }

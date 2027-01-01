@@ -1,13 +1,12 @@
-import { controlValueFingerprint } from "./field-answers";
+import { controlValueFingerprint } from "../../page/field-answers";
 import { questionPrompt } from "./question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
   observedControlValue,
 } from "./step-receipts";
-import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { isPrivateReviewValue } from "./review-answers";
+import { isPrivateReviewValue } from "../sends/send-outcome-state";
 import { reviewLabel, fieldKeyFor } from "./field-keys";
 import {
   provenanceKeyFor,
@@ -17,13 +16,17 @@ import {
 } from "./control-provenance";
 import {
   getOrCreateAuxTabForm,
-  auxiliaryTab,
   isPrivateAuxTab,
   isTrackedEmployerAuxTab,
   tabScreenKey,
 } from "../tabs/helper-tabs";
-import { saveProgress } from "../page/save-progress";
+import { saveProgress } from "../observing/save-progress";
 import { recordBucketFilledWrite } from "../tabs/review-form";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function recordAgentControlWrite(
   run: ApplyRun,
@@ -32,8 +35,8 @@ export function recordAgentControlWrite(
   targetRef: string,
   options?: { requireChange?: boolean; fromClick?: boolean },
 ) {
-  const afterAux = auxiliaryTab(run, afterObs);
-  const beforeAux = beforeObs ? auxiliaryTab(run, beforeObs) : undefined;
+  const afterAux = auxiliaryTab(afterObs);
+  const beforeAux = beforeObs ? auxiliaryTab(beforeObs) : undefined;
   if (
     (afterAux && !isTrackedEmployerAuxTab(run, afterObs, afterAux.id)) ||
     (beforeObs &&
@@ -42,7 +45,7 @@ export function recordAgentControlWrite(
     (beforeObs && beforeAux?.id !== afterAux?.id)
   )
     return;
-  const screen = tabScreenKey(run, afterObs);
+  const screen = tabScreenKey(afterObs);
   const afterCounts = countProvenanceKeys(run, afterObs);
   const beforeControl = beforeObs?.controls.find((c) => c.ref === targetRef);
   if (beforeControl?.kind === "file") return;
@@ -60,12 +63,12 @@ export function recordAgentControlWrite(
       const refMatch = afterObs.controls.find((c) => c.ref === targetRef);
       if (
         refMatch &&
-        sameControlAfterRedraw(run, beforeControl, refMatch) &&
+        sameControlAfterRedraw(beforeControl, refMatch) &&
         afterCounts.get(provenanceKeyFor(run, afterObs, refMatch)) === 1
       )
         afterControl = refMatch;
       else {
-        if (tabScreenKey(run, beforeObs) === screen)
+        if (tabScreenKey(beforeObs) === screen)
           run.unmatchedWriteOnScreen.add(screen);
         return;
       }
@@ -73,7 +76,7 @@ export function recordAgentControlWrite(
   } else if (
     options?.fromClick &&
     beforeObs &&
-    tabScreenKey(run, beforeObs) === screen
+    tabScreenKey(beforeObs) === screen
   ) {
     const beforeCounts = countProvenanceKeys(run, beforeObs);
     const beforeByKey = new Map(
@@ -149,7 +152,7 @@ export function recordFormWrite(
     "bucket" | "filledLog" | "onWriteAccepted"
   >,
 ) {
-  const activeAux = auxiliaryTab(run, write.observation);
+  const activeAux = auxiliaryTab(write.observation);
   if (activeAux && isPrivateAuxTab(run, write.observation, activeAux.id))
     return;
   const aux = activeAux ? getOrCreateAuxTabForm(run, activeAux.id) : null;
@@ -181,9 +184,9 @@ export function recordInteractionWrites(
   targetRef?: string,
   typedNonEmpty?: boolean,
 ) {
-  const activeAux = auxiliaryTab(run, after);
+  const activeAux = auxiliaryTab(after);
   if (
-    tabScreenKey(run, before) !== tabScreenKey(run, after) ||
+    tabScreenKey(before) !== tabScreenKey(after) ||
     (activeAux &&
       (isPrivateAuxTab(run, before, activeAux.id) ||
         isPrivateAuxTab(run, after, activeAux.id)))
@@ -243,7 +246,7 @@ export function recordInteractionWrites(
           : "";
     const cleared = multi ? value === "[]" : unchecked || !value.trim();
     const label = questionPrompt(control);
-    if (!reviewLabel(run, control) || isPrivateReviewValue(run, value, label))
+    if (!reviewLabel(control) || isPrivateReviewValue(run, value, label))
       continue;
     // A rejected non-empty write is not an intentional clear. Preserve
     // the pre-send answer for handoff just as the form tools do.

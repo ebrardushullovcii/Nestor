@@ -5,8 +5,7 @@ import {
   setAuxiliaryVerificationTraceOmitted,
   setVerificationPagePrivate,
 } from "@nestor/core/run-trace";
-import { describeObservation } from "../apply/page/page-changes";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
+import { describeObservation } from "../page/page-changes";
 import { createKeyboardTools } from "../page-tools/keyboard-tools";
 import {
   asNonBlank,
@@ -22,6 +21,7 @@ import {
 } from "./read-only-page";
 import { isAllowedMailboxUrl, originOf } from "./reply-text";
 import { KNOWN_WEBMAIL_ORIGINS } from "./webmail";
+import type { ApplyFormObservation, ApplyPageHands } from "../page/page-types";
 
 function describeMailboxPage(
   page: ApplyFormObservation,

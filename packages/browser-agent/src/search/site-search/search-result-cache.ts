@@ -1,5 +1,5 @@
 import type { JobPosting } from "@nestor/contracts";
-import type { AgentConfig, AgentResult } from "../../types";
+import type { AgentConfig, AgentResult } from "../../agent/types";
 import { onlyNewJobs } from "../shared/known-postings";
 
 /** Session-local, bounded reuse of model judgments after a fresh complete feed read. */

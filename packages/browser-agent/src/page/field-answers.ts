@@ -1,5 +1,5 @@
-import type { ApplyFormObservation } from "../types";
-import { textShowsFileNamePositively } from "../attachments/file-names-in-text";
+import { textShowsFileNamePositively } from "./file-names-in-text";
+import type { ApplyFormObservation } from "./page-types";
 
 export type UploadEvidenceOptions = {
   confirmedByPerson?: (
@@ -34,45 +34,6 @@ export function holdsAnswer(control: FileControl): boolean {
             },
           ))))
   );
-}
-
-export function unresolvedRequiredControls(observation: ApplyFormObservation) {
-  return observation.controls.filter((control, _index, controls) => {
-    if (control.disabled || (!control.visible && control.kind !== "file"))
-      return false;
-    if (
-      control.kind === "radio" ||
-      (control.kind === "checkbox" && control.choiceGroupKey)
-    ) {
-      const group = controls.filter(
-        (candidate) =>
-          candidate.kind === control.kind &&
-          !candidate.disabled &&
-          candidate.visible &&
-          (control.choiceGroupKey
-            ? candidate.choiceGroupKey === control.choiceGroupKey
-            : candidate.ref === control.ref),
-      );
-      return (
-        group.some((candidate) => candidate.required) &&
-        (!group.some((candidate) => candidate.checked) ||
-          group.some((candidate) => candidate.answerUnverified)) &&
-        group[0] === control
-      );
-    }
-    return control.required && (!holdsAnswer(control) || control.invalid);
-  });
-}
-
-export function hasRemainingApplicationStep(
-  observation: ApplyFormObservation,
-): boolean {
-  const { index, total } = observation.step;
-  return index !== null && total !== null
-    ? index < total
-    : observation.actions.some(
-        (action) => action.kind === "advance" && action.visible,
-      );
 }
 
 /** What a field holds now, so the model can see its own answers took. */

@@ -55,7 +55,7 @@ interface NumberedLink {
 }
 
 /** Of the links to other pages, the ones to read after this page. */
-export function chooseNextPages(
+function chooseNextPages(
   page: InventoryPage,
   input: {
     sequentialNext: ReadonlySet<string>;
@@ -203,7 +203,7 @@ export function embeddedDestinations(page: InventoryPage) {
 }
 
 /** On a page without cards, a counted list under an "Openings by" heading is a list of indexes. */
-export function addOpeningDirectories(page: InventoryPage, portals: string[]) {
+function addOpeningDirectories(page: InventoryPage, portals: string[]) {
   if (!page.cards.size) {
     for (const heading of page.nodes.filter(
       (node) =>

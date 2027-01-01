@@ -64,7 +64,7 @@ const CONSUMED_PAYLOAD_FOLD_MIN_CHARS = 8_000;
 
 const CONSUMED_API_FOLD_MARKER = "[Consumed read_page_api payload folded";
 
-export function supersededConsumedSearchPayloads(
+function supersededConsumedSearchPayloads(
   messages: readonly AgentLoopMessage[],
 ): SupersededRewrite[] {
   let lastAssistantIndex = -1;
@@ -197,15 +197,6 @@ function mergeSupersededRewrites(
     (left, right) => left.index - right.index,
   );
 }
-
-/**
- * Preferred UTF-16 character chunk size for lossless `read_context_part`
- * snapshots (such as large `read_page_api` responses and hidden-control dumps).
- * Sized so ~100 KB API responses read in 1-2 turns instead of 13 while
- * `createContextParts` still clamps to the active model window and halves on
- * provider input-limit recovery.
- */
-export const SEARCH_CONTEXT_PART_CHARS = 112_000;
 
 export function supersededContent(
   run: SearchRun,

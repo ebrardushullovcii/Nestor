@@ -1,12 +1,13 @@
-import { controlValueFingerprint } from "../form-state/field-answers";
+import { controlValueFingerprint } from "../../page/field-answers";
 import type { ApplyExecutionOutcome } from "./execution";
-import type { ApplyFormObservation, ApplyProposal } from "../types";
+import type { ApplyProposal } from "../types";
 import type { DeferredFillRecord } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
 import { recordFormWrite } from "../form-state/record-writes";
 import { isTrackedEmployerAuxTab } from "../tabs/helper-tabs";
-import { observe } from "../page/observe";
+import { observe } from "../observing/observe";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /** Remember an answer the page took, and tell the model what the field holds now. */
 export function recordFill(

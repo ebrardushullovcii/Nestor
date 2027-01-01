@@ -7,8 +7,8 @@ import {
 } from "./attempt-history";
 import type { RawApplyEmbeddedFrame } from "@nestor/contracts";
 import { redactVerificationText } from "@nestor/core/run-trace";
-import type { ApplyFormObservation } from "../types";
 import { isDedicatedChallengeHost } from "./challenge-requests";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export const MAX_PAGE_SIGNALS = 4;
 

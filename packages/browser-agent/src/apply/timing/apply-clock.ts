@@ -6,7 +6,8 @@ import {
 import type { AgentLoopTurnEvent } from "@nestor/agent-runtime";
 import { screenKey } from "../form-state/form-replay";
 import type { ApplyExecutionOutcome } from "../actions/execution";
-import type { ApplyFormObservation, ApplyProposal } from "../types";
+import type { ApplyProposal } from "../types";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 const isFieldWrite = (proposal: ApplyProposal) =>
   proposal.tool === "type" ||
@@ -34,7 +35,7 @@ function formStepIdentity(observation: ApplyFormObservation): string {
 }
 
 /** A short one-way fingerprint of the page address (no query) and step. */
-export function applyPageStepHash(observation: ApplyFormObservation): string {
+function applyPageStepHash(observation: ApplyFormObservation): string {
   return createHash("sha256")
     .update(screenKey(observation))
     .digest("hex")
@@ -119,7 +120,7 @@ export function writeProfile(
 }
 
 /** Adds one to a counter of the request (model turn) now being carried out. */
-export function countOnTurn(
+function countOnTurn(
   clock: ApplyClock,
   field:
     | "fieldsAttempted"
@@ -132,17 +133,13 @@ export function countOnTurn(
   if (request) request[field] = (request[field] ?? 0) + 1;
 }
 
-export function storedFactFilled(clock: ApplyClock) {
+function storedFactFilled(clock: ApplyClock) {
   const counts = clock.answerSources.at(-1);
   if (counts) counts.storedFactFills += 1;
   countOnTurn(clock, "storedFactFills");
 }
 
-export function noteLongStep(
-  clock: ApplyClock,
-  toolName: string,
-  durationMs: number,
-) {
+function noteLongStep(clock: ApplyClock, toolName: string, durationMs: number) {
   clock.timing.longestSteps = [
     ...clock.timing.longestSteps,
     { toolName, durationMs },
@@ -206,10 +203,6 @@ export function onEntriesNotAttempted(clock: ApplyClock, count: number) {
     request.unattemptedCount = (request.unattemptedCount ?? 0) + count;
 }
 
-export function onStepAdvanced(clock: ApplyClock) {
-  return countOnTurn(clock, "stepsAdvanced");
-}
-
 // Confirmation can arrive on a later observation. Credit the request
 // which selected the file, even when the model has since called finish.
 export function trackUpload(clock: ApplyClock) {
@@ -217,28 +210,6 @@ export function trackUpload(clock: ApplyClock) {
   return () => {
     if (request) request.uploadsAttached = (request.uploadsAttached ?? 0) + 1;
   };
-}
-
-export function onStoredFactFilled(clock: ApplyClock) {
-  return storedFactFilled(clock);
-}
-
-export function onAnswerWaited(clock: ApplyClock) {
-  const counts = clock.answerSources.at(-1);
-  if (counts) counts.answersWaited += 1;
-  countOnTurn(clock, "answersWaited");
-}
-
-export function answerSourcesPerTurn(clock: ApplyClock) {
-  return clock.answerSources.map((counts) => ({ ...counts }));
-}
-
-export function onFieldAttempt(clock: ApplyClock) {
-  return countOnTurn(clock, "fieldsAttempted");
-}
-
-export function onFieldFilled(clock: ApplyClock) {
-  return countOnTurn(clock, "fieldsFilled");
 }
 
 /**

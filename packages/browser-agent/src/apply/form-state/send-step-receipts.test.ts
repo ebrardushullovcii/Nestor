@@ -20,8 +20,8 @@ import {
   isCanonicalProfileIdentityValue,
 } from "../sends/send-outcome-state";
 import { createStepReceiptTracker } from "./step-receipts";
-import type { ApplyFormObservation } from "../types";
-import { buildApplyFormObservation } from "../page/build-observation";
+import { buildApplyFormObservation } from "../../page/build-observation";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 // The native case-2 shape (council D1): a three-step wizard that removes each
 // step's controls before a control-free review step listing dt/dd rows.

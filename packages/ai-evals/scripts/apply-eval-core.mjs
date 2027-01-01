@@ -8,10 +8,7 @@ import path from "node:path";
  * shared suites; summarizeApplyEvalRun also deduplicates totals defensively.
  */
 export const APPLY_EVAL_GROUPS = Object.freeze({
-  facts: [
-    "packages/browser-agent/src/apply/address-answer.test.ts",
-    "packages/browser-agent/src/apply/phone-calling-code.test.ts",
-  ],
+  facts: ["packages/browser-agent/src/page/phone-codes.test.ts"],
   formats: [
     "packages/contracts/src/technology-text.test.ts",
     "packages/contracts/src/form-question-meaning.test.ts",
@@ -28,7 +25,7 @@ export const APPLY_EVAL_GROUPS = Object.freeze({
     "packages/db/src/job-store/stored-json.test.ts",
     "packages/contracts/src/question-stored-json.test.ts",
     "packages/contracts/src/stored-json.test.ts",
-    "packages/browser-agent/src/apply/send-step-receipts.test.ts",
+    "packages/browser-agent/src/apply/form-state/send-step-receipts.test.ts",
     "packages/job-finder/src/applications/uncertain-send-settlement.test.ts",
     "packages/job-finder/src/applying/application-submission-orchestrator.test.ts",
     "packages/job-finder/src/applying/application-submission-runtime.test.ts",
@@ -37,9 +34,7 @@ export const APPLY_EVAL_GROUPS = Object.freeze({
     "packages/db/src/job-store/sends/sent-postings.test.ts",
     "packages/db/src/job-store/jobs/same-postings.test.ts",
   ],
-  cost: [
-    "packages/contracts/src/apply-usage-stored-json.test.ts",
-  ],
+  cost: ["packages/contracts/src/apply-usage-stored-json.test.ts"],
   blocked: [
     "apps/desktop/src/main/routes/job-finder-authority.test.ts",
     "packages/job-finder/src/applying/apply-submission-handoff.test.ts",
@@ -77,9 +72,17 @@ this offline run does not measure live provider cost or read those baselines.
 `;
 }
 
-export function parseApplyEvalArgs(argv, validGroupNames = Object.keys(APPLY_EVAL_GROUPS)) {
+export function parseApplyEvalArgs(
+  argv,
+  validGroupNames = Object.keys(APPLY_EVAL_GROUPS),
+) {
   if (argv.includes("--help")) {
-    return { help: true, list: false, selectedGroups: [...validGroupNames], output: undefined };
+    return {
+      help: true,
+      list: false,
+      selectedGroups: [...validGroupNames],
+      output: undefined,
+    };
   }
   let selectedGroups = [...validGroupNames];
   let output;
@@ -110,7 +113,10 @@ export function parseApplyEvalArgs(argv, validGroupNames = Object.keys(APPLY_EVA
       output = path.resolve(value);
     }
   }
-  if (!selectedGroups.length || selectedGroups.some((name) => !validGroupNames.includes(name))) {
+  if (
+    !selectedGroups.length ||
+    selectedGroups.some((name) => !validGroupNames.includes(name))
+  ) {
     throw new Error(`Choose groups from: ${validGroupNames.join(", ")}.`);
   }
   return { help: false, list, selectedGroups, output };
@@ -127,11 +133,16 @@ export function resolveSafeOutputDirectory(root, outputArg) {
     if (parent === ancestor) break;
     ancestor = parent;
   }
-  const resolved = path.join(realpathSync(ancestor), path.relative(ancestor, resolvedInput));
+  const resolved = path.join(
+    realpathSync(ancestor),
+    path.relative(ancestor, resolvedInput),
+  );
   const relative = path.relative(realRoot, resolved);
   if (
     !relative ||
-    (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative))
+    (!relative.startsWith(".." + path.sep) &&
+      relative !== ".." &&
+      !path.isAbsolute(relative))
   ) {
     throw new Error("--output must be outside the checkout.");
   }
@@ -168,17 +179,23 @@ export function resolveApplyEvalPlan({
     throw new Error(`Choose groups from: ${validGroupNames.join(", ")}.`);
   }
   const workingGroups = Object.fromEntries(
-    validGroupNames.map((name) => [name, [...new Set(groups[name].map(normalizePosixPath))]]),
+    validGroupNames.map((name) => [
+      name,
+      [...new Set(groups[name].map(normalizePosixPath))],
+    ]),
   );
   const knownFiles = new Set(Object.values(workingGroups).flat());
-  const replayDirAbs = replayDirectory ? path.join(root, replayDirectory) : null;
+  const replayDirAbs = replayDirectory
+    ? path.join(root, replayDirectory)
+    : null;
   if (replayDirAbs && existsSync(replayDirAbs)) {
     for (const name of readdirSync(replayDirAbs).sort()) {
       if (!name.endsWith(".apply-replay.test.ts")) continue;
       const file = normalizePosixPath(`${replayDirectory}/${name}`);
       if (knownFiles.has(file) || supersededReplayFiles.has(file)) continue;
       const targetGroup =
-        /github|format|picker/iu.test(name) && Object.hasOwn(workingGroups, "formats")
+        /github|format|picker/iu.test(name) &&
+        Object.hasOwn(workingGroups, "formats")
           ? "formats"
           : Object.hasOwn(workingGroups, "facts")
             ? "facts"
@@ -190,7 +207,9 @@ export function resolveApplyEvalPlan({
   const resolvedGroups = Object.fromEntries(
     selectedGroups.map((name) => [name, [...new Set(workingGroups[name])]]),
   );
-  const files = [...new Set(selectedGroups.flatMap((name) => resolvedGroups[name]))];
+  const files = [
+    ...new Set(selectedGroups.flatMap((name) => resolvedGroups[name])),
+  ];
   const membership = new Map();
   for (const groupName of selectedGroups) {
     for (const file of resolvedGroups[groupName]) {
@@ -202,8 +221,12 @@ export function resolveApplyEvalPlan({
   const sharedFiles = [...membership.entries()]
     .filter(([, groupList]) => groupList.length > 1)
     .map(([file, groupList]) => ({ file, groups: groupList }));
-  const emptyGroups = selectedGroups.filter((name) => resolvedGroups[name].length === 0);
-  const missingFiles = files.filter((file) => !existsSync(path.join(root, file)));
+  const emptyGroups = selectedGroups.filter(
+    (name) => resolvedGroups[name].length === 0,
+  );
+  const missingFiles = files.filter(
+    (file) => !existsSync(path.join(root, file)),
+  );
   return {
     selectedGroups: [...selectedGroups],
     resolvedGroups,
@@ -224,9 +247,15 @@ function summarizeFileList(fileList, findSuite) {
 
   for (const file of fileList) {
     const suite = findSuite(file);
-    const assertions = Array.isArray(suite?.assertionResults) ? suite.assertionResults : [];
-    const filePassed = assertions.filter((test) => test.status === "passed").length;
-    const fileFailed = assertions.filter((test) => test.status === "failed").length;
+    const assertions = Array.isArray(suite?.assertionResults)
+      ? suite.assertionResults
+      : [];
+    const filePassed = assertions.filter(
+      (test) => test.status === "passed",
+    ).length;
+    const fileFailed = assertions.filter(
+      (test) => test.status === "failed",
+    ).length;
     const fileSkipped = assertions.filter(
       (test) => test.status !== "passed" && test.status !== "failed",
     ).length;
@@ -271,7 +300,9 @@ export function summarizeApplyEvalRun({
   rawReport,
 }) {
   const realRoot = existsSync(root) ? realpathSync(root) : path.resolve(root);
-  const suites = Array.isArray(vitestResult?.testResults) ? vitestResult.testResults : [];
+  const suites = Array.isArray(vitestResult?.testResults)
+    ? vitestResult.testResults
+    : [];
   const byNormalizedPath = new Map();
   for (const suite of suites) {
     if (typeof suite?.name !== "string") continue;
@@ -280,17 +311,23 @@ export function summarizeApplyEvalRun({
   const findSuite = (file) => {
     const normalized = normalizePosixPath(file);
     const expectedAbs = normalizePosixPath(path.resolve(realRoot, normalized));
-    if (byNormalizedPath.has(expectedAbs)) return byNormalizedPath.get(expectedAbs);
+    if (byNormalizedPath.has(expectedAbs))
+      return byNormalizedPath.get(expectedAbs);
     const expectedFromRoot = normalizePosixPath(path.resolve(root, normalized));
-    if (byNormalizedPath.has(expectedFromRoot)) return byNormalizedPath.get(expectedFromRoot);
-    return [...byNormalizedPath.entries()].find(([name]) => name.endsWith("/" + normalized))?.[1];
+    if (byNormalizedPath.has(expectedFromRoot))
+      return byNormalizedPath.get(expectedFromRoot);
+    return [...byNormalizedPath.entries()].find(([name]) =>
+      name.endsWith("/" + normalized),
+    )?.[1];
   };
 
   const missingResults = files.filter((file) => !findSuite(file));
   const emptySuites = files.filter((file) => {
     const suite = findSuite(file);
     if (!suite) return false;
-    const assertions = Array.isArray(suite.assertionResults) ? suite.assertionResults : [];
+    const assertions = Array.isArray(suite.assertionResults)
+      ? suite.assertionResults
+      : [];
     return assertions.length === 0;
   });
 
@@ -304,21 +341,28 @@ export function summarizeApplyEvalRun({
   const failedTests = [];
   for (const file of files) {
     const suite = findSuite(file);
-    const assertions = Array.isArray(suite?.assertionResults) ? suite.assertionResults : [];
+    const assertions = Array.isArray(suite?.assertionResults)
+      ? suite.assertionResults
+      : [];
     for (const assertion of assertions) {
       if (assertion.status !== "failed") continue;
       failedTests.push({
         file,
         fullName: assertion.fullName ?? assertion.title ?? "(unnamed test)",
         failureMessages: Array.isArray(assertion.failureMessages)
-          ? assertion.failureMessages.map((msg) => String(msg).split("\n").slice(0, 6).join("\n"))
+          ? assertion.failureMessages.map((msg) =>
+              String(msg).split("\n").slice(0, 6).join("\n"),
+            )
           : [],
       });
     }
   }
 
   const groupSummaries = Object.fromEntries(
-    selectedGroups.map((name) => [name, summarizeFileList(resolvedGroups[name] ?? [], findSuite)]),
+    selectedGroups.map((name) => [
+      name,
+      summarizeFileList(resolvedGroups[name] ?? [], findSuite),
+    ]),
   );
 
   // Deduplicated totals across all unique files in the selected groups.
@@ -345,7 +389,10 @@ export function summarizeApplyEvalRun({
     totals.skipped === 0 &&
     Object.values(groupSummaries).every(
       (group) =>
-        group.files > 0 && group.total > 0 && group.failed === 0 && group.skipped === 0,
+        group.files > 0 &&
+        group.total > 0 &&
+        group.failed === 0 &&
+        group.skipped === 0,
     );
 
   return {

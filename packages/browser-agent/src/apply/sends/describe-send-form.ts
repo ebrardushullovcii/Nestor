@@ -6,11 +6,11 @@ import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
 } from "../form-state/step-receipts";
-import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
-import { pressControls } from "./verification-form";
-import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import type { ApplyFormObservation } from "../../page/page-types";
+import type { AuxiliaryTabFormState } from "../tabs/review-form";
+import { pressControls } from "./send-evidence";
 
 /** Which remembered fields belong to the form this control sends, and which sit in another form or on another site. */
 export function describeSendForm(
@@ -28,7 +28,7 @@ export function describeSendForm(
   const sendPage = prePress.url?.split(/[?#]/u)[0];
   const sendOrigin =
     prePress.origin || (sendPage ? URL.parse(sendPage)?.origin : undefined);
-  const sendControl = pressControls(run, prePress).find(
+  const sendControl = pressControls(prePress).find(
     (c) => c.ref === outcome.finalActionRef,
   );
   const sendEffectiveOrigin = sendControl?.frame?.origin ?? sendOrigin;

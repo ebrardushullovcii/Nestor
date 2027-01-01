@@ -6,17 +6,17 @@ import {
   isBackingChoiceControl,
   observedControlValue,
 } from "../form-state/step-receipts";
-import type {
-  ApplyAgentResult,
-  ApplyFormControl,
-  ApplyFormObservation,
-} from "../types";
+import type { ApplyAgentResult } from "../types";
 import {
   type ReviewFieldOwner,
   type ReviewFormBucket,
   collapsedPanelField,
   mountedControl,
 } from "./review-form";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 type FilledEntry = ApplyAgentResult["filled"][number];
 

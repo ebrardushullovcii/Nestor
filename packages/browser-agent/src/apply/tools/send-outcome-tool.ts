@@ -7,7 +7,7 @@ import { ApplySendOutcomeDecisionSchema } from "@nestor/contracts";
 import type { EmployerAuxiliaryPrePressResult } from "../sends/employer-auxiliary-send";
 import type { PrimaryOutOfBandPrePress } from "../sends/pre-action-snapshots";
 import type { ApplyRun } from "../run/apply-run";
-import { auxiliaryTab, isTrackedEmployerAuxTab } from "../tabs/helper-tabs";
+import { isTrackedEmployerAuxTab } from "../tabs/helper-tabs";
 import { currentScreenResets } from "../attachments/run-attachments";
 import { verificationFormForReport } from "../sends/verification-form";
 import { ledgerIdFor } from "../sends/open-send";
@@ -27,6 +27,7 @@ import {
 } from "../sends/pre-press-snapshots";
 import { note } from "../run/run-records";
 import { RECEIPT_CHECK_PARAMETER } from "./finish-tool";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** The model's word on what became of a send, kept in the send ledger. */
 export function createSendOutcomeTool(run: ApplyRun): AgentLoopTool {
@@ -144,12 +145,8 @@ export function createSendOutcomeTool(run: ApplyRun): AgentLoopTool {
           (sendPress?.tabId && run.privateAuxiliaryTabs.has(sendPress.tabId)) ||
           Boolean(
             run.page &&
-            auxiliaryTab(run, run.page) &&
-            !isTrackedEmployerAuxTab(
-              run,
-              run.page,
-              auxiliaryTab(run, run.page)!.id,
-            ),
+            auxiliaryTab(run.page) &&
+            !isTrackedEmployerAuxTab(run, run.page, auxiliaryTab(run.page)!.id),
           );
         traceApplyLifecycle({
           event: "apply_send_outcome",

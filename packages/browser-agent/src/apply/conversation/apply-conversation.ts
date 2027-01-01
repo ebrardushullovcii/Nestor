@@ -4,13 +4,17 @@ import { accountDraftFacts } from "../../page-tools/saved-login-tools";
 import { signInSessionFacts } from "../../page-tools/tab-tools";
 import { createApplySharedGuidance } from "../prompts/apply-prompts";
 import type { ApplyRun } from "../run/apply-run";
-import type { ApplyPageHands } from "../types";
-import { buildTurnFacts, type TurnFacts } from "./turn-facts";
-import { savedAnswerRecords, refreshAnswers } from "./saved-answer-updates";
+import {
+  buildTurnFacts,
+  type TurnFacts,
+  type HistorySnapshot,
+} from "./turn-facts";
 import { countPriorOriginFailedSends } from "../sends/send-evidence";
-
-type ReadHistory = NonNullable<ApplyRun["config"]["readApplicationHistory"]>;
-export type HistorySnapshot = Awaited<ReturnType<ReadHistory>> | undefined;
+import type { ApplyPageHands } from "../../page/page-types";
+import {
+  applicationSavedAnswers,
+  serializeApplicationData,
+} from "../facts/application-facts";
 
 /** What the conversation starts from. */
 export interface ConversationInput {
@@ -97,4 +101,23 @@ export async function openApplyConversation(
 
 export function observedFormUrl(run: ApplyRun) {
   return sanitizeRecordedUrl(run.lastSafePrimaryObservation?.url) ?? undefined;
+}
+
+function savedAnswerRecords(run: ApplyRun) {
+  return new Map(
+    applicationSavedAnswers(run.config.sources.reusableAnswers).map(
+      (answer) => [answer.storedFactId, serializeApplicationData(answer)],
+    ),
+  );
+}
+
+export async function refreshAnswers(run: ApplyRun) {
+  if (run.input.readReusableAnswers) {
+    // The service reads the complete library and this application's local
+    // answers. Merging the opening snapshot would resurrect deleted facts.
+    const current = await run.input.readReusableAnswers([]);
+    run.config.sources.reusableAnswers = [
+      ...new Map(current.map((answer) => [answer.id, answer])).values(),
+    ];
+  }
 }

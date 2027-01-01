@@ -1,13 +1,13 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
-import { controlValueFingerprint } from "./field-answers";
-import type { ApplyFormControl, ApplyFormObservation } from "../types";
+import { controlValueFingerprint } from "../../page/field-answers";
 import type { ApplyRun } from "../run/apply-run";
 import { reviewLabel, stablePickerAlias, fieldKeyFor } from "./field-keys";
-import {
-  auxiliaryTab,
-  isTrackedEmployerAuxTab,
-  tabScreenKey,
-} from "../tabs/helper-tabs";
+import { isTrackedEmployerAuxTab, tabScreenKey } from "../tabs/helper-tabs";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 export function provenanceKeyFor(
   run: ApplyRun,
@@ -40,7 +40,6 @@ export function countProvenanceKeys(
 }
 
 export function sameControlAfterRedraw(
-  run: ApplyRun,
   a: ApplyFormControl,
   b: ApplyFormControl,
 ) {
@@ -55,8 +54,8 @@ export function sameControlAfterRedraw(
   )
     return true;
   if (a.nativeIdentity || b.nativeIdentity) return false;
-  const aliasA = stablePickerAlias(run, a);
-  const aliasB = stablePickerAlias(run, b);
+  const aliasA = stablePickerAlias(a);
+  const aliasB = stablePickerAlias(b);
   if (aliasA?.kind === "value" || aliasB?.kind === "value") {
     return (
       aliasA?.kind === "value" &&
@@ -64,8 +63,8 @@ export function sameControlAfterRedraw(
       aliasA.label === aliasB.label
     );
   }
-  const labelA = aliasA?.label || reviewLabel(run, a);
-  const labelB = aliasB?.label || reviewLabel(run, b);
+  const labelA = aliasA?.label || reviewLabel(a);
+  const labelB = aliasB?.label || reviewLabel(b);
   return Boolean(labelA) && labelA === labelB;
 }
 
@@ -91,10 +90,10 @@ export function computeControlProvenance(
   run: ApplyRun,
   observation: ApplyFormObservation,
 ): ReadonlyMap<string, "agent-set" | "page-prefilled"> | undefined {
-  const activeAux = auxiliaryTab(run, observation);
+  const activeAux = auxiliaryTab(observation);
   if (activeAux && !isTrackedEmployerAuxTab(run, observation, activeAux.id))
     return undefined;
-  const screen = tabScreenKey(run, observation);
+  const screen = tabScreenKey(observation);
   const seenKeys = run.seenScreenControlKeys.get(screen) ?? new Set<string>();
   const keyCounts = countProvenanceKeys(run, observation);
   const screenAgentKeys = run.agentSetKeysByScreen.get(screen);

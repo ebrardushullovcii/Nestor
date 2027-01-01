@@ -19,7 +19,7 @@ import { resolveHandedControl } from "./handed-controls";
  * Preserves an explicit needsPerson handoff even if forPerson arrives empty,
  * so a verification or on-page handoff never silently degrades into failed.
  */
-export function resolveFinishForPerson(
+function resolveFinishForPerson(
   forPerson: readonly ApplyPersonRequest[],
   needsPerson: boolean,
   reason: string,

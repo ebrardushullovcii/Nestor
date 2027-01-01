@@ -1,10 +1,5 @@
-import {
-  buildSharedEligibilityGuidance,
-  SHARED_WORK_ELIGIBILITY_RULES,
-} from "@nestor/core";
-import { COUNTRY_SCOPE_GUIDANCE } from "../shared/person-eligibility";
-
-export { buildSharedEligibilityGuidance, SHARED_WORK_ELIGIBILITY_RULES };
+import { buildSharedEligibilityGuidance } from "@nestor/core";
+import { COUNTRY_SCOPE_GUIDANCE } from "../../agent/person-eligibility";
 
 /** Pairs the shared eligibility rules with the Fit verdict and score bands. */
 export function buildFitEligibilityInstructions(

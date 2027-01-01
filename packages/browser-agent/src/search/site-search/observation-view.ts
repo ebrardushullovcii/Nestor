@@ -1,5 +1,4 @@
 import type { AgentLoopMessage } from "@nestor/agent-runtime";
-import type { ApplyFormObservation } from "../../apply/types";
 import { createViewLedger } from "../../page-tools/superseded-views";
 import type { AnnotatedKnownView } from "../shared/known-postings";
 import { searchObservationDelta } from "./observation-delta";
@@ -7,8 +6,10 @@ import {
   type CompactedSearchObservation,
   compactSearchObservation,
   formatCompactedSearchObservation,
+  isInvisibleSearchControl,
 } from "./compact-observation";
-import { collapseBlankRuns } from "../../apply/page/page-view";
+import { collapseBlankRuns } from "../../page/page-view";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 /**
  * Values most visible page entries share, stated once in every full view
@@ -50,7 +51,7 @@ const ENTRY_DEFAULTS = {
 
 const DEFAULTS_NOTE = `Entry fields left out have these values: ${JSON.stringify(ENTRY_DEFAULTS)}.`;
 
-export interface SearchViewOptions {
+interface SearchViewOptions {
   keepImageEvidence?: boolean;
   /**
    * Optional lossless storage for omitted invisible controls (cssHidden,
@@ -87,23 +88,6 @@ export function describeSearchText(
     : text;
 }
 
-export function isInvisibleSearchControl(entry: unknown): boolean {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
-  const visibility = (entry as { visibility?: unknown }).visibility;
-  if (
-    !visibility ||
-    typeof visibility !== "object" ||
-    Array.isArray(visibility)
-  )
-    return false;
-  const v = visibility as {
-    cssHidden?: unknown;
-    zeroSize?: unknown;
-    offCanvas?: unknown;
-  };
-  return v.cssHidden === true || v.zeroSize === true || v.offCanvas === true;
-}
-
 function withoutDefaults(
   entry: unknown,
   defaults: Record<string, unknown>,
@@ -124,7 +108,7 @@ function withoutDefaults(
  * offCanvas) omitted from `controls` with their exact count and optional
  * read_context_part handle recorded transparently.
  */
-export function searchViewOf(
+function searchViewOf(
   observation: ApplyFormObservation,
   options?: SearchViewOptions,
 ): ApplyFormObservation {
@@ -172,7 +156,7 @@ export function searchViewOf(
   return view as unknown as ApplyFormObservation;
 }
 
-export const UNCHANGED_VIEW_NOTE =
+const UNCHANGED_VIEW_NOTE =
   "The page matches the named full base view: same address, links and text. Only observation metadata differs, if supplied in set/unset. Use that view's handles.";
 
 const metadata = new Set(["observedAt", "networkMutationCount", "signature"]);

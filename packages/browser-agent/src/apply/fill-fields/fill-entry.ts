@@ -11,7 +11,7 @@ import type {
   DeferredFillRecord,
   UploadAttemptRecord,
 } from "../run/run-records";
-import { auxiliaryTab, isPrivateAuxTab } from "../tabs/helper-tabs";
+import { isPrivateAuxTab } from "../tabs/helper-tabs";
 import type { ApplyProposal } from "../types";
 import {
   describeBatch,
@@ -26,7 +26,8 @@ import {
 import { findRedrawnField } from "./redrawn-field";
 import { settlePendingFills } from "./settle-fills";
 import { note } from "../run/run-records";
-import { readPage } from "../page/observe";
+import { readPage } from "../observing/observe";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** One entry of the batch. An answer here ends the batch. */
 export async function fillEntry(
@@ -64,8 +65,8 @@ export async function fillEntry(
   try {
     const isPrivateTab = Boolean(
       run.page &&
-      auxiliaryTab(run, run.page) &&
-      isPrivateAuxTab(run, run.page, auxiliaryTab(run, run.page)!.id),
+      auxiliaryTab(run.page) &&
+      isPrivateAuxTab(run, run.page, auxiliaryTab(run.page)!.id),
     );
     const canDefer =
       !isPrivateTab &&
@@ -176,7 +177,7 @@ async function attemptEntry(
     result,
     ...noted,
     uploadRejected:
-      step.tool === "upload" && isObservedUploadRejection(run, noted.upload),
+      step.tool === "upload" && isObservedUploadRejection(noted.upload),
   };
 }
 
@@ -251,7 +252,7 @@ function stopAfterUpload(
   const failed = uploadRejected || result.status === "failed";
   // A pending file transfer is not a completed batch entry. Parsing
   // can still redraw or overwrite every field that follows it.
-  if (!failed && isPendingUpload(batch.run, upload)) {
+  if (!failed && isPendingUpload(upload)) {
     const reason = `entry ${index + 1} (upload) is pending`;
     batch.lines.push(
       ...entriesNotAttempted(batch, index + 1, reason),

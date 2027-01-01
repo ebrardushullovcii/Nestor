@@ -1,53 +1,9 @@
-import {
-  normalizeFormQuestionPrompt,
-  type CandidateReusableAnswer,
-} from "@nestor/contracts";
-import { fieldNamesAnotherPerson } from "../answers/github-username";
-import type { ApplyAnswerSources, ApplyFormControl } from "../types";
+import { type CandidateReusableAnswer } from "@nestor/contracts";
+import type { ApplyAnswerSources } from "../types";
 import {
   applicationOwnerFacts,
   extractResumeSkillsFromText,
 } from "./owner-facts";
-import { requiresSavedNationalityAnswer } from "../answers/countries";
-
-export const RESIDENCE_COUNTRY_LABELS: readonly string[] = [
-  "country",
-  "country of residence",
-  "residence country",
-  "current country",
-  "what country are you based in",
-  "what is your current country of residence",
-];
-export const PROFILE_TEXT_FIELD_LABELS: Record<string, readonly string[]> = {
-  "profile.summary": ["summary", "professional summary"],
-  "profile.headline": ["headline", "professional headline"],
-};
-export function applicantContactGroup(control: ApplyFormControl): boolean {
-  // Section names describe layout, not the person a leaf question refers to.
-  // Reference/supervisor exclusions inspect the whole ancestry and still win.
-  return (
-    !fieldNamesAnotherPerson(control) &&
-    !/\b(?:former|previous|maiden|birth)\b/iu.test(
-      `${control.sectionPath?.join(" ") ?? ""} ${control.groupLabel} ${control.hint ?? ""} ${control.placeholder}`,
-    )
-  );
-}
-/** A typed applicant-country reading or an explicit residence label. */
-export function isExplicitResidenceCountryControl(
-  control: ApplyFormControl,
-): boolean {
-  const label = normalizeFormQuestionPrompt(control.label);
-  return (
-    ((label !== "country" &&
-      RESIDENCE_COUNTRY_LABELS.includes(label) &&
-      applicantContactGroup(control)) ||
-      (control.answerTags?.kind === "residence_country" &&
-        control.answerTags.sourceId === "profile.currentCountry")) &&
-    !fieldNamesAnotherPerson(control) &&
-    !requiresSavedNationalityAnswer(control.label) &&
-    control.asksHiringCountry !== true
-  );
-}
 
 /** Empty strings and lists carry no evidence; preserve explicit unknown, No and zero. */
 export function serializeApplicationData(
@@ -61,32 +17,6 @@ export function serializeApplicationData(
       ? undefined
       : entry,
   );
-}
-
-/**
- * Saved records, including marked suggestions, with this application's own
- * answers and exact visible questions first. Nothing is dropped for length:
- * a missing saved answer is a question asked again.
- */
-export function relevantSavedAnswers(
-  answers: readonly CandidateReusableAnswer[],
-  questions: readonly string[] = [],
-): CandidateReusableAnswer[] {
-  const normalized = questions.map(normalizeFormQuestionPrompt);
-  const words = new Set(
-    normalized.flatMap((question) =>
-      question.split(" ").filter((word) => word.length > 3),
-    ),
-  );
-  const score = (answer: CandidateReusableAnswer) => {
-    const question = normalizeFormQuestionPrompt(answer.question);
-    return (
-      (answer.id.startsWith("application_") ? 10000 : 0) +
-      (normalized.includes(question) ? 1000 : 0) +
-      question.split(" ").filter((word) => words.has(word)).length
-    );
-  };
-  return [...answers].sort((left, right) => score(right) - score(left));
 }
 
 /**
@@ -151,20 +81,4 @@ export function applicationJobFacts(
       ? { siteQuotaCooldown: sources.siteQuotaCooldown }
       : {}),
   };
-}
-
-/** An explicit answer on the retained application is the person's decision. */
-export function isAnswerFromThisApplication(
-  answer: CandidateReusableAnswer | null,
-  application: { resultId?: string; applicationRecordId?: string },
-  location: string | null,
-): boolean {
-  const scope = answer?.applicationScope;
-  if (!scope) return false;
-  if (scope.location && scope.location !== location) return false;
-  return Boolean(
-    (application.resultId && scope.resultId === application.resultId) ||
-    (application.applicationRecordId &&
-      scope.applicationRecordId === application.applicationRecordId),
-  );
 }

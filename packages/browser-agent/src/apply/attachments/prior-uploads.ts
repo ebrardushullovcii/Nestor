@@ -4,11 +4,7 @@ import {
 } from "@nestor/contracts";
 import { screenKey } from "../form-state/form-replay";
 import { questionPrompt } from "../form-state/question-text";
-import type {
-  ApplyFormControl,
-  ApplyFormObservation,
-  PriorUploadReceipt,
-} from "../types";
+import type { PriorUploadReceipt } from "../types";
 import {
   type TrackedAttemptedAttachment,
   headingSignatureOf,
@@ -19,13 +15,17 @@ import { isRejectedInObservationUploads } from "./upload-invalidations";
 import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 import { isFileNameVisiblyPresentOnForm } from "./files-on-page";
 import { observedAttachmentLifecycle } from "./upload-state";
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
 
 /**
  * True when a cross-attempt receipt belongs to the same origin AND, whenever a
  * non-root upload path was recorded, to the same posting/application path (or
  * a child step under it). Fails closed when `receipt.origin` is missing.
  */
-export function matchesPriorUploadScope(
+function matchesPriorUploadScope(
   receipt: Pick<PriorUploadReceipt, "origin" | "pageUrl" | "fieldKey">,
   observation: Pick<ApplyFormObservation, "origin" | "url">,
 ): boolean {

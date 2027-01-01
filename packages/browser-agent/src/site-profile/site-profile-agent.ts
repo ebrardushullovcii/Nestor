@@ -28,16 +28,16 @@ import {
   withReasoningTask,
   type LLMClient,
 } from "../agent/contracts";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import {
   describeBrowserPermissions,
   withBrowserPermissions,
-} from "../agent/browser-permissions";
+} from "../page/browser-permissions";
 import { createPageTools, type PageTools } from "../page-tools/page-tools";
 import { signInSessionFacts } from "../page-tools/tab-tools";
 import { reportText, siteProfileReportTool } from "./site-profile-report";
-import { describeObservation } from "../apply/page/page-changes";
+import { describeObservation } from "../page/page-changes";
 import { KEYBOARD_INSTRUCTIONS } from "../page-tools/keyboard-tools";
+import type { ApplyFormObservation, ApplyPageHands } from "../page/page-types";
 
 export interface SiteProfileAgentInput {
   hands: ApplyPageHands;

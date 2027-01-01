@@ -1,10 +1,11 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
-import type { ApplyAgentResult, ApplyFormObservation } from "../types";
+import type { ApplyAgentResult } from "../types";
 import {
   type AuxiliaryTrackedAttachment,
   sanitizeUploadPageUrl,
 } from "./tab-upload-state";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export interface AuxiliaryAttachmentReceiptMeta {
   fieldKey: string;

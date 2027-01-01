@@ -1,8 +1,39 @@
-import {
-  NON_TEXT_HTML_TAGS,
-  CHROME_HTML_TAGS,
-  BLOCK_HTML_TAGS,
-} from "./listing-page-text";
+import type { DefaultTreeAdapterTypes as Tree } from "parse5";
+
+export const NON_TEXT_HTML_TAGS = new Set([
+  "script",
+  "style",
+  "noscript",
+  "template",
+  "svg",
+  "canvas",
+  "iframe",
+  "object",
+  "audio",
+  "video",
+  "embed",
+]);
+
+export const CHROME_HTML_TAGS = new Set(["nav", "aside", "footer"]);
+
+export const BLOCK_HTML_TAGS = new Set([
+  "p",
+  "div",
+  "ul",
+  "ol",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "tr",
+  "section",
+  "article",
+  "blockquote",
+  "dd",
+  "dt",
+]);
 
 export const TAG_BLOCK = 1;
 
@@ -260,4 +291,19 @@ export function findRawTextClose(
     search = idx + 2;
   }
   return { closeStart: len, afterClose: len };
+}
+
+export function isElementNode(node: Tree.Node): node is Tree.Element {
+  return "tagName" in node && typeof node.tagName === "string";
+}
+
+export function elementAttr(
+  element: Tree.Element,
+  name: string,
+): string | null {
+  const lower = name.toLowerCase();
+  const attr = element.attrs.find(
+    (entry) => entry.name.toLowerCase() === lower,
+  );
+  return attr ? attr.value : null;
 }

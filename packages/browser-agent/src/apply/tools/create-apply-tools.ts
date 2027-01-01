@@ -7,13 +7,12 @@ import {
   createSavedLoginTools,
   createVaultPageReader,
 } from "../../page-tools/saved-login-tools";
-import type { ApplyPageHands } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
-import { auxiliaryTab, isTrackedFormPage } from "../tabs/helper-tabs";
-import { observe, readPage } from "../page/observe";
-import { describeView } from "../page/describe-view";
-import { saveProgress } from "../page/save-progress";
+import { isTrackedFormPage } from "../tabs/helper-tabs";
+import { observe, readPage } from "../observing/observe";
+import { describeView } from "../observing/describe-view";
+import { saveProgress } from "../observing/save-progress";
 import { createPageActionTools } from "./page-action-tools";
 import {
   createListDocumentsTool,
@@ -23,6 +22,8 @@ import { createSendInvestigationTool } from "./send-investigation-tool";
 import { createSendOutcomeTool } from "./send-outcome-tool";
 import { createFillFieldsTool } from "../fill-fields/fill-fields";
 import { isKnownEmployerUrl } from "../tabs/employer-tabs";
+import type { ApplyPageHands } from "../../page/page-types";
+import { auxiliaryTab } from "../../page/page-view";
 
 /** Every tool the model has while it applies, in the order it sees them. */
 export function createApplyTools(
@@ -71,7 +72,7 @@ export function createApplyTools(
       if (!isTrackedFormPage(run, run.page)) return null;
       const control = run.page.controls.find((field) => field.ref === ref);
       if (!control) return null;
-      const tab = auxiliaryTab(run, run.page);
+      const tab = auxiliaryTab(run.page);
       const form = tab
         ? run.auxiliaryTabForms.get(tab.id)
         : { reviewFilled: run.reviewFilled, filled: run.filled };

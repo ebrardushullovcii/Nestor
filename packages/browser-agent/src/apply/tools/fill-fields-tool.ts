@@ -1,14 +1,13 @@
 import type { ApplyAgentConfig, ApplyProposal } from "../types";
-import { asRecord } from "./argument-values";
+import { asRecord, type ApplyToolDefinition } from "./argument-values";
 import {
   GROUNDED_IN_PARAMETER_COMPACT,
   STORED_FACT_PARAMETER_COMPACT,
-  type ApplyToolDefinition,
 } from "./tool-list";
 import { parseProposalArguments, fieldArgumentError } from "./parse-proposal";
 
 /** A batch carries the same proposals as the single-field tools. */
-export const FILL_FIELDS_TOOL_DEFINITION = {
+const FILL_FIELDS_TOOL_DEFINITION = {
   type: "function",
   function: {
     name: "fill_fields",
@@ -104,7 +103,7 @@ export function fillFieldsDefinition(
   };
 }
 
-export type FillFieldsEntry = Extract<
+type FillFieldsEntry = Extract<
   ApplyProposal,
   { tool: "type" | "select" | "set_checkbox" | "upload" | "click" }
 >;

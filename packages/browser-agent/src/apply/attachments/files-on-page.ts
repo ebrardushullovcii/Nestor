@@ -1,4 +1,3 @@
-import type { ApplyFormObservation } from "../types";
 import {
   type FileNameMatchOptions,
   fileNameBoundaryPattern,
@@ -8,7 +7,8 @@ import {
   splitTextSegments,
   segmentHasNegativeContext,
   textShowsFileNamePositively,
-} from "./file-names-in-text";
+} from "../../page/file-names-in-text";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 function stripEditableControlValues(
   bodyText: string,

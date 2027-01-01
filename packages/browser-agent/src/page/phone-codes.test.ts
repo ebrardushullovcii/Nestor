@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { phoneCallingCode } from "./phone-answer";
+import { phoneCallingCode } from "./phone-codes";
 
 test.each([
   ["+49 555 0000000", "+49"],

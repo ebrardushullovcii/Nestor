@@ -1,4 +1,4 @@
-import type { ApplyFormObservation } from "../../apply/types";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 const PAGINATION_QUERY_KEYS = new Set([
   "page",

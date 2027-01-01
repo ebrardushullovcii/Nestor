@@ -1,20 +1,16 @@
 import type { ApplyPersonRequest } from "@nestor/contracts";
 import { questionPrompt } from "../form-state/question-text";
-import type { ApplyFormControl } from "../types";
 import type { ApplyRun } from "../run/apply-run";
+import type { ApplyFormControl } from "../../page/page-types";
 
-export function stripObservedRefPrefix(
-  run: ApplyRun,
-  text: string,
-  ref: string,
-): string {
+function stripObservedRefPrefix(text: string, ref: string): string {
   const escaped = ref.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   return text
     .replace(new RegExp(`^${escaped}(?:\\s*[:—–]\\s*|\\s+-\\s+)`, "su"), "")
     .trim();
 }
 
-export function cleanNeedsYouPrompt(run: ApplyRun, text: string): string {
+export function cleanNeedsYouPrompt(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
   let current = trimmed;
@@ -44,7 +40,7 @@ export function resolveHandedControl(
     const control = run.page?.controls.find((entry) => entry.ref === item.ref);
     const cleaned =
       typeof item.question === "string"
-        ? stripObservedRefPrefix(run, item.question.trim(), item.ref)
+        ? stripObservedRefPrefix(item.question.trim(), item.ref)
         : "";
     return {
       control,
@@ -73,7 +69,7 @@ export function resolveHandedControl(
   return { control: undefined };
 }
 
-export function handedControl(run: ApplyRun, item: ApplyPersonRequest) {
+function handedControl(run: ApplyRun, item: ApplyPersonRequest) {
   return resolveHandedControl(run, item).control;
 }
 
@@ -83,10 +79,7 @@ export function groupedControls(run: ApplyRun, refs: readonly string[]) {
   );
 }
 
-export function groupedPicker(
-  run: ApplyRun,
-  controls: readonly ApplyFormControl[],
-) {
+export function groupedPicker(controls: readonly ApplyFormControl[]) {
   const [control] = controls;
   return controls.length === 1 &&
     (control?.kind === "select" || control?.kind === "combobox")
@@ -102,7 +95,7 @@ export async function readHandedOptions(
   for (const item of forPerson) {
     const control =
       typeof item !== "string" && "refs" in item
-        ? groupedPicker(run, groupedControls(run, item.refs))
+        ? groupedPicker(groupedControls(run, item.refs))
         : handedControl(run, item);
     if (
       !control ||

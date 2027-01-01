@@ -12,7 +12,7 @@ import {
 import {
   buildListingFitPerson,
   candidateEligibility,
-} from "../shared/person-eligibility";
+} from "../../agent/person-eligibility";
 import type { fitSchema } from "./fit-response";
 import { fitCountryCodes } from "./country-codes";
 import { withoutRepeatedBlocks } from "../model/repeated-text";
@@ -59,7 +59,7 @@ Return {"fits":[{"id":123,"e":{"quote":"verbatim scope quote","explanation":"wor
  * asks for about FIT_SHORT_MAX characters; a longer one is kept and the row
  * fits it to its room. Null only when the model wrote none.
  */
-export function shortFitReason(short: string): string | null {
+function shortFitReason(short: string): string | null {
   const text = short
     .trim()
     .replace(/[.;,\s]+$/u, "")

@@ -1,6 +1,6 @@
-import type { KnownJobUrlLookup } from "@nestor/contracts";
-import type { ApplyFormObservation } from "../../apply/types";
+import type { KnownJobUrlLookup, JobPosting } from "@nestor/contracts";
 import { postingRouteHash } from "./job-identity";
+import type { ApplyFormObservation } from "../../page/page-types";
 
 export type KnownPostingStatus =
   | "applied"
@@ -29,11 +29,11 @@ export interface KnownPostingQuery {
   cardLines?: readonly string[] | undefined;
 }
 
-export type KnownPostingDetailsLookup = (
+type KnownPostingDetailsLookup = (
   queries: readonly KnownPostingQuery[],
 ) => Promise<ReadonlyMap<number, KnownPostingMatch>>;
 
-export interface KnownJobUrlLookupWithDetails extends KnownJobUrlLookup {
+interface KnownJobUrlLookupWithDetails extends KnownJobUrlLookup {
   lookupKnownPostings?: KnownPostingDetailsLookup;
 }
 
@@ -278,4 +278,14 @@ export async function resolveKnownPostingMatches(
   }
 
   return results;
+}
+
+// Runaway protection only: productive searches routinely need hundreds of turns.
+/** How long one search turn may wait for the model before it is asked again. */
+
+export function jobKey(
+  job: Pick<JobPosting, "canonicalUrl" | "sourceJobId" | "source">,
+): string {
+  const url = job.canonicalUrl ? postingUrlKey(job.canonicalUrl) : null;
+  return url ? `url:${url}` : `id:${job.source}:${job.sourceJobId}`;
 }

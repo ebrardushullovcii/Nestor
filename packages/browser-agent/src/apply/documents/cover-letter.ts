@@ -5,8 +5,9 @@ import {
 } from "@nestor/contracts";
 import { DOCUMENT_PROSE_GUIDANCE } from "@nestor/core";
 import { applicationFacts } from "../facts/application-facts";
-import { normalizeSignal } from "../page/control-classification";
-import type { ApplyAnswerSources, ApplyFormControl } from "../types";
+import { normalizeSignal } from "../../page/control-classification";
+import type { ApplyAnswerSources } from "../types";
+import type { ApplyFormControl } from "../../page/page-types";
 
 export const APPLICATION_DOCUMENT_GROUNDING =
   "Focus on verified experience in the applicant record that is relevant to the role. Write in a single, unified candidate voice where the attached resume IS the candidate's own background: never contrast 'my profile' with 'my attached CV' or 'my resume', never mention resume tailoring, drafting, tailoring modes, or skill extensions, and never narrate how skills or experience were adapted from one document to another. Never assert a categorical negative, such as never having worked with a technology or not speaking a language, unless the applicant record explicitly states it. Mention explicit saved constraints such as remote work or location only when directly asked or strictly relevant to the role.";
@@ -35,15 +36,6 @@ export function isCoverLetterControl(control: ApplyFormControl): boolean {
       normalizeSignal(`${control.groupLabel} ${control.label}`),
     )
   );
-}
-
-/** Whether the saved applying preference allows this exact letter field. */
-export function coverLetterPolicyAllows(
-  control: ApplyFormControl,
-  policy: "never" | "when_required" | "when_possible",
-): boolean {
-  if (policy === "never") return false;
-  return policy === "when_possible" || control.required;
 }
 
 /** Whether the form wants the letter as a file or typed into a box. */
@@ -103,7 +95,7 @@ export interface CoverLetterRequest {
 }
 
 /** Application-relevant profile facts, without internal storage metadata. */
-export function buildApplicationProfileGrounding(
+function buildApplicationProfileGrounding(
   profile: CandidateProfile,
   reusableAnswers: ApplyAnswerSources["reusableAnswers"] = [],
 ): string {
@@ -117,7 +109,7 @@ export function buildApplicationProfileGrounding(
  * because writing a letter in the wrong language is worse than writing in the
  * language the posting was already read in.
  */
-export function detectPostingLanguage(description: string): string | null {
+function detectPostingLanguage(description: string): string | null {
   const text = ` ${normalizeSignal(description.slice(0, 4_000))} `;
   if (!text.trim()) {
     return null;

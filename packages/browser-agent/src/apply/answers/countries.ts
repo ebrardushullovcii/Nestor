@@ -70,27 +70,11 @@ export function countriesIn(text: string): Set<string> {
   return result;
 }
 
-/** Exact country terms for a full-question allow list, including UK shorthand. */
-export function countryTerms(code: string): string[] {
-  countriesIn("");
-  return [
-    ...new Set(
-      (countryNames ?? [])
-        .filter((entry) => entry.code === code)
-        .map((entry) => entry.name),
-    ),
-  ];
-}
-
-/** These facts are never established by residence, location, language or work eligibility. */
-export const NATIONALITY_ANSWER_REASON =
-  "Residence does not establish passport country or citizenship. Please supply your answer to this question.";
-
 export function requiresSavedNationalityAnswer(question: string): boolean {
   return nationalityQuestionIdentity(question) !== null;
 }
 
-export function nationalityQuestionIdentity(question: string): string | null {
+function nationalityQuestionIdentity(question: string): string | null {
   const normalized = question.normalize("NFKD").replace(/\p{M}/gu, "");
   if (
     /\b(?:passport(?:\s+(?:issuing|issuance))?\s+country|country\s+(?:of|issuing)\s+(?:your\s+)?passport)\b/iu.test(

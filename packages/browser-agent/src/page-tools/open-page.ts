@@ -3,10 +3,10 @@ import {
   rememberVerificationSecret,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { describeObservation } from "../apply/page/page-changes";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
+import { describeObservation } from "../page/page-changes";
 import { typeAndCheck } from "./text-retention";
 import { ok } from "./tool-kit";
+import type { ApplyFormObservation, ApplyPageHands } from "../page/page-types";
 
 export interface PageToolPolicy {
   /**

@@ -1,5 +1,4 @@
 import type { AgentLoopTool } from "@nestor/agent-runtime";
-import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import { createFieldTools } from "./field-tools";
 import { createKeyboardTools } from "./keyboard-tools";
 import { createMoveTools, goBackTool, settleAfterKeyPress } from "./move-tools";
@@ -25,6 +24,7 @@ import {
   withBrowserErrors,
 } from "./tool-kit";
 import { createVisualPageTools } from "./visual-tools";
+import type { ApplyFormObservation, ApplyPageHands } from "../page/page-types";
 
 /**
  * The ordinary powers a person has in a browser, as tools.

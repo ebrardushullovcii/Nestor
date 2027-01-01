@@ -1,10 +1,8 @@
-import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { buildAttachmentReceipt } from "../attachments/attachment-receipt";
 import {
   buildLiveEmployerAuxiliaryPrePressSnapshot,
   type EmployerAuxiliaryPrePressResult,
-  type EmployerAuxiliarySendSnapshot,
 } from "./employer-auxiliary-send";
 import { questionPrompt } from "../form-state/question-text";
 import {
@@ -13,21 +11,17 @@ import {
 } from "../form-state/step-receipts";
 import type {
   ApplyAgentResult,
-  ApplyFormControl,
-  ApplyFormObservation,
   ApplyPrePressSnapshot,
+  PrimarySendSnapshot,
+  EmployerAuxiliarySendSnapshot,
 } from "../types";
 import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
-import type { AuxiliaryTabFormState } from "../tabs/tab-form";
 import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
-
-export interface PrimarySendSnapshot {
-  finalUrl: string | null;
-  reviewFilled: ApplyAgentResult["filled"];
-  observedFieldKeys: string[];
-  attachments: ApplyAgentResult["attachments"];
-  attachmentReceipt?: ApplicationAttachmentReceipt;
-}
+import type {
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "../../page/page-types";
+import type { AuxiliaryTabFormState } from "../tabs/review-form";
 
 export interface PrimaryOutOfBandPrePress {
   origin: string | null;

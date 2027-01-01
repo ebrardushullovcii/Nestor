@@ -6,7 +6,7 @@ import {
   createApplyTaskPrompt,
 } from "../prompts/apply-prompts";
 import { APPLY_SUPERSEDED_CONTENT_BATCH_CHARS } from "./view-history";
-import { describeView } from "../page/describe-view";
+import { describeView } from "../observing/describe-view";
 import type { ApplyRun } from "../run/apply-run";
 import {
   openApplyConversation,
@@ -17,7 +17,7 @@ import { createApplyModel } from "./ask-model";
 import { refreshTurnFacts, restoreAfterCompaction } from "./refresh-facts";
 import { runApplyTool } from "./run-tool";
 import { APPLY_MODEL_IDLE_TIMEOUT_MS } from "../run/run-config";
-import { readPage } from "../page/observe";
+import { readPage } from "../observing/observe";
 import { describeDocuments } from "../attachments/run-attachments";
 import { supersededContent } from "./superseded-content";
 import { applicationResumeFactsMessage } from "../facts/earlier-attempts";

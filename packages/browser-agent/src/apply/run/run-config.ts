@@ -1,16 +1,23 @@
 import type { ApplyAgentConfig } from "../types";
-import type { ApplyRun } from "./apply-run";
 import type {
   ApplyWriteResult,
   SubmissionFieldAction,
 } from "@nestor/contracts";
 
+/** What the run knows about the page write it is doing now. */
+interface WriteUnderWay {
+  activeFieldAction: SubmissionFieldAction | undefined;
+  latestSelectResult: ApplyWriteResult | null;
+}
+
 /** The run's settings, with browser hands that remember which kind of write is under way. */
 export function createRunConfig(
-  run: Pick<ApplyRun, "input" | "signal" | "hands" | "documentCatalog"> &
-    Parameters<typeof withFieldAction>[0] & {
-      latestSelectResult: ApplyRun["latestSelectResult"];
-    },
+  run: WriteUnderWay & {
+    readonly input: ApplyAgentConfig;
+    readonly signal: AbortSignal;
+    readonly hands: ApplyAgentConfig["hands"];
+    readonly documentCatalog: ApplyAgentConfig["sources"]["documents"];
+  },
 ): ApplyAgentConfig {
   return {
     ...run.input,
@@ -60,12 +67,14 @@ export function createRunConfig(
 // (ai-providers REASONING_SUMMARY_MODEL_PROGRESS_IDLE_TIMEOUT_MS).
 export const APPLY_MODEL_IDLE_TIMEOUT_MS = 300_000;
 
-export function readLatestSelectResult(run: ApplyRun): ApplyWriteResult | null {
+export function readLatestSelectResult(
+  run: WriteUnderWay,
+): ApplyWriteResult | null {
   return run.latestSelectResult;
 }
 
-export async function withFieldAction<T>(
-  run: ApplyRun,
+async function withFieldAction<T>(
+  run: WriteUnderWay,
   action: SubmissionFieldAction,
   write: () => Promise<T>,
 ): Promise<T> {
