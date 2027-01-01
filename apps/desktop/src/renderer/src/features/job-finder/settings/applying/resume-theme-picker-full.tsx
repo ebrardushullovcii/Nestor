@@ -45,6 +45,11 @@ export function ResumeThemePickerFull(props: {
     previewBoxRef,
   );
 
+  const labelCounts = new Map<string, number>();
+  for (const theme of themes) {
+    labelCounts.set(theme.label, (labelCounts.get(theme.label) ?? 0) + 1);
+  }
+
   return (
     <div
       className="grid min-w-0 gap-4"
@@ -74,8 +79,7 @@ export function ResumeThemePickerFull(props: {
                 // The name once: the template's own name, with its variant
                 // only where two templates share that name.
                 displayName={
-                  themes.filter((other) => other.label === theme.label).length >
-                  1
+                  (labelCounts.get(theme.label) ?? 0) > 1
                     ? getTemplateOptionLabel(theme)
                     : theme.label
                 }
