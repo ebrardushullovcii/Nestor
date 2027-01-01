@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { ShortlistStatusMark } from "../job/shortlist-status-mark";
+import { ShortlistStatusMark } from "../../job/shortlist-status-mark";
 import { createResumeDraftPatch } from "./resume-section-editor-helpers";
 const GENERATED_ORIGINS = new Set<ResumeDraftBullet["origin"]>([
   "ai_generated",

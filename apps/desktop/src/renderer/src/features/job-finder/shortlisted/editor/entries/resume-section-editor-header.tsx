@@ -12,7 +12,7 @@ import {
 import type { ResumeDraftSection } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { ShortlistStatusMark } from "../job/shortlist-status-mark";
+import { ShortlistStatusMark } from "../../job/shortlist-status-mark";
 import { createResumeDraftPatch } from "./resume-section-editor-helpers";
 
 export interface SectionMoves {

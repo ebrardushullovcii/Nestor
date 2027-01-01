@@ -1,4 +1,4 @@
-import type { ResumeEditorState } from "../resume/loading/use-resume-view-state";
+import type { ResumeEditorState } from "../../resume/loading/use-resume-view-state";
 import type { ResumeChangeResult } from "@nestor/contracts";
 import type { ResumeDraft, StoredResume } from "@nestor/contracts";
 import { useCallback } from "react";

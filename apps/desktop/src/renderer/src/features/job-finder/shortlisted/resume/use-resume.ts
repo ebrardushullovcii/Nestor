@@ -1,12 +1,12 @@
 import { useResumeViewState } from "./loading/use-resume-view-state";
-import { useResumePersistence } from "../editor/use-resume-persistence";
+import { useResumePersistence } from "../editor/persistence/use-resume-persistence";
 import { useResumeLoad } from "./loading/use-resume-load";
-import { useResumeBackgroundSave } from "../editor/use-resume-background-save";
+import { useResumeBackgroundSave } from "../editor/persistence/use-resume-background-save";
 import { useResumeJobLifecycle } from "./loading/use-resume-job-lifecycle";
-import { useResumeAutosave } from "../editor/use-resume-autosave";
+import { useResumeAutosave } from "../editor/persistence/use-resume-autosave";
 import { useResumePreviewDrawing } from "./loading/use-resume-preview-drawing";
-import { useResumeEditHistory } from "../editor/use-resume-edit-history";
-import { useResumeFlush } from "../editor/use-resume-flush";
+import { useResumeEditHistory } from "../editor/persistence/use-resume-edit-history";
+import { useResumeFlush } from "../editor/persistence/use-resume-flush";
 
 /**
  * One shortlisted job's resume in the editor: the saved resume, the draft as

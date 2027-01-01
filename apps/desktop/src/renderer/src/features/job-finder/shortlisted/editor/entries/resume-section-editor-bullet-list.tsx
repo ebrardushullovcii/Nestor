@@ -9,7 +9,7 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { cn } from "@renderer/lib/cn";
-import { EmptyState } from "../../shared/notices/empty-state";
+import { EmptyState } from "../../../shared/notices/empty-state";
 import type { createResumeDraftPatch } from "./resume-section-editor-helpers";
 import {
   updateBulletText,

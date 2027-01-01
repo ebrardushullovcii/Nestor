@@ -1,8 +1,8 @@
-import type { ResumeEditorState } from "../resume/loading/use-resume-view-state";
+import type { ResumeEditorState } from "../../resume/loading/use-resume-view-state";
 import type { ResumeDraft, StoredResume } from "@nestor/contracts";
 import { useCallback } from "react";
 import { setPendingCloseSave } from "@renderer/pages/job-finder-window-close-guard";
-import { invalidateResumeCache } from "../resume/loading/resume-view-cache";
+import { invalidateResumeCache } from "../../resume/loading/resume-view-cache";
 
 interface ResumePersistenceInput {
   reads: ResumeEditorState["reads"];

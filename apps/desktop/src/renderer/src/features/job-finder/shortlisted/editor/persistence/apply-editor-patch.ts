@@ -4,7 +4,7 @@ import type {
   ResumeDraftPatch,
   ResumeDraftSection,
 } from "@nestor/contracts";
-import { orderResumeEntriesNewestFirst } from "./resume-entry-chronology";
+import { orderResumeEntriesNewestFirst } from "../entries/resume-entry-chronology";
 
 type Bulleted = { bullets: ResumeDraftBullet[] };
 

@@ -1,10 +1,10 @@
-import type { ResumeEditorState } from "../resume/loading/use-resume-view-state";
+import type { ResumeEditorState } from "../../resume/loading/use-resume-view-state";
 import type {
   JobSelectionInput,
   ResumeCommandOutputs,
 } from "@nestor/contracts";
 import { useCallback } from "react";
-import { invalidateResumeCache } from "../resume/loading/resume-view-cache";
+import { invalidateResumeCache } from "../../resume/loading/resume-view-cache";
 import { emptyHistory } from "./resume-edit-history";
 
 interface ResumeFlushInput {

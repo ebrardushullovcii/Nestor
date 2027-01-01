@@ -8,7 +8,7 @@ import type {
   CurrentResumeView,
   DisplayedResumeView,
 } from "./resume-view-state";
-import { emptyHistory } from "../../editor/resume-edit-history";
+import { emptyHistory } from "../../editor/persistence/resume-edit-history";
 
 export function useResumeViewState({ jobId }: { jobId: number | null }) {
   const [job, setJob] = useState<JobDetail | null>(null);

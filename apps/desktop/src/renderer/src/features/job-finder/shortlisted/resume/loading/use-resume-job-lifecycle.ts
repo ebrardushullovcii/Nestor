@@ -2,7 +2,7 @@ import type { ResumeEditorState } from "./use-resume-view-state";
 import { useCallback, useEffect } from "react";
 import { useEffectWhileKeptRouteShown } from "../../../shared/layout/kept-route-visibility";
 import { setPendingCloseSave } from "@renderer/pages/job-finder-window-close-guard";
-import { emptyHistory } from "../../editor/resume-edit-history";
+import { emptyHistory } from "../../editor/persistence/resume-edit-history";
 import {
   readResumeCache,
   affectsShortlistedResumes,

@@ -8,16 +8,16 @@ import type {
 import { useState } from "react";
 
 import { ResumeIdentityEditor } from "./resume-identity-editor";
-import { ResumeSectionEditor } from "./resume-section-editor";
+import { ResumeSectionEditor } from "./entries/resume-section-editor";
 import {
   addSectionToResumeDraft,
   deleteSectionFromResumeDraft,
   ResumeAddSectionControl,
-} from "./resume-section-management";
+} from "./entries/resume-section-management";
 
 import { cn } from "@renderer/lib/cn";
 
-import { applyEditorPatch } from "./apply-editor-patch";
+import { applyEditorPatch } from "./persistence/apply-editor-patch";
 import type { ResumePreviewTarget } from "../../shared/resume/resume-preview";
 
 /**

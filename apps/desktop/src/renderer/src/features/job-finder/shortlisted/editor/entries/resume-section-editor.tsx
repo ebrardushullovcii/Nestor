@@ -31,7 +31,7 @@ import {
   normalizeNullableText,
   updateSectionText,
 } from "./resume-section-editor-helpers";
-import { useResumeEditorSelectionFocus } from "./use-resume-editor-selection-focus";
+import { useResumeEditorSelectionFocus } from "../use-resume-editor-selection-focus";
 
 interface ResumeSectionEditorProps {
   section: ResumeDraftSection;
