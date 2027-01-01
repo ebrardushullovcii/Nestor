@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
-import { useAiAccountNeeds } from "../shared/use-ai-account-needs";
-import { useSiteProfileSteps } from "../shared/use-needs-you-count";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { useAiAccountNeeds } from "../shared/notices/use-ai-account-needs";
+import { useSiteProfileSteps } from "../shared/notices/use-needs-you-count";
 import { NeedsWorkbenchBody } from "./workbench/needs-workbench-body";
 import { NeedsWorkbenchHeader } from "./workbench/needs-workbench-header";
 import { workbenchCounts } from "./workbench/workbench-counts";

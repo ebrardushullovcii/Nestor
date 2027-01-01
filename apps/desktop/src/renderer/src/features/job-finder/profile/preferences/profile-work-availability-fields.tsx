@@ -5,7 +5,7 @@ import type { ProfileEditorValues } from "../editing/profile-editor";
 import {
   ProfileInput,
   ProfileTextarea,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { PROFILE_WORK_CONSTRAINT_COPY } from "./profile-work-constraints-copy";
 import { BooleanSelectField } from "../basics/profile-boolean-select";
 

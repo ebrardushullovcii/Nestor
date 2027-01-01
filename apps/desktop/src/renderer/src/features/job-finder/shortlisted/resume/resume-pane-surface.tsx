@@ -8,29 +8,29 @@ import type {
 import type { ToastInput } from "@renderer/components/ui/toast";
 import type { NavigateFunction } from "react-router-dom";
 import { ResumeApplicationControls } from "../job/resume-application-controls";
-import { ResumeDocumentControls } from "./resume-document-controls";
+import { ResumeDocumentControls } from "./controls/resume-document-controls";
 import type { useOriginalResumeFile } from "./original-resume";
-import { handleResumePaneKeys } from "./resume-pane-keys";
+import { handleResumePaneKeys } from "./controls/resume-pane-keys";
 import { ResumePaneContent } from "./resume-pane-content";
-import { ResumePaneFailure } from "./resume-pane-failure";
-import { ResumePaneHeading } from "./resume-pane-heading";
-import { ResumePaneNoteStrip } from "./resume-pane-note-strip";
+import { ResumePaneFailure } from "./notices/resume-pane-failure";
+import { ResumePaneHeading } from "./controls/resume-pane-heading";
+import { ResumePaneNoteStrip } from "./notices/resume-pane-note-strip";
 import type { PaneSnapshot, ResumePaneProps } from "./resume-pane-model";
-import type { resumePaneCommands } from "./resume-pane-commands";
+import type { resumePaneCommands } from "./controls/resume-pane-commands";
 import type {
   describePaneApplication,
   describeResumeState,
   resumePaneNoticeKeys,
 } from "./resume-pane-state";
-import { ResumeViewControls } from "./resume-view-controls";
+import { ResumeViewControls } from "./controls/resume-view-controls";
 import { ShortlistedCoverLetter } from "../cover-letter/shortlisted-cover-letter";
 import type {
   ResumeBaseDiff,
   ResumeBaseProfile,
-} from "../changes/resume-diff-types";
-import type { useResumeNoticeDismissals } from "./resume-notice-dismissal";
-import type { resumePreviewFocus, useResumeMode } from "./use-resume-mode";
-import type { useResumePaneSnapshot } from "./use-resume-pane-snapshot";
+} from "../changes/diff/resume-diff-types";
+import type { useResumeNoticeDismissals } from "./notices/resume-notice-dismissal";
+import type { resumePreviewFocus, useResumeMode } from "./loading/use-resume-mode";
+import type { useResumePaneSnapshot } from "./loading/use-resume-pane-snapshot";
 import type { useWideResumeEditor } from "../editor/use-wide-resume-editor";
 
 interface ResumePaneDocument {

@@ -14,7 +14,7 @@ import type {
   SourceInstructionArtifact,
 } from "@nestor/contracts";
 import type { useProfileScreenForms } from "./profile-screen-hooks";
-import type { SiteDebugActions } from "../job-sites/profile-discovery-target-row";
+import type { SiteDebugActions } from "../job-sites/details/profile-discovery-target-row";
 
 export type ProfileScreenPendingActions = {
   analyzeProfile: boolean;

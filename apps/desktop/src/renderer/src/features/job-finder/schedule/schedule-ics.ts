@@ -5,7 +5,7 @@ import {
   dueDate,
   isDateOnly,
   isWebUrl,
-} from "../application-detail/schedule-model";
+} from "../application-detail/tracking/schedule-model";
 
 /**
  * A local RFC 5545 calendar file for one Schedule entry, written in the

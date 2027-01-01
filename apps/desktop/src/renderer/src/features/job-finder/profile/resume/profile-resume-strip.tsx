@@ -2,7 +2,7 @@ import { RESUME_IMPORT_INTERRUPTED_MESSAGE } from "@nestor/contracts";
 import { ChevronDown, RefreshCw, Upload } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { getAssetTone } from "../../shared/job-finder-utils";
-import { ProfileStatusText } from "../profile-status-text";
+import { ProfileStatusText } from "../workspace/profile-status-text";
 import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
 import type { ResumePanelPresentation } from "./profile-resume-presentation";
 import { ProfileResumeImportError } from "./profile-resume-import-error";

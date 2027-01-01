@@ -1,6 +1,6 @@
 import type { HomeSummary } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 /** Changes come in bursts while Apply works; read again at most this often. */
 const REFRESH_GAP_MS = 500;

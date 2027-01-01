@@ -6,12 +6,12 @@ import { createPortal } from "react-dom";
 
 import { usePresence } from "@renderer/components/ui/use-presence";
 
-import type { JobFinderPlatform } from "../shared/job-finder-shortcuts";
+import type { JobFinderPlatform } from "../shared/navigation/job-finder-shortcuts";
 import {
   buildJobFinderShortcutHelp,
   groupJobFinderShortcutHelp,
-} from "../shared/job-finder-shortcuts";
-import { useModalFocusTrap } from "../shared/use-modal-focus-trap";
+} from "../shared/navigation/job-finder-shortcuts";
+import { useModalFocusTrap } from "../shared/layout/use-modal-focus-trap";
 
 const JOB_FINDER_SHORTCUTS_DIALOG_LABEL = "Keyboard shortcuts";
 

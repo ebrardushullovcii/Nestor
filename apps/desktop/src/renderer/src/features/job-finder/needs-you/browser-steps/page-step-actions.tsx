@@ -2,9 +2,9 @@ import type { NeedsYouTriageItem } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { ArrowRight } from "lucide-react";
 import type { NavigateFunction } from "react-router-dom";
-import { CONFIRM_STEP_DONE_ACTION } from "../../shared/job-finder-browser-handoff-copy";
+import { CONFIRM_STEP_DONE_ACTION } from "../../shared/navigation/job-finder-browser-handoff-copy";
 import { itemDetailsRoute } from "../../shared/triage-format";
-import type { SiteCheck } from "../../shared/work-through";
+import type { SiteCheck } from "../../shared/notices/work-through";
 
 export function PageStepActions({
   onlyFailures,

@@ -6,7 +6,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useToast } from "@renderer/components/ui/toast";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 import { useTrackerChangeToast } from "../application-detail/application-detail";
 import { describeError } from "../application-detail/use-application";

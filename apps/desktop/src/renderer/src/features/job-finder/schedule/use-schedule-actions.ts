@@ -5,9 +5,9 @@ import { useToast } from "@renderer/components/ui/toast";
 import { useTrackerChangeToast } from "../application-detail/application-detail";
 import { describeError } from "../application-detail/use-application";
 
-import type { ScheduleDialogRequest } from "./schedule-event-dialog";
+import type { ScheduleDialogRequest } from "./editing/schedule-event-dialog";
 import { downloadScheduleIcs } from "./schedule-ics";
-import type { ScheduleRowActions } from "./schedule-row";
+import type { ScheduleRowActions } from "./agenda/schedule-row";
 
 /**
  * A row's actions, stable across renders (rows are memoized): Mark done or

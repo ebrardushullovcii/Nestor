@@ -1,4 +1,4 @@
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { useProfileScreenForms } from "./profile-screen-hooks";
 import type { ProfileScreenProps } from "./profile-screen-props";
 import {
@@ -16,7 +16,7 @@ import {
   buildProfileSectionReview,
   getReviewDisabledReason,
   ProfileSectionImportSuggestions,
-} from "./resume/profile-section-import-suggestions";
+} from "./resume/suggestions/profile-section-import-suggestions";
 import {
   buildProfileResumeImportState,
   buildProfileResumePanel,
@@ -28,7 +28,7 @@ import {
   buildProfileSaveStatus,
   ProfileScreenHeader,
 } from "./profile-screen-header";
-import { useProfileEditorAssistant } from "./editing/use-profile-editor-assistant";
+import { useProfileEditorAssistant } from "./editing/review/use-profile-editor-assistant";
 import {
   buildProfileSaveActions,
   useProfileDraftPersistence,

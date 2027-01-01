@@ -1,4 +1,4 @@
-import { describeFailure } from "../shared/describe-failure";
+import { describeFailure } from "../shared/notices/describe-failure";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type DesktopBrowserState } from "@nestor/contracts";
@@ -7,7 +7,7 @@ import { useBrowserApplicationCheck } from "./browser-peek-application";
 
 import type { BrowserCommand, BrowserTab } from "./browser-peek-state";
 
-import type { WorkItem } from "../shared/work-through";
+import type { WorkItem } from "../shared/notices/work-through";
 
 export function useBrowserHandoffStatus(
   state: DesktopBrowserState,

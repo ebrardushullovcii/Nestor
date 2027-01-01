@@ -1,6 +1,6 @@
 import type { ToastInput } from "@renderer/components/ui/toast";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { HOLD_MS } from "../../lists/use-store-list";
+import { HOLD_MS } from "../../lists/windowing/use-store-list";
 import type { NeedsViewProps } from "../needs-view-props";
 import type { useNeedsTaskPage } from "../task/use-needs-task-page";
 import type { useTriage } from "../workbench/use-triage";

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { type DesktopBrowserState } from "@nestor/contracts";
 
-import { subscribeToJobFinderOverlays } from "../shared/job-finder-overlay-ownership";
+import { subscribeToJobFinderOverlays } from "../shared/navigation/job-finder-overlay-ownership";
 
 import type { BrowserBridge, BrowserPeekRefs } from "./browser-peek-types";
 import type { BrowserTab } from "./browser-peek-state";

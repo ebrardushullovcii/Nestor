@@ -3,18 +3,18 @@ export type { ProofBankExperienceOption } from "../editing/profile-editor";
 export {
   joinProfileSummaryParts,
   joinRecordSubtitle,
-} from "./profile-record-display";
+} from "./records/profile-record-display";
 
-export { ProfileBackgroundSupportingDetailSection } from "./profile-supporting-detail-section";
+export { ProfileBackgroundSupportingDetailSection } from "./proof/profile-supporting-detail-section";
 
 export {
   deriveExperienceOptionsFromForm,
   deriveProjectOptionsFromForm,
   describeActiveProofProvenance,
-} from "./profile-proof-provenance";
+} from "./proof/profile-proof-provenance";
 
-export type { ProofBankProjectOption } from "./profile-proof-provenance";
+export type { ProofBankProjectOption } from "./proof/profile-proof-provenance";
 
-export { ProofBankProvenanceFields } from "./proof-bank-provenance-fields";
+export { ProofBankProvenanceFields } from "./proof/proof-bank-provenance-fields";
 
-export { ProfileBackgroundProofBankSection } from "./profile-proof-bank-section";
+export { ProfileBackgroundProofBankSection } from "./proof/profile-proof-bank-section";

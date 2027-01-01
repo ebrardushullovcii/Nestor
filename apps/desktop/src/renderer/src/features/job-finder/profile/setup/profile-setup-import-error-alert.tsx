@@ -2,12 +2,12 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
-import { getJobFinderScrollBehavior } from "../../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 import {
   resolveJobFinderRevealChromeMode,
   resolveJobFinderRevealClearancePx,
   revealBelowShellHeader,
-} from "../editing/job-finder-scroll-reveal";
+} from "../editing/fields/job-finder-scroll-reveal";
 
 const KEPT_RESUME_SENTENCE = /\s*Your current resume is unchanged\.\s*/u;
 

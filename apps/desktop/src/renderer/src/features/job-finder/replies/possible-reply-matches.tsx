@@ -6,7 +6,7 @@ import {
 } from "@nestor/contracts";
 import { Check, X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { StatusBadge } from "../shared/status-badge";
+import { StatusBadge } from "../shared/notices/status-badge";
 import type { BadgeTone } from "../shared/job-finder-types";
 import type { SettledMatch, PossibleMatchEntry } from "./reply-review-types";
 import { time } from "./reply-change-history";

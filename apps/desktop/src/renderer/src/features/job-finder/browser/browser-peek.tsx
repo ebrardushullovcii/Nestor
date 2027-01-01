@@ -6,16 +6,16 @@ import { createPortal } from "react-dom";
 import {
   JOB_FINDER_BROWSER_LABEL,
   REOPEN_JOB_FINDER_BROWSER_ACTION,
-} from "../shared/job-finder-browser-handoff-copy";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
-import { currentWorkItem, useWorkThrough } from "../shared/work-through";
+} from "../shared/navigation/job-finder-browser-handoff-copy";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
+import { currentWorkItem, useWorkThrough } from "../shared/notices/work-through";
 import "./browser-peek.css";
 
-import { BrowserPasswordOffer } from "./browser-passwords";
+import { BrowserPasswordOffer } from "./account/browser-passwords";
 
-import { BrowserPeekTrigger } from "./browser-peek-trigger";
-import { BrowserToolbar } from "./browser-toolbar";
-import { BrowserTabs } from "./browser-tabs";
+import { BrowserPeekTrigger } from "./controls/browser-peek-trigger";
+import { BrowserToolbar } from "./controls/browser-toolbar";
+import { BrowserTabs } from "./controls/browser-tabs";
 import { BrowserViewport } from "./browser-viewport";
 import {
   useBrowserPeekRefs,
@@ -48,11 +48,11 @@ import {
   useBrowserPageCover,
   useBrowserViewport,
 } from "./use-browser-page-viewport";
-import { useBrowserAddress } from "./use-browser-address";
+import { useBrowserAddress } from "./controls/use-browser-address";
 import {
   useBrowserCookieImport,
   useWelcomeImportSources,
-} from "./use-browser-cookie-import";
+} from "./account/use-browser-cookie-import";
 import { useBrowserPeekFocus } from "./use-browser-peek-focus";
 
 async function closeBrowserWithToast(

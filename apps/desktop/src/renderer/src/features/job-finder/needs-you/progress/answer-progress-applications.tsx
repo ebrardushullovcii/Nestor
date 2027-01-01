@@ -1,6 +1,6 @@
 import type { ApplicationRow } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { applicationOutcome } from "../../application-detail/application-outcome";
+import { applicationOutcome } from "../../application-detail/handoff/application-outcome";
 import type {
   AnswerProgressApplication,
   AnswerRecipient,

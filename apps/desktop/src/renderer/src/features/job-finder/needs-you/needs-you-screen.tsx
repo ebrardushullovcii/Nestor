@@ -8,10 +8,16 @@ import {
   type RetainedAnswer,
 } from "./progress/answer-progress";
 import { failureToast } from "./needs-action-error";
-import { type NeedsYouView } from "./needs-view-props";
+import type { NeedsYouView, NeedsViewProps } from "./needs-view-props";
 import { Workbench } from "./workbench/needs-workbench";
-import { NeedsYouList } from "./needs-you-list";
+
 import { runTriage, useTriage } from "./workbench/use-triage";
+import { LIST_DETAIL_REGION_ID, ListDetailLayout } from "../lists/index";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { NeedsListDetail } from "./list/detail/needs-list-detail";
+import { NeedsListRows } from "./list/rows/needs-list-rows";
+import { NeedsListTop } from "./list/needs-list-top";
+import { useNeedsListModel } from "./list/use-needs-list-model";
 
 export function NeedsYouScreen() {
   const [recent, setRecent] = useState<AnswerRecipient[]>([]);
@@ -125,5 +131,42 @@ export function NeedsYouScreen() {
       onView={onView}
       followUp={followUp}
     />
+  );
+}
+
+function NeedsYouList(
+  props: NeedsViewProps & { workbench: ReturnType<typeof useTriage> },
+) {
+  const model = useNeedsListModel(props);
+  const {
+    opening: { sheet },
+    presentation: { showingSheet },
+  } = model;
+  return (
+    <LockedScreenLayout
+      contentClassName="flex flex-col overflow-hidden"
+      lockContentHeight
+      lockStacked
+      topContent={<NeedsListTop model={model} props={props} />}
+    >
+      <ListDetailLayout
+        detailId={LIST_DETAIL_REGION_ID}
+        sheet={{ open: showingSheet, onClose: sheet.close }}
+        list={<NeedsListRows model={model} />}
+        detail={
+          <NeedsListDetail
+            {...model.filters}
+            {...model.focus}
+            {...model.tasks}
+            {...model.actions}
+            {...model.applications}
+            {...model.selection}
+            {...model.walkState}
+            rows={model.sites.rows}
+            sheet={sheet}
+          />
+        }
+      />
+    </LockedScreenLayout>
   );
 }

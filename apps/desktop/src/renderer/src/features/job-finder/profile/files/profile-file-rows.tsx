@@ -1,5 +1,5 @@
 import { dayNameInSentence } from "@renderer/lib/day-names";
-import { ProfileRemoveMenu } from "../background/profile-remove-menu";
+import { ProfileRemoveMenu } from "../background/records/profile-remove-menu";
 import type { CandidateAsset, CandidateAssetKind } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { kindOptions, formatKind } from "./profile-file-kinds";

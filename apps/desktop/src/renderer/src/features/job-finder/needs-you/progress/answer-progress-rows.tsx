@@ -4,7 +4,7 @@ import { Button } from "@renderer/components/ui/button";
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { savedJobHref } from "../../shared/job-finder-route-hrefs";
+import { savedJobHref } from "../../shared/navigation/job-finder-route-hrefs";
 import { applicationNeedRoute } from "../../shared/triage-format";
 import { AnswerProgressApplications } from "./answer-progress-applications";
 import { AnswerProgressHeading } from "./answer-progress-heading";

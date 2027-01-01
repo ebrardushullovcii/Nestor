@@ -1,11 +1,11 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { matchesAssistantListView } from "@nestor/contracts";
 import { isSelected, type ListSelection } from "../lists";
-import { useAssistantContextSource } from "../shared/assistant-provider";
+import { useAssistantContextSource } from "../shared/tools/assistant-provider";
 import { useAssistantTrackerView } from "../lists/use-assistant-list-view";
-import type { FilterState } from "./application-list-filter";
-import type { useApplicationsList } from "./use-applications-list";
-import type { Prefs } from "./application-view-preferences";
+import type { FilterState } from "./list/application-list-filter";
+import type { useApplicationsList } from "./list/use-applications-list";
+import type { Prefs } from "./list/application-view-preferences";
 
 export interface ApplicationsSelectionSnapshot {
   selection: ListSelection;

@@ -1,0 +1,357 @@
+import { type ReactNode } from "react";
+import type {
+  BrowserCompanionBridge,
+  CompanionPairedBrowser,
+  CompanionPairingSession,
+  DetectedExternalBrowserProfile,
+  ExternalBrowserMode,
+} from "@nestor/contracts";
+import { Check } from "lucide-react";
+import { Button } from "@renderer/components/ui/button";
+
+import { cn } from "@renderer/lib/cn";
+import { ActionMenu } from "../../shared/tools/action-menu";
+import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
+
+type Tone = "positive" | "warning" | "neutral" | "danger";
+export type Feedback = { tone: Tone; text: string } | null;
+
+const STATUS_DOT_CLASS: Record<Tone, string> = {
+  positive: "bg-(--success-text)",
+  warning: "bg-(--warning-text)",
+  neutral: "bg-foreground-muted",
+  danger: "bg-destructive",
+};
+const FEEDBACK_TEXT_CLASS: Record<Tone, string> = {
+  positive: "text-(--success-text)",
+  warning: "text-(--warning-text)",
+  neutral: "text-foreground-soft",
+  danger: "text-destructive",
+};
+
+/** The companion bridge, or nothing on builds and tests that lack it. */
+export function companionBridge(): BrowserCompanionBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as Partial<Window>).nestor?.browser?.companion;
+}
+
+export function profileOptionLabel(
+  profile: DetectedExternalBrowserProfile,
+): string {
+  const base = `${profile.browserLabel} — ${profile.profileLabel}`;
+  return profile.isDefaultSystemBrowser ? `${base} (Daily browser)` : base;
+}
+
+interface ModeOption {
+  id: ExternalBrowserMode;
+  label: string;
+  detail: string;
+  note?: string;
+}
+
+function modeOptions(connected: boolean): ModeOption[] {
+  return [
+    {
+      id: "built_in_only",
+      label: "Built-in browser only",
+      detail: "Use Nestor’s built-in browser for searches and applications.",
+    },
+    {
+      id: "auto_switch_on_issue",
+      label: "Built-in first, switch on issues",
+      detail:
+        "Try Nestor’s browser first. If a site blocks a search or application, continue in your selected profile.",
+      note: connected ? "Recommended" : "Recommended once connected",
+    },
+    {
+      id: "always_external",
+      label: "Always use my browser",
+      detail:
+        "Use your selected browser profile for searches and applications.",
+    },
+  ];
+}
+
+export function BrowserConnectionStatus(props: {
+  tone: Tone;
+  children: ReactNode;
+}) {
+  return (
+    <span
+      className="inline-flex min-w-0 items-center gap-1.5 text-(length:--text-small) font-medium text-foreground-soft"
+      data-external-browser-status={props.tone}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          STATUS_DOT_CLASS[props.tone],
+        )}
+      />
+      {props.children}
+    </span>
+  );
+}
+
+export function FeedbackLine(props: { feedback: Feedback; testId?: string }) {
+  if (!props.feedback) return null;
+  return (
+    <p
+      className={cn(
+        "text-(length:--text-small) leading-5",
+        FEEDBACK_TEXT_CLASS[props.feedback.tone],
+      )}
+      data-testid={props.testId}
+      role={props.feedback.tone === "danger" ? "alert" : "status"}
+    >
+      {props.feedback.text}
+    </p>
+  );
+}
+
+function expiryText(expiresAt: string): string | null {
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** The code to type in the browser, and the steps around it. */
+export function PairingCard(props: {
+  pairing: CompanionPairingSession;
+  copied: boolean;
+  disabled: boolean;
+  onCopy: () => void;
+  onOpenExtensions: () => void;
+  onRevealFolder: () => void;
+  onCancel: () => void;
+}) {
+  const expires = expiryText(props.pairing.expiresAt);
+  return (
+    <div
+      className="grid min-w-0 gap-3 rounded-(--radius-field) bg-(--surface-well) p-3"
+      data-testid="external-browser-pairing"
+    >
+      <ol className="grid list-decimal gap-1 pl-5 text-(length:--text-small) leading-5 text-foreground-soft">
+        <li>
+          Open your browser's extensions page, turn on Developer mode and leave
+          it on.
+        </li>
+        <li>
+          Drag the highlighted extension folder onto that page. Nestor connects
+          by itself.
+        </li>
+        <li>
+          Still not connected? Click the Nestor icon in your browser's toolbar
+          and type this code.
+        </li>
+      </ol>
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <output
+          aria-label="Connection code"
+          className="select-all rounded-(--radius-small) border border-(--surface-panel-border) bg-(--input) px-3 py-1.5 text-(length:--text-heading-1) font-semibold tabular-nums text-(--text-headline)"
+        >
+          {props.pairing.code}
+        </output>
+        <Button onClick={props.onCopy} size="compact" variant="soft">
+          {props.copied ? "Copied" : "Copy code"}
+        </Button>
+        {expires ? (
+          <span className="text-(length:--text-small) text-foreground-soft">
+            Works until {expires}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex min-w-0 flex-wrap gap-2">
+        <Button
+          disabled={props.disabled}
+          onClick={props.onOpenExtensions}
+          size="compact"
+          variant="soft"
+        >
+          Open extensions page
+        </Button>
+        <Button
+          disabled={props.disabled}
+          onClick={props.onRevealFolder}
+          size="compact"
+          variant="soft"
+        >
+          Open extension folder
+        </Button>
+        <Button
+          disabled={props.disabled}
+          onClick={props.onCancel}
+          size="compact"
+          variant="ghost"
+        >
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** One connected browser with its pin, test and disconnect actions. */
+export function PairedBrowserRow(props: {
+  browser: CompanionPairedBrowser;
+  isPinned: boolean;
+  isInUse: boolean;
+  menuContainer: HTMLElement | undefined;
+  disabled: boolean;
+  testing: boolean;
+  testFeedback: Feedback;
+  copiedExtensionsUrl: boolean;
+  onPin: () => void;
+  onTest: () => void;
+  onUnpair: () => void;
+  onOpenExtensions: () => void;
+  onCopyExtensionsUrl: () => void;
+  onRevealFolder: () => void;
+}) {
+  const { browser } = props;
+  const needsUpdate = Boolean(
+    browser.updateRequired || !browser.protocolCompatible,
+  );
+  return (
+    <li className="grid min-w-0 gap-1.5 py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="min-w-0 truncate text-(length:--text-body) font-medium text-foreground">
+          {browser.name}
+        </span>
+        <span className="inline-flex items-center gap-1.5 text-(length:--text-small) text-foreground-soft">
+          <span
+            aria-hidden="true"
+            className={cn(
+              "size-1.5 rounded-full",
+              STATUS_DOT_CLASS[browser.connected ? "positive" : "neutral"],
+            )}
+          />
+          {browser.connected ? "Connected" : "Offline"}
+        </span>
+        {props.isPinned ? (
+          props.isInUse ? (
+            <BrowserConnectionStatus tone="positive">
+              In use
+            </BrowserConnectionStatus>
+          ) : (
+            <BrowserConnectionStatus tone="neutral">
+              Selected
+            </BrowserConnectionStatus>
+          )
+        ) : null}
+        <span className="ml-auto flex flex-wrap gap-1.5">
+          {props.isPinned ? null : (
+            <Button
+              aria-label={`Use this browser: ${browser.name}`}
+              disabled={props.disabled}
+              onClick={props.onPin}
+              size="xs"
+              variant="ghost"
+            >
+              Use this browser
+            </Button>
+          )}
+          <Button
+            aria-label={`Test ${browser.name}`}
+            disabled={props.testing}
+            onClick={props.onTest}
+            size="xs"
+            variant="ghost"
+          >
+            Test
+          </Button>
+          <ActionMenu
+            actions={[
+              {
+                label: `Disconnect ${browser.name}`,
+                disabled: props.disabled,
+                destructive: true,
+                onSelect: props.onUnpair,
+              },
+            ]}
+            container={props.menuContainer}
+            label={`More actions for ${browser.name}`}
+            width={288}
+          />
+        </span>
+      </div>
+      {needsUpdate ? (
+        <CompanionUpdateCallout
+          browserId={browser.id}
+          copiedExtensionsUrl={props.copiedExtensionsUrl}
+          disabled={props.disabled}
+          onCopyExtensionsUrl={props.onCopyExtensionsUrl}
+          onOpenExtensions={props.onOpenExtensions}
+          onRevealFolder={props.onRevealFolder}
+        />
+      ) : null}
+      <FeedbackLine
+        feedback={props.testFeedback}
+        testId={`external-browser-test-${browser.id}`}
+      />
+    </li>
+  );
+}
+
+/** Which installed browser and profile Nestor opens applications in. */
+export function ModePicker(props: {
+  value: ExternalBrowserMode;
+  connected: boolean;
+  onChange: (mode: ExternalBrowserMode) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <div
+        aria-label="Where searches and applications run"
+        className="grid gap-2 sm:auto-rows-fr sm:grid-cols-3"
+        role="group"
+      >
+        {modeOptions(props.connected).map((option) => {
+          const selected = option.id === props.value;
+          return (
+            <button
+              aria-pressed={selected}
+              className={cn(
+                "flex h-full min-h-11 cursor-pointer flex-col justify-start gap-0.5 rounded-(--radius-small) border px-3 py-2 text-left text-(length:--text-small) font-semibold transition-colors focus-visible:outline-none focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+                selected
+                  ? "border-primary bg-primary/10 text-(--text-headline) ring-1 ring-primary"
+                  : "border-(--control-border) bg-background/30 text-foreground-soft hover:border-(--control-border-hover)",
+              )}
+              data-external-browser-mode={option.id}
+              key={option.id}
+              onClick={() => props.onChange(option.id)}
+              type="button"
+            >
+              <span className="flex items-center gap-2">
+                {selected ? (
+                  <Check
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-primary"
+                  />
+                ) : null}
+                {option.label}
+              </span>
+              {option.note ? (
+                <span className="text-xs font-medium text-primary">
+                  {option.note}
+                </span>
+              ) : null}
+              <span className="font-normal leading-5 text-foreground-soft">
+                {option.detail}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <p
+        className="rounded-(--radius-small) bg-(--surface-well) px-3 py-2 text-(length:--text-small) leading-5 text-foreground-soft"
+        data-testid="external-browser-tradeoff-note"
+      >
+        Using your own browser keeps your existing sign-ins and avoids retries
+        on sites that block built-in browsers, which saves time and AI usage.
+        Nestor opens those tabs in the background inside the browser profile you
+        pick below.
+      </p>
+    </div>
+  );
+}

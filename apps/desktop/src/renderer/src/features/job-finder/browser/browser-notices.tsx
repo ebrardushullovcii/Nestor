@@ -1,15 +1,15 @@
 import { Check, LoaderCircle, RotateCw, X } from "lucide-react";
 import { type DesktopBrowserState } from "@nestor/contracts";
-import { CONFIRM_STEP_DONE_ACTION } from "../shared/job-finder-browser-handoff-copy";
+import { CONFIRM_STEP_DONE_ACTION } from "../shared/navigation/job-finder-browser-handoff-copy";
 
-import { type useWorkThrough, workThrough } from "../shared/work-through";
+import { type useWorkThrough, workThrough } from "../shared/notices/work-through";
 
 import type { BrowserPeekProps } from "./browser-peek-types";
 import type { BrowserCommand, BrowserStatus } from "./browser-peek-state";
 
 import type { useBrowserHandoffStatus } from "./use-browser-handoff-check";
 import type { useBrowserJobCapture } from "./use-browser-job-capture";
-import type { WorkItem } from "../shared/work-through";
+import type { WorkItem } from "../shared/notices/work-through";
 
 import type { useRestoredSiteNotice } from "./use-browser-notices";
 export function BrowserRestoredNotice({

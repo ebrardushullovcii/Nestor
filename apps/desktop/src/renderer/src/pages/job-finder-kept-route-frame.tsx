@@ -7,7 +7,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 
-import type { createKeptRouteVisibility } from "@renderer/features/job-finder/shared/kept-route-visibility";
+import type { createKeptRouteVisibility } from "@renderer/features/job-finder/shared/layout/kept-route-visibility";
 
 export const RetryKeptRoute = createContext<(() => void) | null>(null);
 

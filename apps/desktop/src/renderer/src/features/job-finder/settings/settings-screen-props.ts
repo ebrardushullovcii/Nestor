@@ -10,7 +10,7 @@ import type {
 } from "@nestor/contracts";
 import type { ReactNode } from "react";
 import type { SettingsSaveNote } from "./settings-footer";
-import type { SettingsPaneId } from "./settings-section-anchor";
+import type { SettingsPaneId } from "./sections/settings-section-anchor";
 
 export interface SettingsScreenProps {
   availableResumeTemplates: readonly ResumeTemplateDefinition[];

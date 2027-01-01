@@ -1,7 +1,7 @@
 import type { ApplicationRow } from "@nestor/contracts";
 import { describeApplicationStatus } from "@nestor/contracts";
-import { applicationOutcome } from "../../application-detail/application-outcome";
-import { MODEL_WAIT_WORDS } from "../../application-detail/tracker-format";
+import { applicationOutcome } from "../../application-detail/handoff/application-outcome";
+import { MODEL_WAIT_WORDS } from "../../application-detail/tracking/tracker-format";
 import type { AnswerRecipient, RetainedAnswer } from "./answer-progress-types";
 
 /** A multi-select answer is kept as its exact options; show them as a list. */

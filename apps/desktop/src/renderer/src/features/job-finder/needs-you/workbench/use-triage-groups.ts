@@ -1,6 +1,6 @@
 import type { NeedsYouTriage } from "@nestor/contracts";
 import { useMemo } from "react";
-import { employerRows } from "../answers/employer-review-card";
+import { employerRows } from "../answers/role-answers/employer-review-card";
 import {
   cardOrder,
   isEligibilityChoice,
@@ -9,7 +9,7 @@ import {
   olderGroup,
   olderItem,
   units,
-} from "./triage-card-order";
+} from "./cards/triage-card-order";
 
 export function useTriageGroups({ triage }: { triage: NeedsYouTriage }) {
   const now = useMemo(() => Date.now(), [triage]);

@@ -2,12 +2,12 @@ import { useEffect, useRef } from "react";
 
 import { type DesktopBrowserState } from "@nestor/contracts";
 
-import { workThrough } from "../shared/work-through";
+import { workThrough } from "../shared/notices/work-through";
 
 import type { BrowserPeekRefs, BrowserPeekProps } from "./browser-peek-types";
 
-import type { ImportPanel } from "./use-browser-cookie-import";
-import type { WorkItem } from "../shared/work-through";
+import type { ImportPanel } from "./account/use-browser-cookie-import";
+import type { WorkItem } from "../shared/notices/work-through";
 
 type BrowserFocusState = {
   routeKey: BrowserPeekProps["routeKey"];

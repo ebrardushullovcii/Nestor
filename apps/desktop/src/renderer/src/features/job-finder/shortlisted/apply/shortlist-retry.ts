@@ -1,5 +1,5 @@
 import { type ShortlistedRow } from "@nestor/contracts";
-import { applyFailed } from "../../shared/resume-format";
+import { applyFailed } from "../../shared/resume/resume-format";
 
 export type RetryGroup = "failures" | "postings";
 

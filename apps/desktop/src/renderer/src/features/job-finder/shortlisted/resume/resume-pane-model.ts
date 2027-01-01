@@ -9,7 +9,7 @@ import {
 } from "@nestor/contracts";
 import { type BesideList } from "../../lists";
 import type { StopReason } from "../job/application-stop-reason";
-import { type SaveStatus } from "./resume-view-state";
+import { type SaveStatus } from "./loading/resume-view-state";
 import { type useResume } from "./use-resume";
 
 type ResumeTemplates = ResumeCommandOutputs["get_resume"]["templates"];

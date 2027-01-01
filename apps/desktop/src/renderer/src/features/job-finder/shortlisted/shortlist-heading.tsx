@@ -3,8 +3,8 @@ import type { useDetailSheet } from "../lists";
 import type { useShortlistTab } from "./list/use-shortlist-tab";
 import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn";
-import { PageHeader } from "../shared/page-header";
-import { PageTabs } from "../shared/page-tabs";
+import { PageHeader } from "../shared/layout/page-header";
+import { PageTabs } from "../shared/layout/page-tabs";
 import { CountFigure, countText } from "../lists";
 import { type Tab } from "./list/use-shortlist-tab";
 

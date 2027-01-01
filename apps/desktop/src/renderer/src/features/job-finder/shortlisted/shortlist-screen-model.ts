@@ -1,5 +1,5 @@
 import type { ShortlistedRow } from "@nestor/contracts";
-import type { ListSelection } from "../lists/list-selection";
+import type { ListSelection } from "../lists/selection/list-selection";
 import type { RecheckScope } from "./apply/shortlist-retry";
 import type {
   useShortlistTab,

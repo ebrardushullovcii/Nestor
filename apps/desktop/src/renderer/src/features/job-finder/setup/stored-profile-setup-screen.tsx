@@ -4,19 +4,22 @@ import type { CandidateProfile, ProfileSetupStep } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 
 import { ProfileSetupScreen } from "./profile-setup-screen";
-import { GuidedSetupSkeleton } from "../lists/route-skeleton";
+import { GuidedSetupSkeleton } from "../lists/status/route-skeleton";
 
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
-import { editorProfile } from "../profile/editing/profile-edits";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { editorProfile } from "../profile/editing/drafts/profile-edits";
 import { resumeGuidedSetup } from "../profile/setup/guided-setup";
 import { ProfileLeaveGuard } from "../profile/profile-leave-guard";
-import { useStoredProfile } from "../profile/use-stored-profile";
+import { useStoredProfile } from "../profile/workspace/use-stored-profile";
 import { useStoredSettings } from "../shared/use-stored-settings";
-import { useProfileWorkflow } from "../profile/use-profile-workflow";
+import { useProfileWorkflow } from "../profile/workspace/use-profile-workflow";
 
-import { useStoredSetupStep } from "./use-stored-setup-step";
-import { bindStoredSetupStepSave } from "./save-stored-setup-step";
-import { GuidedSetupLoadError } from "./guided-setup-load-error";
+import { useStoredSetupStep } from "./drafts/use-stored-setup-step";
+import { bindStoredSetupStepSave } from "./drafts/save-stored-setup-step";
+
+import { ListReadError } from "../lists/index";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { PageHeaderStack } from "../shared/layout/page-header";
 
 const IMPORT_GUARD =
   "Save this step before importing or refreshing from a resume.";
@@ -233,4 +236,37 @@ function setupResumeActions(
     isAnalyzeProfilePending: workflow.isPending("analyze"),
     onCancelImportResume: () => workflow.cancelImportResume(true),
   };
+}
+
+function GuidedSetupLoadError({
+  error,
+  onRetry,
+}: {
+  error: string;
+  onRetry: () => void;
+}) {
+  return (
+    // The Profile screen's frame (its locked header, then a card) holding
+    // the shared read-failure state: what failed in plain words, without
+    // Electron's IPC prefix, and Try again inside the layout.
+    <LockedScreenLayout
+      topContent={
+        <PageHeaderStack
+          description="Your profile is what Job Finder searches and applies with."
+          title="Guided setup"
+        />
+      }
+    >
+      <div className="surface-panel-shell grid min-h-64 place-items-center rounded-(--radius-panel) border border-(--surface-panel-border) p-10">
+        <ListReadError
+          error={error}
+          kept={null}
+          onRetry={() => {
+            onRetry();
+          }}
+          what="Your profile"
+        />
+      </div>
+    </LockedScreenLayout>
+  );
 }

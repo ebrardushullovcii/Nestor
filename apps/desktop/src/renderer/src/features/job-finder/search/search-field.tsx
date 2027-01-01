@@ -11,7 +11,7 @@ import {
   searchJobFinderEntries,
   type JobFinderGlobalSearchEntry,
 } from "./search-entries";
-import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
+import { isImeComposingEvent } from "../shared/navigation/job-finder-shortcuts";
 import { SearchLauncher, useRecentSearchEntries } from "./search-launcher";
 import { SearchResults } from "./search-results";
 import {

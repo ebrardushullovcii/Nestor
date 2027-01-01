@@ -1,19 +1,19 @@
 import { type TriageStage } from "@nestor/contracts";
 import { useRef } from "react";
 import { useAssistantListView } from "../lists/use-assistant-list-view";
-import { useAssistantContextSource } from "../shared/assistant-provider";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useAssistantContextSource } from "../shared/tools/assistant-provider";
+import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import type {
   useFindFloor,
   useFindPreferences,
   useSourceView,
-} from "./use-find-preferences";
-import type { useFindResults } from "./use-find-results";
+} from "./results/use-find-preferences";
+import type { useFindResults } from "./results/use-find-results";
 import type { useFindRoute } from "./use-find-route";
 import { TABS } from "./use-find-route";
-import type { useFindSelection } from "./use-find-selection";
-import type { useFindViewport } from "./use-find-viewport";
+import type { useFindSelection } from "./results/use-find-selection";
+import type { useFindViewport } from "./results/use-find-viewport";
 
 export function describeFindError(error: unknown): string {
   return error instanceof Error

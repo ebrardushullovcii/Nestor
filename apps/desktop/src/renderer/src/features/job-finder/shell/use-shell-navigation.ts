@@ -10,7 +10,7 @@ import { getDefaultProfileRoute } from "../shared/job-finder-utils";
 
 import type { NavigateFunction, Location } from "react-router-dom";
 
-import type { useAssistant } from "../shared/assistant-provider";
+import type { useAssistant } from "../shared/tools/assistant-provider";
 const screenRouteMap: Record<Exclude<JobFinderScreen, "profile">, string> = {
   home: "/job-finder/home",
   discovery: "/job-finder/discovery",

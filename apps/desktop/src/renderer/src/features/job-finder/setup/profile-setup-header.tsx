@@ -2,13 +2,13 @@ import type { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 
-import { PageHeader } from "../shared/page-header";
-import { AskAssistantButton } from "../shared/ask-assistant-button";
+import { PageHeader } from "../shared/layout/page-header";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
 
 import { markGuidedSetupAutoOpenSpent } from "./guided-setup-auto-open";
 
-import { AiConnectionStatus } from "../shared/ai-connection-status";
-import { JOB_FINDER_SETTINGS_AI_HREF } from "../shared/job-finder-route-hrefs";
+import { AiConnectionStatus } from "../shared/notices/ai-connection-status";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "../shared/navigation/job-finder-route-hrefs";
 
 import type { ReactNode } from "react";
 

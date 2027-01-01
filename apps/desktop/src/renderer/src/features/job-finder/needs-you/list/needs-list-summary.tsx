@@ -4,7 +4,7 @@ import type {
   useEmployerAnswers,
 } from "../profile-answers/employer-answers";
 import { plural } from "../../shared/triage-format";
-import type { SiteRow } from "./needs-list-items";
+import type { SiteRow } from "./rows/needs-list-items";
 import type { useAnsweredQueues } from "../use-application-needs";
 import type { useNeedsTaskPage } from "../task/use-needs-task-page";
 

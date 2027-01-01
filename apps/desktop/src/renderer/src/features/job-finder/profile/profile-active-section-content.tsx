@@ -10,7 +10,7 @@ import { ProfileExperienceTab } from "./background/profile-experience-tab";
 import { ProfileFilesTab } from "./files/profile-files-tab";
 import { ProfileAnswersTab } from "../needs-you/profile-answers/profile-answers-tab";
 import { ProfileJobSourcesTab } from "../job-sites/profile-job-sources-tab";
-import type { SiteDebugActions } from "../job-sites/profile-discovery-target-row";
+import type { SiteDebugActions } from "../job-sites/details/profile-discovery-target-row";
 import { ProfilePreferencesTab } from "./preferences/profile-preferences-tab";
 import type {
   ProfileEditorValues,

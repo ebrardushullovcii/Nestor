@@ -10,7 +10,7 @@ import {
   isFinishBlockingReviewItem,
   isReadinessCoveredSetupReviewItem,
 } from "./profile-setup-screen-helpers";
-import type { PageStatusItem } from "../../shared/page-status-line";
+import type { PageStatusItem } from "../../shared/layout/page-status-line";
 
 const PROFILE_SETUP_REMINDER_DISMISSED_KEY =
   "nestor.profile-setup-reminder-dismissed-v1";

@@ -2,10 +2,10 @@ import type { UseFormSetValue, UseFormWatch } from "react-hook-form";
 import type { ProfileEditorValues } from "../editing/profile-editor";
 import { joinListInput, parseListInput } from "../../shared/job-finder-utils";
 import { ProfileOptionalSection } from "../background/profile-optional-section";
-import { ProfileListEditor } from "../background/profile-list-editor";
-import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/profile-import-suggestion-navigation";
+import { ProfileListEditor } from "../background/records/profile-list-editor";
+import { PROFILE_SUGGESTION_FIELD_IDS } from "../resume/suggestions/profile-import-suggestion-navigation";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
-import { PROFILE_LATER_SECTION_CLASS } from "../editing/profile-core-field-id";
+import { PROFILE_LATER_SECTION_CLASS } from "../editing/fields/profile-core-field-id";
 
 export function ProfileNarrativeFields({
   setValue,

@@ -4,7 +4,7 @@ import { joinListInput, parseListInput } from "../../shared/job-finder-utils";
 import {
   parseProfileLocationDraft,
   ProfileListEditor,
-} from "../background/profile-list-editor";
+} from "../background/records/profile-list-editor";
 
 export function ProfileTargetLocationFields({
   setValue,

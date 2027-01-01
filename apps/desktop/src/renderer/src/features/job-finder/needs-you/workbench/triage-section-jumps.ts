@@ -3,7 +3,7 @@ import type {
   NeedsYouPageGroup,
   NeedsYouTriage,
 } from "@nestor/contracts";
-import type { WorkbenchItem } from "../answers/employer-review-card";
+import type { WorkbenchItem } from "../answers/role-answers/employer-review-card";
 
 export function triageSectionJumps({
   triage,

@@ -7,10 +7,10 @@ import { isMacPlatform, useListDetailRegionId } from "../../lists";
 import {
   computeResumeBaseDiff,
   EMPTY_RESUME_BASE_DIFF,
-} from "../changes/resume-diff";
-import { EmptyResumePane } from "./empty-resume-pane";
+} from "../changes/diff/resume-diff";
+import { EmptyResumePane } from "./notices/empty-resume-pane";
 import { useOriginalResumeFile } from "./original-resume";
-import { resumePaneCommands } from "./resume-pane-commands";
+import { resumePaneCommands } from "./controls/resume-pane-commands";
 import {
   describeApprovalWait,
   describePaneApplication,
@@ -19,19 +19,20 @@ import {
 } from "./resume-pane-state";
 import { ResumePaneSurface } from "./resume-pane-surface";
 import type { ResumePaneProps } from "./resume-pane-model";
-import { useResumeNoticeDismissals } from "./resume-notice-dismissal";
-import { useProfileResumeDefaults } from "./use-profile-resume-defaults";
-import { useResumeBaseProfile } from "./use-resume-base-profile";
+import { useResumeNoticeDismissals } from "./notices/resume-notice-dismissal";
+import { useProfileResumeDefaults } from "./loading/use-profile-resume-defaults";
+
 import {
   resumePreviewFocus,
   useResumeMode,
   useResumeModeRoute,
-} from "./use-resume-mode";
+} from "./loading/use-resume-mode";
 import {
   resolveVisibleDraft,
   useResumePaneSnapshot,
-} from "./use-resume-pane-snapshot";
+} from "./loading/use-resume-pane-snapshot";
 import { useWideResumeEditor } from "../editor/use-wide-resume-editor";
+import type { ResumeBaseProfile } from "../changes/diff/resume-diff-types";
 
 function approvalLabels(sendsAutomatically: boolean) {
   const approveShortcut = isMacPlatform()
@@ -211,4 +212,34 @@ function paneDocument(displayed: PaneSnapshot | null) {
     : null;
   const effectiveApplication = displayed?.application ?? null;
   return { job, resume, draft, effectiveApplication };
+}
+
+function useResumeBaseProfile() {
+  const [baseProfile, setBaseProfile] = useState<ResumeBaseProfile | null>(
+    null,
+  );
+  useEffect(() => {
+    let active = true;
+    const jobsBridge = (
+      window.nestor as Partial<typeof window.nestor> | undefined
+    )?.jobs;
+    if (!jobsBridge?.run) return undefined;
+    void Promise.resolve(jobsBridge.run("get_profile", {}))
+      .then((loaded) => {
+        if (
+          active &&
+          loaded &&
+          typeof loaded === "object" &&
+          ("fields" in loaded || "experiences" in loaded)
+        ) {
+          setBaseProfile(loaded);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return baseProfile;
 }

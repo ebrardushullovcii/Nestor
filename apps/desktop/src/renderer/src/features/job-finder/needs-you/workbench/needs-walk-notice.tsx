@@ -1,6 +1,6 @@
 import { Button } from "@renderer/components/ui/button";
-import type { WorkItem, useWorkThrough } from "../../shared/work-through";
-import { workThrough } from "../../shared/work-through";
+import type { WorkItem, useWorkThrough } from "../../shared/notices/work-through";
+import { workThrough } from "../../shared/notices/work-through";
 import type { useNeedsSelection } from "../list/use-needs-selection";
 
 export function NeedsWalkNotice({

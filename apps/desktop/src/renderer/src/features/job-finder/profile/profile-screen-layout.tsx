@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { ProfileActiveSectionContent } from "./profile-active-section-content";
-import { PROFILE_SECTION_SCROLL_AREA_ID } from "./editing/profile-deep-link-focus";
+import { PROFILE_SECTION_SCROLL_AREA_ID } from "./editing/fields/profile-deep-link-focus";
 import { ResumeIdentityChoiceNotice } from "./resume/resume-identity-choice-notice";
 import { ProfileSectionTabs } from "./profile-section-tabs";
 import type {

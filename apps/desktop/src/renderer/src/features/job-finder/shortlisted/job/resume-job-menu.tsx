@@ -5,8 +5,8 @@ import {
   FileText,
   LoaderCircle,
 } from "lucide-react";
-import { ActionMenu, type MenuAction } from "../../shared/action-menu";
-import { openUrlInJobFinderBrowser } from "../../shared/open-outside-links";
+import { ActionMenu, type MenuAction } from "../../shared/tools/action-menu";
+import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 
 interface ResumeJobMenuProps {
   url: string;

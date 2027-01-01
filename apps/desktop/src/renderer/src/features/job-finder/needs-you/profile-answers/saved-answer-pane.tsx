@@ -2,8 +2,8 @@ import type { SavedFormAnswer } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useListDetailRegionId } from "../../lists";
 import { plural } from "../../shared/triage-format";
-import { AnswerField } from "../answers/answer-field";
-import { OptionFallbackField } from "../answers/option-fallback-field";
+import { AnswerField } from "../answers/fields/answer-field";
+import { OptionFallbackField } from "../answers/fields/option-fallback-field";
 import { SavedAnswerActions } from "./saved-answer-actions";
 import { describeError } from "../task/task-answer-copy";
 

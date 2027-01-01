@@ -1,7 +1,7 @@
 import {
   describeBrowserJobFailure,
   describeFailure,
-} from "../shared/describe-failure";
+} from "../shared/notices/describe-failure";
 import { useState } from "react";
 
 import {

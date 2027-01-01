@@ -1,8 +1,8 @@
 import { Button } from "@renderer/components/ui/button";
 import { useNavigate } from "react-router-dom";
 import { CountFigure, countText } from "../lists";
-import { PageTabs } from "../shared/page-tabs";
-import { useNeedsYouCounts } from "../shared/use-needs-you-count";
+import { PageTabs } from "../shared/layout/page-tabs";
+import { useNeedsYouCounts } from "../shared/notices/use-needs-you-count";
 
 const VIEW_HINTS = {
   workbench:

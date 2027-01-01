@@ -1,6 +1,6 @@
 import { type ReactNode } from "react";
 
-import { useAssistant } from "../shared/assistant-provider";
+import { useAssistant } from "../shared/tools/assistant-provider";
 
 import { useCallback } from "react";
 

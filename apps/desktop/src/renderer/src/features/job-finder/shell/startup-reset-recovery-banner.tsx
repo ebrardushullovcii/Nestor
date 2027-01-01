@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { afterFirstScreen } from "../shared/after-first-screen";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { afterFirstScreen } from "../shared/layout/after-first-screen";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { Button } from "@renderer/components/ui/button";
 import {
   JOB_FINDER_STARTUP_RESET_RECOVERY_COMPLETED_DETAIL,

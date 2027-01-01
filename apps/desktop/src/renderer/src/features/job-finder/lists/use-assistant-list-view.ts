@@ -8,7 +8,7 @@ import {
   type AssistantNeedsView,
 } from "@nestor/contracts";
 import { useEffect, useRef } from "react";
-import type { ListSelection } from "./list-selection";
+import type { ListSelection } from "./selection/list-selection";
 
 type Options<T> = {
   requestId?: string;

@@ -1,4 +1,4 @@
-import { ProfileRemoveMenu } from "../background/profile-remove-menu";
+import { ProfileRemoveMenu } from "../background/records/profile-remove-menu";
 import type { UseFormRegister, UseFormGetValues } from "react-hook-form";
 import type { Control, UseFormReturn } from "react-hook-form";
 import { Controller } from "react-hook-form";
@@ -10,7 +10,7 @@ import {
   ProfileInput,
   ProfileTextarea,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import {
   PROFILE_WORK_CONSTRAINT_COPY,
   workAuthorizationInOwnWordsExample,

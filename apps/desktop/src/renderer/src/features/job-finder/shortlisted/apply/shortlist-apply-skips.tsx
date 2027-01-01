@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { POSTING_LABEL } from "../../shared/resume-format";
+import { POSTING_LABEL } from "../../shared/resume/resume-format";
 
 const existingApplication: Record<ApplicationWorkState, string> = {
   queued: "This application is already queued.",

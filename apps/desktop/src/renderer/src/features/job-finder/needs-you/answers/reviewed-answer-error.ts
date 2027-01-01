@@ -2,7 +2,7 @@ import { waitingQuestionKey, type WaitingQuestion } from "@nestor/contracts";
 import {
   describeFailure,
   getJobFinderErrorDetail,
-} from "../../shared/describe-failure";
+} from "../../shared/notices/describe-failure";
 
 /** One role in the review, without internal numbers. */
 export function reviewRole(row: WaitingQuestion) {

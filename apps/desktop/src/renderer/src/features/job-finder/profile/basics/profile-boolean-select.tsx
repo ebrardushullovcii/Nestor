@@ -2,10 +2,10 @@ import { useId } from "react";
 import type { Control } from "react-hook-form";
 import { Controller } from "react-hook-form";
 import { FieldLabel } from "@renderer/components/ui/field";
-import { FormSelect } from "../../shared/form-select";
+import { FormSelect } from "../../shared/fields/form-select";
 import type { BooleanSelectValue } from "../../shared/job-finder-types";
 import type { ProfileEditorValues } from "../editing/profile-editor";
-import { profileSelectTriggerClassName } from "../../shared/profile-form-primitives";
+import { profileSelectTriggerClassName } from "../../shared/fields/profile-form-primitives";
 const booleanSelectOptions = [
   { label: "Not set", value: "" },
   { label: "Yes", value: "yes" },

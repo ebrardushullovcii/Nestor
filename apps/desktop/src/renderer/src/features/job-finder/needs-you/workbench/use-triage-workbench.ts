@@ -1,21 +1,22 @@
 import type { NeedsYouTriage } from "@nestor/contracts";
-import { type ReactNode } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { type AnswerFollowUp } from "../progress/answer-progress";
 import { useOpenPageTasks } from "../browser-steps/page-steps";
-import { useSettledCards } from "./settled-cards";
-import { triageAnswerActions } from "./triage-answer-actions";
-import { triageCardRenderers } from "./triage-card-renderers";
+import { useSettledCards } from "./cards/settled-cards";
+import { triageAnswerActions } from "./selection/triage-answer-actions";
+import { triageCardRenderers } from "./cards/triage-card-renderers";
 import {
   triageBulkActions,
   triageSelectionActions,
   triageSkipAction,
-} from "./triage-queue-actions";
+} from "./selection/triage-queue-actions";
 import { triageSectionJumps } from "./triage-section-jumps";
-import { triageSelectedItems } from "./triage-selected-items";
+import { triageSelectedItems } from "./selection/triage-selected-items";
 import { useRunUndo, useUndoableAction } from "./use-triage";
 import { useTriageFocus } from "./use-triage-focus";
 import { useTriageGroups } from "./use-triage-groups";
-import { useTriageSelectionState } from "./use-triage-selection-state";
+
+import type { OlderResult } from "../list/rows/older-waiting";
 
 /** A double click can land on a different employer after the first answer saves. */
 
@@ -100,3 +101,32 @@ export function useTriageWorkbench(props: TriageWorkbenchProps) {
 }
 
 export type TriageWorkbenchModel = ReturnType<typeof useTriageWorkbench>;
+
+function useTriageSelectionState() {
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [together, setTogether] = useState<{
+    taskIds: number[];
+    formText?: string;
+  }>();
+  const [busy, setBusy] = useState(false);
+  const inputs = useRef(new Map<string, HTMLElement>());
+  const [olderResult, setOlderResult] = useState<OlderResult | null>(null);
+  // Where focus goes once the answered card (`from`) has left the screen.
+  const [focusNext, setFocusNext] = useState<{
+    from: string;
+    to: string | null;
+  } | null>(null);
+  return {
+    selected,
+    setSelected,
+    together,
+    setTogether,
+    busy,
+    setBusy,
+    inputs,
+    olderResult,
+    setOlderResult,
+    focusNext,
+    setFocusNext,
+  };
+}

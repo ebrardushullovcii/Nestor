@@ -4,7 +4,7 @@ import type { ProfileEditorValues } from "../editing/profile-editor";
 import {
   ProfileFieldHint,
   ProfileInput,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { BasicsGroup } from "./profile-basics-group";
 
 export function ProfileNameFields({

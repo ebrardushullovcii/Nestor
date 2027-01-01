@@ -4,7 +4,7 @@ import type { ProfileEditorValues } from "../editing/profile-editor";
 import {
   ProfileFieldHint,
   ProfileInput,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import {
   PROFILE_BASICS_PERSONAL_HINT,
   PROFILE_BASICS_CITIZENSHIP_HINT,

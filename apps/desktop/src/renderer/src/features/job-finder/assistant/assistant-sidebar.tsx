@@ -1,28 +1,28 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
   describeScreen,
   screenForPathname,
-} from "../shared/assistant-context-capture";
-import { useAssistant } from "../shared/assistant-provider";
-import { useAssistantConversation } from "./use-assistant-conversation";
+} from "../shared/tools/assistant-context-capture";
+import { useAssistant } from "../shared/tools/assistant-provider";
+import { useAssistantConversation } from "./conversation/use-assistant-conversation";
 
-import { STARTERS } from "./assistant-starters";
-import { useComposerDraft } from "./use-composer-draft";
+import { STARTERS } from "./composer/assistant-starters";
+import { useComposerDraft } from "./composer/use-composer-draft";
 
 import {
   AssistantActivityLine,
   useAssistantAnnouncement,
-} from "./assistant-activity";
+} from "./parts/assistant-activity";
 import {
   AssistantChatHeader,
   AssistantChatSearch,
   assistantSidebarKeyDown,
   useChatHistoryMenu,
 } from "./assistant-chat-header";
-import { AssistantComposer } from "./assistant-composer";
+import { AssistantComposer } from "./composer/assistant-composer";
 import { AssistantError, AssistantServiceNotice } from "./assistant-notices";
 import { AssistantPanelShell } from "./assistant-panel-shell";
-import { AssistantThread } from "./assistant-thread";
+import { AssistantThread } from "./conversation/assistant-thread";
 import { useAssistantAiStatus } from "./use-assistant-ai-status";
 import {
   makeComposerSubmit,
@@ -31,11 +31,11 @@ import {
   useComposerFocus,
   useComposerPrefill,
   useComposerTextarea,
-} from "./use-assistant-composer";
+} from "./composer/use-assistant-composer";
 import {
   useAssistantMentions,
   useMentionFields,
-} from "./use-assistant-mentions";
+} from "./composer/use-assistant-mentions";
 import {
   useContentWidth,
   useFocusLabel,
@@ -46,15 +46,15 @@ import {
   useAssistantPanel,
   useReservedAssistantWidth,
 } from "./use-assistant-panel";
-import { useAssistantPartActions } from "./use-assistant-part-actions";
+import { useAssistantPartActions } from "./parts/use-assistant-part-actions";
 import {
   useAssistantThreadScroll,
   useThreadPosition,
-} from "./use-assistant-thread-scroll";
+} from "./conversation/use-assistant-thread-scroll";
 import {
   useThreadMatches,
   useThreadSearchFields,
-} from "./use-assistant-thread-search";
+} from "./conversation/use-assistant-thread-search";
 
 /**
  * The one assistant (ADR 0037): a sidebar docked right under the header.
@@ -216,4 +216,35 @@ function AssistantSidebarPanel() {
   );
 }
 
-import { useAssistantNavigation } from "./use-assistant-navigation";
+import { ASSISTANT_NAVIGATION_STATE } from "@nestor/contracts";
+import { useLocation, useNavigate } from "react-router-dom";
+import { waitForDisplayedDestination } from "./navigation-display";
+
+function useAssistantNavigation(assistant: ReturnType<typeof useAssistant>) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const displayedLocation = useRef(location);
+  displayedLocation.current = location;
+  // Every screen the Assistant opens, whether its reply asked for it or a
+  // card button was pressed, is shown, not left under a browser sheet from
+  // earlier research. Hide keeps every tab, so the page is one press away.
+  const showScreen = async (route: string) => {
+    assistant?.setNarrowView("page");
+    const browser = window.nestor?.browser;
+    const sheet = await browser?.getState().catch(() => null);
+    if (sheet && sheet.phase !== "closed" && sheet.presentation !== "minimized")
+      await browser?.command({ type: "minimize" }).catch(() => undefined);
+    await navigate(route, { state: ASSISTANT_NAVIGATION_STATE });
+  };
+
+  const onOpenRoute = async (route: string) => {
+    await showScreen(route);
+    return waitForDisplayedDestination(
+      route,
+      () =>
+        `${displayedLocation.current.pathname}${displayedLocation.current.search}${displayedLocation.current.hash}`,
+    );
+  };
+
+  return { location, showScreen, onOpenRoute };
+}

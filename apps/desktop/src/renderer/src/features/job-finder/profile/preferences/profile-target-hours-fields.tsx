@@ -2,7 +2,7 @@ import type { Control } from "react-hook-form";
 import { workModeValues } from "@nestor/contracts";
 import type { UseFormReturn } from "react-hook-form";
 import { Controller } from "react-hook-form";
-import { CheckboxField } from "../../shared/checkbox-field";
+import { CheckboxField } from "../../shared/fields/checkbox-field";
 import type { SearchPreferencesEditorValues } from "../editing/profile-editor";
 import { formatStatusLabel } from "../../shared/job-finder-utils";
 import { PROFILE_WORK_CONSTRAINT_COPY } from "./profile-work-constraints-copy";

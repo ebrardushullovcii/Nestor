@@ -1,8 +1,12 @@
-import { isStepHandoverPrompt } from "@nestor/contracts";
-import { ActionNeededLine } from "../../application-detail/action-needed-line";
-import { BlockedTaskStep } from "../browser-steps/blocked-task-step";
+import {
+  isStepHandoverPrompt,
+  type NeedsYouDetails,
+  type NeedsYouTask,
+} from "@nestor/contracts";
+import { ActionNeededLine } from "../../application-detail/handoff/action-needed-line";
+
 import { ConfirmPageStep } from "../browser-steps/confirm-page-step";
-import { MatchingRoles } from "../answers/matching-roles";
+import { MatchingRoles } from "../answers/shared-answers/matching-roles";
 import { taskActionLine } from "./task-answer-copy";
 import { TaskBrowserStep } from "../browser-steps/task-browser-step";
 import { TaskFileAnswer } from "./task-file-answer";
@@ -12,9 +16,11 @@ import { TaskRememberAnswer } from "./task-remember-answer";
 import { TaskRoleSelection } from "./task-role-selection";
 import { TaskTextAnswer } from "./task-text-answer";
 
-import type { NeedsYouDetails, NeedsYouTask } from "@nestor/contracts";
 import type { TaskPaneProps } from "./task-pane-props";
 import type { TaskPaneFlow } from "./use-task-pane-flow";
+import { handoffText } from "../../shared/notices/handoff-text";
+import { OwnBrowserFinish } from "../browser-steps/own-browser-finish";
+import type { useWaitingApplication } from "../list/detail/use-waiting-application";
 type ItemProps = {
   props: TaskPaneProps;
   flow: TaskPaneFlow;
@@ -127,5 +133,49 @@ function TaskItemAction({ props, flow, details, task }: ItemProps) {
       id={id}
       onResolved={onResolved}
     />
+  );
+}
+
+function BlockedTaskStep({
+  task,
+  record,
+  busy,
+  act,
+  openInNestor,
+  id,
+  single,
+  settle,
+}: {
+  task: NeedsYouTask;
+  record: ReturnType<typeof useWaitingApplication>;
+  busy: boolean;
+  act: (action: () => Promise<void>) => Promise<void>;
+  openInNestor: (blocked: boolean) => Promise<void>;
+  id: number;
+  single: NeedsYouDetails["applications"][number] | null;
+  settle: (applicationId: number, sent: boolean) => Promise<void>;
+}) {
+  return (
+    <>
+      <h2 className="font-medium">Finish it in your own browser</h2>
+      <p className="whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
+        {handoffText(task.prompt, record)}
+      </p>
+      <OwnBrowserFinish
+        blockedUrl={task.blockedUrl!}
+        disabled={busy}
+        onOpen={(browser) =>
+          void act(async () => {
+            if (browser === "nestor") return openInNestor(true);
+            if (!(await window.nestor.needsYou.run("open_need", { id })))
+              throw new Error("This job link could not be opened.");
+          })
+        }
+        onSettle={
+          single ? (sent) => void act(() => settle(single.id, sent)) : null
+        }
+        record={single ? record : null}
+      />
+    </>
   );
 }

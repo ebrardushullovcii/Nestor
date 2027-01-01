@@ -1,8 +1,8 @@
 import { type TriageStage } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { useSearchStatus } from "../shared/use-search-status";
-import { useSteadyScoring } from "./use-steady-scoring";
+import { useSearchStatus } from "../shared/notices/use-search-status";
+import { useSteadyScoring } from "./fit/use-steady-scoring";
 
 export const TABS: readonly TriageStage[] = ["found", "shortlisted", "hidden"];
 export function useFindRoute() {

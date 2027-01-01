@@ -6,7 +6,7 @@ import { Download, PenLine, RefreshCw, Sparkles } from "lucide-react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { CopyButton } from "../../shared/copy-button";
+import { CopyButton } from "../../shared/tools/copy-button";
 import { formatTime } from "@renderer/lib/format-date";
 import { dayNameInSentence } from "@renderer/lib/day-names";
 

@@ -1,10 +1,10 @@
-import { hasOpenJobFinderOverlays } from "../shared/job-finder-overlay-ownership";
-import { isTyping } from "../shared/is-typing";
+import { hasOpenJobFinderOverlays } from "../shared/navigation/job-finder-overlay-ownership";
+import { isTyping } from "../shared/navigation/is-typing";
 import { X } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 
 import { Button } from "@renderer/components/ui/button";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 /** Shown and not inside a kept route that is hidden. */
 function onScreen(node: Element): boolean {

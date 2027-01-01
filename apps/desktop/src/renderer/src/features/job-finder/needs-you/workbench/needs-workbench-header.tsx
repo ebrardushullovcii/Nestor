@@ -1,9 +1,12 @@
-import { NeedsWorkbenchProgress } from "./needs-workbench-progress";
 import type { NeedsYouTriage } from "@nestor/contracts";
-import { PageHeader } from "../../shared/page-header";
+import { PageHeader } from "../../shared/layout/page-header";
 import type { NeedsWorkbenchProps } from "../needs-view-props";
 import { NeedsYouTabs, SavedAnswersLink } from "../needs-view-tabs";
 import type { workbenchWorkload } from "./workbench-counts";
+import { useAnswerProgress } from "../progress/answer-progress";
+import type { AnswerFollowUp } from "../progress/answer-progress-types";
+import { AnswerProgressRows } from "../progress/answer-progress-rows";
+import { NeedsProgressDialog } from "../progress/needs-progress-dialog";
 
 export function NeedsWorkbenchHeader({
   triage,
@@ -69,5 +72,43 @@ export function NeedsWorkbenchHeader({
         title="Needs you"
       />
     </div>
+  );
+}
+
+function NeedsWorkbenchProgress({
+  followUp,
+  active,
+}: {
+  followUp: AnswerFollowUp;
+  active: boolean;
+}) {
+  const { recipients, dismiss, retained } = followUp;
+  const progress = useAnswerProgress(active ? recipients : null);
+  const available =
+    active &&
+    recipients.length > 0 &&
+    !!window.nestor.jobFinder?.applicationsForJobs;
+  return (
+    <NeedsProgressDialog available={available}>
+      {(close) =>
+        available ? (
+          <AnswerProgressRows
+            inDialog
+            {...progress}
+            recipients={recipients}
+            retained={retained}
+            onLeave={close}
+            onDismiss={() => {
+              dismiss(recipients);
+              close();
+            }}
+          />
+        ) : (
+          <p className="text-sm text-foreground-soft" role="status">
+            No continued applications to review.
+          </p>
+        )
+      }
+    </NeedsProgressDialog>
   );
 }
