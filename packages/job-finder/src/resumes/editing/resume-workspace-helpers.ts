@@ -164,7 +164,7 @@ function appendClaimIssues(
 
 export { applyPatchToResumeDraft } from "./resume-workspace-patches";
 
-export function appendIdentityIssues(
+function appendIdentityIssues(
   input: { draft: ResumeDraft; profile?: CandidateProfile },
   issues: ResumeValidationIssue[],
 ) {
