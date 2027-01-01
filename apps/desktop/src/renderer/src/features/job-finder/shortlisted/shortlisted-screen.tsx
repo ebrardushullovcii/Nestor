@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { ListDetailLayout } from "../lists";
-import { jobsText } from "./apply/shortlist-jobs-text";
+import { jobsText } from "./apply/batch/shortlist-jobs-text";
 import { shortlistApplySummary } from "./apply/shortlist-apply-summary";
 import { shortlistDetailSummary } from "./job/shortlist-detail-summary";
 import { shortlistTabCounts } from "./list/shortlist-counts";
@@ -16,16 +16,16 @@ import { shortlistMaintenanceActions } from "./apply/shortlist-maintenance-actio
 import { ShortlistRecheckDialog } from "./apply/shortlist-recheck-dialog";
 import { useDisplayedShortlistRow } from "./job/use-displayed-shortlist-row";
 import { useShortlistActionStatus } from "./apply/use-shortlist-action-status";
-import { useShortlistBatch } from "./apply/use-shortlist-batch";
-import { useShortlistBlockerEffects } from "./apply/use-shortlist-blocker-effects";
-import { useShortlistBlockerFocus } from "./apply/use-shortlist-blocker-focus";
+import { useShortlistBatch } from "./apply/batch/use-shortlist-batch";
+import { useShortlistBlockerEffects } from "./apply/employer/use-shortlist-blocker-effects";
+import { useShortlistBlockerFocus } from "./apply/employer/use-shortlist-blocker-focus";
 import { useShortlistContinuity } from "./use-shortlist-continuity";
 import { useShortlistEmptyRecovery } from "./list/use-shortlist-empty-recovery";
 import { useShortlistHeaderAction } from "./use-shortlist-header-action";
 import { useShortlistJobActions } from "./job/use-shortlist-job-actions";
 import { useShortlistKeys } from "./use-shortlist-keys";
 import { useShortlistQueue } from "./list/use-shortlist-queue";
-import { useShortlistResumeSelection } from "./apply/use-shortlist-resume-selection";
+import { useShortlistResumeSelection } from "./apply/batch/use-shortlist-resume-selection";
 import { useShortlistRouteTargets } from "./use-shortlist-route-targets";
 
 export function ShortlistedScreen() {

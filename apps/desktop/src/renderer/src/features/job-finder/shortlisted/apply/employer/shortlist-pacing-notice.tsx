@@ -1,4 +1,4 @@
-import { plural } from "../../lists";
+import { plural } from "../../../lists";
 
 export function ShortlistPacingNotice({
   overLimit,

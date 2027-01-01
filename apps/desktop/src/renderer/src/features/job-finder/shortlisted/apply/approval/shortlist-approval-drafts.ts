@@ -1,8 +1,8 @@
 import type { ShortlistedPage } from "@nestor/contracts";
-import { isSelected } from "../../lists";
-import { describeError } from "../resume/notices/resume-command-error";
+import { isSelected } from "../../../lists";
+import { describeError } from "../../resume/notices/resume-command-error";
 import type { ApprovalResult } from "./shortlist-approval-outcome";
-import type { ShortlistActionState } from "../shortlist-screen-model";
+import type { ShortlistActionState } from "../../shortlist-screen-model";
 
 type SelectedWork = Pick<
   ShortlistActionState,

@@ -1,9 +1,9 @@
 import type { ReactNode, RefObject, Dispatch, SetStateAction } from "react";
-import type { useShortlistTab } from "../list/use-shortlist-tab";
+import type { useShortlistTab } from "../../list/use-shortlist-tab";
 import type { NavigateFunction } from "react-router-dom";
 import { X } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { plural } from "../../shared/triage-format";
+import { plural } from "../../../shared/triage-format";
 
 interface ShortlistEmployerBlockersProps {
   employerBlockerKey: string | null;

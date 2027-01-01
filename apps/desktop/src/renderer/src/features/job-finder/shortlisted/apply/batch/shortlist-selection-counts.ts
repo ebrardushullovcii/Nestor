@@ -1,8 +1,8 @@
-import type { useShortlistTab } from "../list/use-shortlist-tab";
+import type { useShortlistTab } from "../../list/use-shortlist-tab";
 import type { ShortlistedRow, ShortlistStatus } from "@nestor/contracts";
-import { retryGroup, isUnverifiedPostingRetry } from "./shortlist-retry";
+import { retryGroup, isUnverifiedPostingRetry } from "../shortlist-retry";
 import { normalizeEmployerKey } from "@nestor/contracts";
-import { isSelecting } from "../../lists";
+import { isSelecting } from "../../../lists";
 
 interface ShortlistSelectionCountsInput {
   selection: ReturnType<typeof useShortlistTab>["selection"];

@@ -1,4 +1,4 @@
-import type { useShortlistTab } from "../list/use-shortlist-tab";
+import type { useShortlistTab } from "../../list/use-shortlist-tab";
 import type { RefObject } from "react";
 import { useEffect } from "react";
 

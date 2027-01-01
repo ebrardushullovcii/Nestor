@@ -1,7 +1,7 @@
-import type { useShortlistTab } from "../list/use-shortlist-tab";
+import type { useShortlistTab } from "../../list/use-shortlist-tab";
 import { useState } from "react";
-import { usePrefetchResumes } from "../resume/loading/resume-view-cache";
-import { useResume } from "../resume/use-resume";
+import { usePrefetchResumes } from "../../resume/loading/resume-view-cache";
+import { useResume } from "../../resume/use-resume";
 
 export function useShortlistResumeSelection({
   activeId,

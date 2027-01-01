@@ -1,5 +1,5 @@
 import type { useToast } from "@renderer/components/ui/toast";
-import { plural } from "../../lists";
+import { plural } from "../../../lists";
 
 export interface ApprovalResult {
   approved: number[];

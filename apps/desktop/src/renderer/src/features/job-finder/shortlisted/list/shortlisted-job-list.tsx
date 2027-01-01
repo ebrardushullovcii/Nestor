@@ -9,7 +9,7 @@ import { shortlistStatusLabels } from "./shortlist-status-filter";
 import { formatCount } from "../../lists/job-format";
 import { ListPane } from "../../lists";
 import { ShortlistedListRow } from "./shortlisted-list-row";
-import type { useShortlistBatch } from "../apply/use-shortlist-batch";
+import type { useShortlistBatch } from "../apply/batch/use-shortlist-batch";
 import type { useShortlistKeys } from "../use-shortlist-keys";
 import type { ShortlistQueue } from "./use-shortlist-queue";
 

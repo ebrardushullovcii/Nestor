@@ -4,7 +4,7 @@ import type {
   ApplyEmployerNeedsYouNotice,
   ShortlistedApplication,
 } from "@nestor/contracts";
-import type { ShortlistBusyAction } from "../shortlist-screen-model";
+import type { ShortlistBusyAction } from "../../shortlist-screen-model";
 import type { useToast } from "@renderer/components/ui/toast";
 import {
   collectSelectedApprovals,
@@ -18,14 +18,14 @@ import type {
   ShortlistActionState,
   ShortlistApproveOptions,
   SettledShortlistRow,
-} from "../shortlist-screen-model";
-import type { Tab } from "../list/use-shortlist-tab";
+} from "../../shortlist-screen-model";
+import type { Tab } from "../../list/use-shortlist-tab";
 import type { RefObject } from "react";
-import { showsAnotherJob } from "./shortlist-action-target";
+import { showsAnotherJob } from "../shortlist-action-target";
 import { useCallback } from "react";
-import { NO_SELECTION } from "../../lists";
-import { applyFailed } from "../../shared/resume/resume-format";
-import { describeError } from "../resume/notices/resume-command-error";
+import { NO_SELECTION } from "../../../lists";
+import { applyFailed } from "../../../shared/resume/resume-format";
+import { describeError } from "../../resume/notices/resume-command-error";
 
 interface ShortlistApprovalInput {
   latest: RefObject<ShortlistActionState>;

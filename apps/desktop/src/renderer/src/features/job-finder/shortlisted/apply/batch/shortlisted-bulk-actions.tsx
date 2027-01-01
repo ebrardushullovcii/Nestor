@@ -7,11 +7,11 @@ import { useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { isSelected, type ListSelection } from "../../lists";
-import { plural } from "../../shared/triage-format";
+import { isSelected, type ListSelection } from "../../../lists";
+import { plural } from "../../../shared/triage-format";
 
-import { describeError } from "../resume/notices/resume-command-error";
-import type { ShortlistedSort, Tab } from "../list/use-shortlist-tab";
+import { describeError } from "../../resume/notices/resume-command-error";
+import type { ShortlistedSort, Tab } from "../../list/use-shortlist-tab";
 
 /**
  * A rough AI cost for writing resumes again, from measured usage on the
