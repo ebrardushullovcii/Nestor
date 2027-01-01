@@ -2,18 +2,14 @@ import type {
   ExtractProfileFromResumeInput,
   ExtractResumeImportStageTransportInput,
 } from "../shared";
-import type { AdjudicateResumeImportCandidatesInput } from "../resume-import";
+import type { AdjudicateResumeImportCandidatesInput } from "../model-resume-import/resume-import";
 import { ResumeProfileExtractionSchema } from "../shared";
-import {
-  buildDeterministicResumeProfileExtraction,
-  completeResumeExtraction,
-  uniqueStrings,
-} from "../deterministic";
-import {
-  adjudicateOpenAiCompatibleResumeImportCandidates,
-  extractOpenAiCompatibleResumeImportStage,
-} from "../openai-compatible-resume-import";
-import { modelConversationKeys } from "../model-request-identity";
+import { buildDeterministicResumeProfileExtraction } from "../deterministic/profile-import/resume-profile-extraction";
+import { completeResumeExtraction } from "../deterministic/merge";
+import { uniqueStrings } from "../deterministic/utils";
+import { adjudicateOpenAiCompatibleResumeImportCandidates } from "../model-resume-import/resume-import-adjudication";
+import { extractOpenAiCompatibleResumeImportStage } from "../model-resume-import/resume-import-stage-reader";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import type { CompatibleClientState } from "./compatible-client-state";
 
 export async function extractProfileFromResume(

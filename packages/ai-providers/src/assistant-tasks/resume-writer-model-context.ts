@@ -1,7 +1,7 @@
 import type { AgentTaskValidationIssue } from "@nestor/contracts";
 import { isDeepStrictEqual } from "node:util";
 import { withoutLegacyApprovalSettings } from "@nestor/contracts";
-import { buildResumeTemplateLayoutFacts } from "../resume-writer-layout";
+import { buildResumeTemplateLayoutFacts } from "../resume-grounding/resume-writer-layout";
 import { buildGroundedResumeRewriteModelPayload } from "../resume-grounding/resume-rewrite-payload";
 import { compactOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
 import {

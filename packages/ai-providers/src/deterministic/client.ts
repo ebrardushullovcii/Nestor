@@ -1,11 +1,14 @@
 import { AgentProviderStatusSchema } from "@nestor/contracts";
 import type { JobFinderAiClient } from "../shared";
 import { createDeterministicBrowserVisualAnalysisProvider } from "../browser-observations/browser-observation-fallback";
-import { buildDeterministicProfileCopilotReply } from "./profile-copilot";
+import { buildDeterministicProfileCopilotReply } from "./profile-edit-assistance/profile-copilot";
 import { buildDeterministicResumeImportStageExtraction } from "./profile-import/resume-stage-extraction";
 import { buildDeterministicResumeProfileExtraction } from "./profile-import/resume-profile-extraction";
 import { buildDeterministicResumeAssistantReply } from "./resume-tailoring/resume-assistant-reply";
-import { buildDeterministicStructuredResumeDraft, buildDeterministicTailoredResume } from "./resume-tailoring/tailored-resume-draft";
+import {
+  buildDeterministicStructuredResumeDraft,
+  buildDeterministicTailoredResume,
+} from "./resume-tailoring/tailored-resume-draft";
 
 function buildDeterministicStatus(detail: string) {
   return AgentProviderStatusSchema.parse({

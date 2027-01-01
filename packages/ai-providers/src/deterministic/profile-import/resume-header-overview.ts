@@ -10,7 +10,7 @@ import {
   findSectionBodyLinesByAliases,
   isResumeSectionHeading,
 } from "../utils";
-import { normalizeHeadlineText } from "../resume-parser-experience";
+import { normalizeHeadlineText } from "../experience-import/experience-header-text";
 import { trimTrailingContactFragments } from "./resume-header-location";
 
 export function inferPhone(

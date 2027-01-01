@@ -3,8 +3,8 @@ import {
   type ResumeDocumentBundle,
   type ResumeImportFieldCandidateDraft,
 } from "@nestor/contracts";
-import { buildValuePreview } from "../../resume-import";
-import { buildCandidateConfidenceBreakdown } from "../../resume-import-helpers";
+import { buildValuePreview } from "../../model-resume-import/resume-import";
+import { buildCandidateConfidenceBreakdown } from "../../model-resume-import/resume-import-helpers";
 import {
   normalizeText,
   containsWholePhrase,

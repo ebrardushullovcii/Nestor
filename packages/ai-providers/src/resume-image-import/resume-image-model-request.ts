@@ -1,23 +1,21 @@
 import type {
   ModelApiMode,
   ModelReasoningEffort,
-} from "../default-model-route";
+} from "../provider-routing/default-model-route";
 import type { ModelRequestResilienceOptions } from "../transport/model-request-options";
 import type { ResumeImportVisionPageImage } from "@nestor/contracts";
-import type { ExtractResumeVisionInput } from "../resume-import";
+import type { ExtractResumeVisionInput } from "../model-resume-import/resume-import";
 import {
   buildModelRequestHeaders,
   modelConversationKeys,
-} from "../model-request-identity";
-import {
-  buildModelRequestBody,
-  buildModelUrl,
-  extractModelJsonFromPayload,
-} from "../openai-compatible-transport";
+} from "../model-requests/model-request-identity";
+import { buildModelRequestBody } from "../transport/model-request-body";
+import { buildModelUrl } from "../transport/model-route-options";
+import { extractModelJsonFromPayload } from "../transport/model-payload-normalization";
 import {
   performModelRequest,
   resolveModelProgressIdleTimeoutMs,
-} from "../model-request-transport";
+} from "../transport/model-request-transport";
 
 type ResumeImageRequestOptions = ModelRequestResilienceOptions & {
   apiKey: string;

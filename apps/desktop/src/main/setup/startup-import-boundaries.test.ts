@@ -108,7 +108,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
 
     for (const forbidden of [
       "packages/ai-providers/src/index.ts",
-      "packages/ai-providers/src/anthropic-messages.ts",
+      "packages/ai-providers/src/messages-protocol/messages-streaming.ts",
       "packages/ai-providers/src/openai-compatible.ts",
       "packages/browser-agent/src/index.ts",
       "packages/browser-runtime/src/index.ts",
@@ -191,7 +191,7 @@ describe("Job Finder main-process startup and first-navigation import boundaries
       "packages/job-finder/src/assistant/prompt.ts",
       "packages/job-finder/src/assistant/tools/index.ts",
       "packages/ai-providers/src/index.ts",
-      "packages/ai-providers/src/anthropic-messages.ts",
+      "packages/ai-providers/src/messages-protocol/messages-streaming.ts",
     ]) {
       expect(
         graph.files.has(forbidden),

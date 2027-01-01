@@ -2,7 +2,7 @@ import type {
   ModelTurnConnection,
   ModelTurnStreamEvent,
 } from "@nestor/agent-runtime";
-import type { ModelApiMode } from "../openai-compatible-transport";
+import type { ModelApiMode } from "../provider-routing/default-model-route";
 import type { ModelRequestUsage } from "@nestor/contracts";
 
 /**

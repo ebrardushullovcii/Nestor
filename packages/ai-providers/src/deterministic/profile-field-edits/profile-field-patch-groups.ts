@@ -2,17 +2,16 @@ import type { ProfileCopilotPatchGroup } from "@nestor/contracts";
 import type { ReviseCandidateProfileInput } from "../../shared";
 import {
   createUniqueId,
-  deriveRequestedDetail,
   findPendingRelevantReviewItems,
   getMatchingResolutionStatus,
   normalizeFactText,
-} from "../profile-copilot-helpers";
+} from "../profile-edit-assistance/profile-edit-review";
+import { deriveRequestedDetail } from "../profile-edit-assistance/profile-contact-editing";
 import {
   valuesMatch,
   type PatchOperationName,
   type FieldDescriptor,
 } from "./profile-field-values";
-
 import {
   clearVerbMaskPattern,
   collectCommandLikeSpans,

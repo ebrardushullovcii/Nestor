@@ -13,7 +13,10 @@ export function boundedText(value: string, limit: number): string {
   );
 }
 
-export function boundedList(values: readonly string[], count: number): string[] {
+export function boundedList(
+  values: readonly string[],
+  count: number,
+): string[] {
   return values.slice(0, count).map((value) => boundedText(value, 400));
 }
 

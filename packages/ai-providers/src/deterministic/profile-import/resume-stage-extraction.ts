@@ -4,9 +4,8 @@ import {
   ResumeImportStageExtractionResultSchema,
   sanitizeStageCandidates,
   type ResumeImportStageExtractionResult,
-} from "../../resume-import";
+} from "../../model-resume-import/resume-import";
 import { buildDeterministicResumeProfileExtraction } from "./resume-profile-extraction";
-
 import {
   createCandidate,
   getRecordStringValue,

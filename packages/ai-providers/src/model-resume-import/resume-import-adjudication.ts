@@ -1,4 +1,4 @@
-import { toStringArray } from "../model-response-values";
+import { toStringArray } from "../transport/model-response-values";
 import {
   formatProofBankForModel,
   type AgentProviderStatus,
@@ -8,10 +8,10 @@ import {
   ResumeImportAdjudicationResultSchema,
   type AdjudicateResumeImportCandidatesInput,
   type ResumeImportAdjudicationResult,
-} from "../resume-import";
-import { buildCandidateConfidenceBreakdown } from "../resume-import-helpers";
+} from "./resume-import";
+import { buildCandidateConfidenceBreakdown } from "./resume-import-helpers";
 import type { OpenAiCompatibleJsonOperation } from "../request-compaction/model-payload-compaction";
-import { modelConversationKeys } from "../model-request-identity";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import { normalizeCandidate } from "./resume-import-candidates";
 import { fetchCompleteResumeImportJson } from "./resume-import-stage-request";
 

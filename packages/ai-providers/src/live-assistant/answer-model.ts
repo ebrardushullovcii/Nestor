@@ -1,11 +1,14 @@
 import type { ModelMessage } from "ai";
 import type { AiProviderPresetId } from "@nestor/contracts";
-import { resolveAssistantModelCapabilities } from "../assistant-model-route";
-import { catalogContextWindow, type ModelCatalog } from "../model-catalog";
+import { resolveAssistantModelCapabilities } from "../provider-routing/assistant-model-route";
+import {
+  catalogContextWindow,
+  type ModelCatalog,
+} from "../model-catalog/model-catalog";
 import type {
   ModelApiMode,
   ModelReasoningEffort,
-} from "../openai-compatible-transport";
+} from "../provider-routing/default-model-route";
 import { askedAgain } from "./asked-again";
 import {
   LiveModelError,

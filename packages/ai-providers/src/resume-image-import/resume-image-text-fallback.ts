@@ -7,8 +7,8 @@ import {
   type ExtractResumeVisionInput,
   ResumeVisionExtractionResultSchema,
   type ResumeVisionProvider,
-} from "../resume-import";
-import { buildCandidateConfidenceBreakdown } from "../resume-import-helpers";
+} from "../model-resume-import/resume-import";
+import { buildCandidateConfidenceBreakdown } from "../model-resume-import/resume-import-helpers";
 
 function inferFullNameFromText(text: string): string | null {
   const lines = text

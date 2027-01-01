@@ -37,11 +37,11 @@ export default defineConfig({
       ),
       "@nestor/ai-providers/access-state": path.resolve(
         currentDir,
-        "packages/ai-providers/src/ai-provider-access-state.ts",
+        "packages/ai-providers/src/provider-routing/ai-provider-access-state.ts",
       ),
       "@nestor/ai-providers/assistant-model-route": path.resolve(
         currentDir,
-        "packages/ai-providers/src/assistant-model-route.ts",
+        "packages/ai-providers/src/provider-routing/assistant-model-route.ts",
       ),
       "@nestor/ai-providers/local-cli": path.resolve(
         currentDir,
@@ -49,15 +49,15 @@ export default defineConfig({
       ),
       "@nestor/ai-providers/model-catalog": path.resolve(
         currentDir,
-        "packages/ai-providers/src/model-catalog-entry.ts",
+        "packages/ai-providers/src/model-catalog/model-catalog-entry.ts",
       ),
       "@nestor/ai-providers/model-usage-scope": path.resolve(
         currentDir,
-        "packages/ai-providers/src/model-usage-scope.ts",
+        "packages/ai-providers/src/model-requests/model-usage-scope.ts",
       ),
       "@nestor/ai-providers/route-env": path.resolve(
         currentDir,
-        "packages/ai-providers/src/route-env.ts",
+        "packages/ai-providers/src/provider-routing/route-env.ts",
       ),
       "@nestor/ai-providers": path.resolve(
         currentDir,

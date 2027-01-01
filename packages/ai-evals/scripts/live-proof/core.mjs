@@ -357,7 +357,7 @@ function queryAllIfTable(db, tableName, sql, params = []) {
 }
 
 /**
- * Per packages/ai-providers/src/model-token-usage.ts:12-17, outputTokens
+ * Per packages/ai-providers/src/model-requests/model-token-usage.ts:12-17, outputTokens
  * (completion_tokens) ALREADY includes reasoningTokens. Never double-count.
  * Returns null when token usage is absent (unmeasured) rather than silent $0.
  */

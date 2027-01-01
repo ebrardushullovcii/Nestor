@@ -1,5 +1,4 @@
 import { runAgentTask } from "@nestor/agent-runtime";
-
 import {
   TailoredResumeDraftSchema,
   type AgentCapableJobFinderAiClient,
@@ -7,10 +6,8 @@ import {
   type TailoredResumeDraft,
 } from "../shared";
 import { completeTailoredResumeDraft } from "../resume-response/resume-draft-completion";
-
-import { modelConversationKeys } from "../model-request-identity";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import { createModelAdapter } from "./assistant-model-adapter";
-
 import { createResumeWriterRenderState } from "./resume-writer-rendering";
 import { createResumeWriterModelContext } from "./resume-writer-model-context";
 import { composeResumeWriterTools } from "./resume-writer-compose-tools";

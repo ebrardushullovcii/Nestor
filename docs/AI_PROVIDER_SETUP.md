@@ -56,7 +56,7 @@ listings, and never asks again about a listing whose request is still out or
 whose stored answer is for the same inputs.
 
 `muse-ember-1.1` on OpenCode Go advertises a `1,048,576`-token input
-context window and a `270,000`-token output ceiling (`packages/ai-providers/src/model-output-limit.ts`),
+context window and a `270,000`-token output ceiling (`packages/ai-providers/src/transport/model-output-limit.ts`),
 with native text, tool-calling, structured output, and image input over the
 Responses API. Keep Muse Ember 1.1 on **`high`** reasoning effort rather than
 `xhigh` or `max`: live multi-level benchmarks showed `xhigh`/`max` regress on
@@ -368,7 +368,7 @@ OpenAI-compatible endpoint has no prompt caching, rejects
 `response_format: json_object` with HTTP 400, ignores `reasoning_effort` and
 returns no thinking. That is why the native mode exists: it speaks Messages
 through the official `@anthropic-ai/sdk`
-(`packages/ai-providers/src/anthropic-messages.ts`) with the same tools,
+(`packages/ai-providers/src/messages-protocol/messages-streaming.ts`) with the same tools,
 facts, retries, idle clock and `[AI request]`/`[AI usage]` records as the
 other routes:
 
@@ -433,7 +433,7 @@ Muse Ember 1.1 or Muse Contributor) on `responses`.
 
 Every Job Finder model call (structured JSON, agent tool turns, resume and
 browser vision) goes through one transport
-(`packages/ai-providers/src/model-request-transport.ts`, ADRs 0020 and 0079):
+(`packages/ai-providers/src/transport/model-request-transport.ts`, ADRs 0020 and 0079):
 
 - Requests are streamed. On the Responses route the model is asked for
   reasoning summaries, whose events keep the connection visibly alive while

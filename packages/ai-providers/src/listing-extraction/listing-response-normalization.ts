@@ -9,7 +9,7 @@ import {
   buildGenericJobId,
   buildInvalidJobSample,
   describeInvalidFieldCounts,
-} from "../deterministic";
+} from "../deterministic/utils";
 
 function trimToNull(value: unknown): string | null {
   if (typeof value === "string") {

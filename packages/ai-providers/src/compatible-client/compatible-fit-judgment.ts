@@ -7,20 +7,21 @@ import { JobFitAssessmentSchema } from "../shared";
 import {
   buildFitEvidenceInstructions,
   buildFitScoringInstructions,
-  buildJobFitAssessmentPayload,
-  buildJobFitJudgingRequest,
   buildJobFitJudgingPrompt,
   buildJobFitJudgingResponseSchema,
-  normalizeJobFitJudgments,
-} from "../openai-compatible-fit";
+} from "../fit-assessment/fit-model-instructions";
+import {
+  buildJobFitAssessmentPayload,
+  buildJobFitJudgingRequest,
+} from "../fit-assessment/fit-model-request";
+import { normalizeJobFitJudgments } from "../fit-assessment/fit-model-result";
 import {
   buildResumeClaimCheckPayload,
   buildResumeClaimCheckPrompt,
   normalizeResumeClaimChecks,
-} from "../openai-compatible-resume-claims";
-import { modelConversationKeys } from "../model-request-identity";
+} from "./openai-compatible-resume-claims";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import type { CompatibleClientState } from "./compatible-client-state";
-
 import { isStableFitRoute } from "./environment-fit-and-browser";
 
 export async function assessJobFit(

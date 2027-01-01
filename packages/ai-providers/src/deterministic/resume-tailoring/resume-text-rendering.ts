@@ -1,5 +1,5 @@
 import type { CandidateProfile, JobPosting } from "@nestor/contracts";
-import { filterCandidateFacingResumeKeywords } from "../resume-skill-grounding";
+import { filterCandidateFacingResumeKeywords } from "./resume-skill-grounding";
 
 /**
  * Visible skill budgets. Grounding decides eligibility; these only decide

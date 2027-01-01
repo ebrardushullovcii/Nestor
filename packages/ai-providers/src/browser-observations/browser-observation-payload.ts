@@ -1,4 +1,4 @@
-import { toStringArray } from "../model-response-values";
+import { toStringArray } from "../transport/model-response-values";
 import {
   BrowserVisualObservationSchema,
   BrowserVisualObservationSetSchema,

@@ -1,5 +1,4 @@
-import { normalizeFactText } from "../profile-copilot-helpers";
-
+import { normalizeFactText } from "../profile-edit-assistance/profile-edit-review";
 import {
   type DescriptorAliasSpan,
   type CommandClause,

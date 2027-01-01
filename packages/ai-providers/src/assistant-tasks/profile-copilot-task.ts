@@ -3,7 +3,6 @@ import {
   ProfileCopilotReplySchema,
   type ProfileCopilotReply,
 } from "@nestor/contracts";
-
 import {
   type AgentCapableJobFinderAiClient,
   type ReviseCandidateProfileInput,
@@ -11,7 +10,7 @@ import {
   PROFILE_RESUME_APPROACH_VOCABULARY,
 } from "../shared";
 import { compactOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
-import { modelConversationKeys } from "../model-request-identity";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import {
   jsonSafe,
   clientContextWindowTokens,
@@ -19,7 +18,6 @@ import {
   zodIssues,
 } from "./assistant-model-adapter";
 import { withFormattedProofBank } from "./resume-writer-outline";
-
 import {
   createProfileCopilotToolState,
   readProfileCopilotTools,

@@ -5,14 +5,16 @@ import type {
   TailorResumeInput,
 } from "../shared";
 import type { ProfileCopilotReply } from "@nestor/contracts";
-import { uniqueStrings } from "../deterministic";
-import { logFallbackError, summarizeError } from "../resume-response/resume-draft-completion";
+import { uniqueStrings } from "../deterministic/utils";
+import {
+  logFallbackError,
+  summarizeError,
+} from "../resume-response/resume-draft-completion";
 import { runProfileCopilotAgentTask } from "../assistant-tasks/profile-copilot-task";
 import { runResumeEditAgentTask } from "../assistant-tasks/resume-edit-task";
 import { runResumeGenerationAgentTask } from "../assistant-tasks/resume-generation-task";
-import { getAiProviderAccessFailure } from "../ai-provider-access-failure";
+import { getAiProviderAccessFailure } from "../provider-routing/ai-provider-access-failure";
 import { buildResumeRewriteProposalPrompt } from "./compatible-resume-writing";
-
 import type { EnvironmentClientState } from "./environment-client-state";
 
 /** The agent's opening placeholder before it has worked; never an answer. */

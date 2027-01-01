@@ -4,7 +4,7 @@ import {
   compactNarrativeToSentences,
   splitInlineBulletSummary,
   stripLeadingBulletGlyphs,
-} from "../resume-narrative-presentation";
+} from "./resume-narrative-presentation";
 import { isProfessionalResumeNarrative } from "./resume-text-quality";
 
 const COMPACT_SUMMARY_BUDGET = 150;

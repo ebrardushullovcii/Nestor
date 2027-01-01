@@ -50,9 +50,7 @@ function describeContext(context: ProfileCopilotContext): string {
   return "profile";
 }
 
-function buildReviewSummary(
-  input: ReviseCandidateProfileInput,
-): string | null {
+function buildReviewSummary(input: ReviseCandidateProfileInput): string | null {
   const pending = input.relevantReviewItems.filter(
     (item) => item.status === "pending",
   );

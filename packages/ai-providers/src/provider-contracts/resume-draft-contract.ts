@@ -31,16 +31,24 @@ export type TailoredResumeGenerationProvenance = z.infer<
   typeof TailoredResumeGenerationProvenanceSchema
 >;
 
-export const ResumeRevisionSchema = z.object({
-  edits: z.array(z.object({
-    fieldId: NonEmptyStringSchema,
-    text: NonEmptyStringSchema,
-    evidenceRefs: z.array(NonEmptyStringSchema).optional(),
-    jobRef: NonEmptyStringSchema.optional(),
-    inferred: z.boolean().optional(),
-    assumption: NonEmptyStringSchema.nullable().optional(),
-  }).strict()).min(1),
-}).strict();
+export const ResumeRevisionSchema = z
+  .object({
+    edits: z
+      .array(
+        z
+          .object({
+            fieldId: NonEmptyStringSchema,
+            text: NonEmptyStringSchema,
+            evidenceRefs: z.array(NonEmptyStringSchema).optional(),
+            jobRef: NonEmptyStringSchema.optional(),
+            inferred: z.boolean().optional(),
+            assumption: NonEmptyStringSchema.nullable().optional(),
+          })
+          .strict(),
+      )
+      .min(1),
+  })
+  .strict();
 
 const WriterLineSchema = z.object({
   text: NonEmptyStringSchema,

@@ -7,7 +7,7 @@ import {
   stripBulletPrefix,
   titleCaseWords,
 } from "../utils";
-import { isSpokenLanguageResumeChrome } from "../resume-skill-grounding";
+import { isSpokenLanguageResumeChrome } from "../resume-tailoring/resume-skill-grounding";
 
 export function inferCertifications(resumeText: string) {
   const lines = findSectionBodyLinesByAliases(splitLines(resumeText), [

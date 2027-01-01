@@ -1,21 +1,20 @@
 import type { AgentMessage } from "../shared";
 import type { Tool } from "@nestor/contracts";
-import { normalizeModelUsage } from "../model-token-usage";
+import { normalizeModelUsage } from "../model-requests/model-token-usage";
 import type { ChatWithToolsOptions, ChatWithToolsResult } from "../shared";
-import { buildModelRequestBody } from "../openai-compatible-transport";
+import { buildModelRequestBody } from "../transport/model-request-body";
 import {
   performModelRequest,
   resolveModelProgressIdleTimeoutMs,
-} from "../model-request-transport";
+} from "../transport/model-request-transport";
 import {
   buildModelRequestHeaders,
   openAiPromptCacheKey,
   isOpenCodeBaseUrl,
-} from "../model-request-identity";
+} from "../model-requests/model-request-identity";
 import type { CompatibleClientState } from "./compatible-client-state";
 import { normalizeTimeoutLikeError } from "./provider-timeouts";
 import { SEARCH_SOCKET_IDLE_TIMEOUT_MS } from "./compatible-listing-extraction";
-
 import { isStableFitRoute } from "./environment-fit-and-browser";
 
 const parsedContinuationCache = new WeakMap<

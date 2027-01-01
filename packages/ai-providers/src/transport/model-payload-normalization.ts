@@ -1,4 +1,4 @@
-import type { ModelApiMode } from "../default-model-route";
+import type { ModelApiMode } from "../provider-routing/default-model-route";
 import type {
   ChatCompletionsPayload,
   ResponsesPayload,

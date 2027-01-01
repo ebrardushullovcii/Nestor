@@ -84,11 +84,7 @@ export function buildCareerTimelineFacts(input: {
       const explicitKeys = new Set(
         (exp.skills ?? []).map((skill) => skill.trim().toLowerCase()),
       );
-      const roleText = [
-              exp.title,
-              exp.summary,
-              ...(exp.achievements ?? []),
-            ]
+      const roleText = [exp.title, exp.summary, ...(exp.achievements ?? [])]
         .filter((part): part is string => Boolean(part?.trim()))
         .join("\n");
       namedSkills = candidateSkills.filter((skill) => {

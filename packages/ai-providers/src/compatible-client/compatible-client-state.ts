@@ -5,27 +5,31 @@ import {
   type ChatWithToolsOptions,
   type OpenAiCompatibleJobFinderAiClientOptions,
 } from "../shared";
+import { buildModelRequestBody } from "../transport/model-request-body";
 import {
-  buildModelRequestBody,
   buildModelUrl,
-  extractModelJsonFromPayload,
   resolveModelContextWindowTokens,
+  type ModelReasoningTask,
+} from "../transport/model-route-options";
+import { extractModelJsonFromPayload } from "../transport/model-payload-normalization";
+import {
   type ModelApiMode,
   type ModelReasoningEffort,
-  type ModelReasoningTask,
-} from "../openai-compatible-transport";
+} from "../provider-routing/default-model-route";
 import {
   type ModelRequestResilienceOptions,
   performModelRequest,
   resolveModelProgressIdleTimeoutMs,
-} from "../model-request-transport";
-import { compactOpenAiCompatibleUserPayload, type OpenAiCompatibleJsonOperation } from "../request-compaction/model-payload-compaction";
+} from "../transport/model-request-transport";
+import {
+  compactOpenAiCompatibleUserPayload,
+  type OpenAiCompatibleJsonOperation,
+} from "../request-compaction/model-payload-compaction";
 import {
   buildModelRequestHeaders,
   openAiPromptCacheKey,
   createInstanceConversationKey,
-} from "../model-request-identity";
-
+} from "../model-requests/model-request-identity";
 import { normalizeTimeoutLikeError } from "./provider-timeouts";
 import { isStableFitRoute } from "./environment-fit-and-browser";
 

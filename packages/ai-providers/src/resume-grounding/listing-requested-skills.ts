@@ -1,5 +1,5 @@
-import { buildResumeSkillContextFilter } from "../resume-skill-context";
-import { canonicalSkillPhrase } from "../deterministic/resume-skill-grounding";
+import { buildResumeSkillContextFilter } from "./resume-skill-context";
+import { canonicalSkillPhrase } from "../deterministic/resume-tailoring/resume-skill-grounding";
 import {
   LISTING_SKILL_HR_ACRONYMS,
   LISTING_SKILL_FLUFF_TOKENS,

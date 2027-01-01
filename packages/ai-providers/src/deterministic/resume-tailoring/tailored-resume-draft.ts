@@ -12,11 +12,11 @@ import { clampScore, uniqueStrings } from "../utils";
 import {
   orderSkillsByJobRelevance,
   summaryDuplicatesBullets,
-} from "../resume-narrative-presentation";
+} from "./resume-narrative-presentation";
 import {
   filterCandidateFacingResumeKeywords,
   filterGroundedVisibleSkills,
-} from "../resume-skill-grounding";
+} from "./resume-skill-grounding";
 import { deriveResumeCoveragePlan } from "../resume-coverage/resume-coverage-plan";
 import { shouldKeepExperienceSummary } from "./resume-text-quality";
 import {

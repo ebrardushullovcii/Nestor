@@ -12,22 +12,24 @@ import {
   splitLines,
   uniqueStrings,
 } from "../utils";
-import { inferSkillGroups, inferSkills } from "../resume-parser-skills";
-import { inferExperienceEntries } from "../resume-parser-experience";
+import { inferSkillGroups, inferSkills } from "./resume-parser-skills";
+import { inferExperienceEntries } from "../experience-import/experience-entry-import";
 import {
   buildProfileExtractionNotes,
   inferCertifications,
-  inferEducationEntries,
+  inferSpokenLanguages,
+} from "./resume-credentials-import";
+import { inferEducationEntries } from "./resume-education-import";
+import {
   inferGithubUrl,
   inferLinks,
   inferLocations,
   inferPersonalWebsiteUrl,
   inferProfessionalSummary,
-  inferProjects,
   inferSalaryCurrencyFromLocation,
-  inferSpokenLanguages,
   inferTimeZoneFromLocation,
-} from "../resume-parser-profile-helpers";
+} from "./resume-profile-contact";
+import { inferProjects } from "./resume-project-import";
 import { inferYearsExperienceFromEntries } from "./resume-experience-duration";
 import {
   inferName,

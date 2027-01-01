@@ -9,7 +9,7 @@ import {
   stripBulletPrefix,
   uniqueStrings,
 } from "../utils";
-import { inferSkills } from "../resume-parser-skills";
+import { inferSkills } from "./resume-parser-skills";
 
 const projectRolePattern =
   /\b(?:engineer|developer|designer|manager|director|analyst|consultant|specialist|architect|lead|owner|maintainer|founder|contributor)\b/i;

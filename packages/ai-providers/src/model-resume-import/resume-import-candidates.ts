@@ -1,4 +1,7 @@
-import { toStringArray, normalizeConfidence } from "../model-response-values";
+import {
+  toStringArray,
+  normalizeConfidence,
+} from "../transport/model-response-values";
 import {
   ResumeImportTargetSectionSchema,
   ResumeImportConflictChoiceSchema,

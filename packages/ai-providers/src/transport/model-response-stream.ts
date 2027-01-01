@@ -1,7 +1,5 @@
-import {
-  type ModelApiMode,
-  normalizeModelPayload,
-} from "../openai-compatible-transport";
+import { type ModelApiMode } from "../provider-routing/default-model-route";
+import { normalizeModelPayload } from "./model-payload-normalization";
 import type { ModelStreamEvent } from "./model-request-options";
 import {
   ModelStreamIncompleteError,

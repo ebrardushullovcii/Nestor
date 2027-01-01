@@ -1,14 +1,12 @@
-import { buildResumeSkillContextFilter } from "../resume-skill-context";
+import { buildResumeSkillContextFilter } from "../resume-grounding/resume-skill-context";
 import {
   ResumeRevisionSchema,
   TailoredResumeDraftSchema,
   type TailoredResumeGenerationProvenance,
 } from "../shared";
-import {
-  buildDeterministicStructuredResumeDraft,
-  composeDeterministicFullText,
-  uniqueStrings,
-} from "../deterministic";
+import { buildDeterministicStructuredResumeDraft } from "../deterministic/resume-tailoring/tailored-resume-draft";
+import { composeDeterministicFullText } from "../deterministic/resume-tailoring/resume-text-rendering";
+import { uniqueStrings } from "../deterministic/utils";
 import { buildSavedProjectResumeEntry } from "../deterministic/resume-tailoring/tailored-resume-draft";
 import { parseEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
 import {

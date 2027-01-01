@@ -4,12 +4,12 @@ import type { SdkModel } from "./asked-again";
 import {
   buildModelRequestHeaders,
   openAiPromptCacheKey,
-} from "../model-request-identity";
+} from "../model-requests/model-request-identity";
 import {
   emitModelUsageEvent,
   recordModelRequestUsage,
-} from "../model-usage-scope";
-import type { ModelApiMode } from "../openai-compatible-transport";
+} from "../model-requests/model-usage-scope";
+import type { ModelApiMode } from "../provider-routing/default-model-route";
 
 /** Who to call and how: the catalog's format and address for the model, and the person's key. */
 export interface LiveSdkConnection {

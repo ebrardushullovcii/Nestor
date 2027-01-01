@@ -1,19 +1,21 @@
-import type { ResumeVisionProvider } from "../resume-import";
+import type { ResumeVisionProvider } from "../model-resume-import/resume-import";
 import {
   DEFAULT_OPENCODE_GO_BASE_URL,
   DEFAULT_VISION_MODEL_API_MODE,
   DEFAULT_VISION_MODEL_REASONING_EFFORT,
+} from "../provider-routing/default-model-route";
+import {
   parseModelApiMode,
   parseModelReasoningEffort,
-} from "../openai-compatible-transport";
+} from "../transport/model-route-options";
 import {
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
-} from "../model-request-transport";
+} from "../transport/model-request-transport";
 import {
   resolveResumeVisionEnv,
   type StageRoutedClientResolution,
-} from "../route-env";
+} from "../provider-routing/route-env";
 import { createDeterministicResumeVisionProvider } from "./resume-image-text-fallback";
 import {
   DEFAULT_RESUME_VISION_MODEL,
@@ -56,7 +58,9 @@ export function createResumeVisionProviderFromEnvironment(
           env.NESTOR_AI_VISION_REASONING_EFFORT,
       ) ?? DEFAULT_VISION_MODEL_REASONING_EFFORT,
     label: "Resume visual scan",
-    idleTimeoutMs: parseConfiguredPositiveInteger(env.NESTOR_AI_IDLE_TIMEOUT_MS),
+    idleTimeoutMs: parseConfiguredPositiveInteger(
+      env.NESTOR_AI_IDLE_TIMEOUT_MS,
+    ),
 
     streaming: parseConfiguredBoolean(env.NESTOR_AI_STREAMING),
     retryBaseDelayMs: parseConfiguredPositiveInteger(
@@ -64,14 +68,17 @@ export function createResumeVisionProviderFromEnvironment(
       0,
     ),
     contextWindowTokens:
-      parseConfiguredPositiveInteger(env.NESTOR_RESUME_VISION_CONTEXT_WINDOW_TOKENS) ??
-      DEFAULT_VISION_CONTEXT_WINDOW_TOKENS,
+      parseConfiguredPositiveInteger(
+        env.NESTOR_RESUME_VISION_CONTEXT_WINDOW_TOKENS,
+      ) ?? DEFAULT_VISION_CONTEXT_WINDOW_TOKENS,
     reservedHeadroomTokens:
-      parseConfiguredPositiveInteger(env.NESTOR_RESUME_VISION_HEADROOM_TOKENS) ??
-      DEFAULT_VISION_RESERVED_HEADROOM_TOKENS,
+      parseConfiguredPositiveInteger(
+        env.NESTOR_RESUME_VISION_HEADROOM_TOKENS,
+      ) ?? DEFAULT_VISION_RESERVED_HEADROOM_TOKENS,
     maxPagesPerBatch:
-      parseConfiguredPositiveInteger(env.NESTOR_RESUME_VISION_MAX_PAGES_PER_BATCH) ??
-      MAX_PAGES_PER_BATCH,
+      parseConfiguredPositiveInteger(
+        env.NESTOR_RESUME_VISION_MAX_PAGES_PER_BATCH,
+      ) ?? MAX_PAGES_PER_BATCH,
   });
 }
 
@@ -81,7 +88,9 @@ export function createDynamicResumeVisionProvider(
   resolve: () => StageRoutedClientResolution,
 ): ResumeVisionProvider {
   const current = () =>
-    createResumeVisionProviderFromEnvironment(resolveResumeVisionEnv(resolve()));
+    createResumeVisionProviderFromEnvironment(
+      resolveResumeVisionEnv(resolve()),
+    );
   return {
     getStatus: () => current().getStatus(),
     extractResumeVision: (input) => current().extractResumeVision(input),

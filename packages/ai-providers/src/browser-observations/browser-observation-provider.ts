@@ -5,29 +5,31 @@ import {
   type BrowserVisualAnalysisInput,
 } from "@nestor/contracts";
 import { z } from "zod";
+import { buildModelRequestBody } from "../transport/model-request-body";
 import {
-  buildModelRequestBody,
   buildModelUrl,
+  parseModelApiMode,
+  parseModelReasoningEffort,
+} from "../transport/model-route-options";
+import {
   DEFAULT_OPENCODE_GO_BASE_URL,
   DEFAULT_VISION_MODEL,
   DEFAULT_VISION_MODEL_API_MODE,
   DEFAULT_VISION_MODEL_REASONING_EFFORT,
   modelApiModes,
   modelReasoningEfforts,
-  parseModelApiMode,
-  extractModelJsonFromPayload,
-  parseModelReasoningEffort,
-} from "../openai-compatible-transport";
+} from "../provider-routing/default-model-route";
+import { extractModelJsonFromPayload } from "../transport/model-payload-normalization";
 import {
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
   performModelRequest,
   resolveModelProgressIdleTimeoutMs,
-} from "../model-request-transport";
+} from "../transport/model-request-transport";
 import {
   buildModelRequestHeaders,
   modelConversationKeys,
-} from "../model-request-identity";
+} from "../model-requests/model-request-identity";
 import {
   uniqueBy,
   visualObservationKey,

@@ -22,7 +22,7 @@ import { completeTailoredResumeDraft } from "../resume-response/resume-draft-com
 import { buildDraftTimelineFacts } from "../resume-grounding/draft-timeline";
 import { buildGroundedResumeRewriteModelPayload } from "../resume-grounding/resume-rewrite-payload";
 import { describeAggressiveResumeEditPolicy } from "../resume-grounding/listing-requested-skills";
-import { modelConversationKeys } from "../model-request-identity";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import type { CompatibleClientState } from "./compatible-client-state";
 
 export function buildResumeRewriteProposalPrompt(

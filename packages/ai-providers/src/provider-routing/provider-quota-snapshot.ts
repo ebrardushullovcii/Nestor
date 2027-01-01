@@ -115,10 +115,7 @@ export function extractProviderQuotaSnapshot(
   } else if (requestAllowanceUsd !== null) {
     parts.push(`Probe cost: ${formatCompactUsd(requestAllowanceUsd)}`);
   }
-  if (
-    rateLimitRemainingRequests !== null &&
-    rateLimitLimitRequests !== null
-  ) {
+  if (rateLimitRemainingRequests !== null && rateLimitLimitRequests !== null) {
     parts.push(
       `${rateLimitRemainingRequests.toLocaleString()}/${rateLimitLimitRequests.toLocaleString()} req/min left`,
     );

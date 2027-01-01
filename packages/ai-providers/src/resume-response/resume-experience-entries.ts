@@ -1,5 +1,5 @@
 import type { TailoredResumeDraft } from "../shared";
-import type { buildDeterministicStructuredResumeDraft } from "../deterministic";
+import type { buildDeterministicStructuredResumeDraft } from "../deterministic/resume-tailoring/tailored-resume-draft";
 import { parseEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
 import { normalizeNullableString } from "./resume-proposal-fields";
 import {

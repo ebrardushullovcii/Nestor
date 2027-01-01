@@ -1,11 +1,11 @@
 import type { ModelRequestUsage } from "@nestor/contracts";
 import { traceEvent } from "@nestor/core/run-trace";
-import { normalizeModelPayload } from "../openai-compatible-transport";
-import type { createModelRequestUsage } from "../model-request-usage";
+import { normalizeModelPayload } from "./model-payload-normalization";
+import type { createModelRequestUsage } from "../model-requests/model-request-usage";
 import {
   describeMessagesError,
   streamMessagesAttempt,
-} from "../anthropic-messages";
+} from "../messages-protocol/messages-streaming";
 import type { PerformModelRequestInput } from "./model-request-options";
 import {
   ModelRequestHttpError,

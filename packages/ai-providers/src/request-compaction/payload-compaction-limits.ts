@@ -35,7 +35,10 @@ export function matchesPathSuffix(
   );
 }
 
-export function stringLimitForPath(path: readonly string[], level: number): number {
+export function stringLimitForPath(
+  path: readonly string[],
+  level: number,
+): number {
   const key = path[path.length - 1] ?? "";
 
   if (!Number.isFinite(level) || level < 1) {

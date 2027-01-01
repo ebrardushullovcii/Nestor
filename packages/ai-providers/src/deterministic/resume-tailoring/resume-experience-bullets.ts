@@ -6,7 +6,7 @@ import { uniqueStrings } from "../utils";
 import {
   dropTruncatedVariants,
   stripLeadingBulletGlyphs,
-} from "../resume-narrative-presentation";
+} from "./resume-narrative-presentation";
 import {
   normalizeTechnologyTokenSpacing,
   tokenizeForQuality,

@@ -2,12 +2,12 @@ import type { AiApiMode, TestAiConnectionResult } from "@nestor/contracts";
 import {
   isAccountQuotaRefusal,
   parseAdvisedRetryAfterMs,
-} from "../ai-provider-access-state";
+} from "./ai-provider-access-state";
 import {
   buildModelRequestHeaders,
   JOB_FINDER_MODEL_CLIENT_USER_AGENT,
-} from "../model-request-identity";
-import { buildModelUrl } from "../openai-compatible-transport";
+} from "../model-requests/model-request-identity";
+import { buildModelUrl } from "../transport/model-route-options";
 import {
   extractErrorDetails,
   redactSecretText,

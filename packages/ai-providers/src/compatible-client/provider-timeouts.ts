@@ -1,4 +1,4 @@
-import { ModelRequestTimeoutError } from "../model-request-transport";
+import { ModelRequestTimeoutError } from "../transport/model-request-transport";
 
 export function parseConfiguredTimeoutMs(
   value: string | undefined,

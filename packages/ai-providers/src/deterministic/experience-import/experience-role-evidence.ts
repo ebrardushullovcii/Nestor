@@ -1,5 +1,5 @@
 import { uniqueStrings } from "../utils";
-import { inferSkills } from "../resume-parser-skills";
+import { inferSkills } from "../profile-import/resume-parser-skills";
 
 /**
  * Upper bound for achievements retained per role. Real resumes routinely list
@@ -8,7 +8,11 @@ import { inferSkills } from "../resume-parser-skills";
  */
 export const MAX_EXPERIENCE_ACHIEVEMENTS = 10;
 
-export type ResumeExperienceWorkMode = "remote" | "hybrid" | "onsite" | "flexible";
+export type ResumeExperienceWorkMode =
+  | "remote"
+  | "hybrid"
+  | "onsite"
+  | "flexible";
 
 const experienceSkillEvidencePatterns: ReadonlyArray<{
   skill: string;
@@ -25,7 +29,9 @@ const experienceSkillEvidencePatterns: ReadonlyArray<{
   },
 ];
 
-export function inferWorkModesFromText(value: string): ResumeExperienceWorkMode[] {
+export function inferWorkModesFromText(
+  value: string,
+): ResumeExperienceWorkMode[] {
   const modes: ResumeExperienceWorkMode[] = [];
 
   if (/\bremote\b/i.test(value)) {

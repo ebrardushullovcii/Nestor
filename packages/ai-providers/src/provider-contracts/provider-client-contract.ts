@@ -19,14 +19,14 @@ import { z } from "zod";
 import {
   modelApiModes,
   modelReasoningEfforts,
-  type ModelReasoningTask,
-} from "../openai-compatible-transport";
+} from "../provider-routing/default-model-route";
+import { type ModelReasoningTask } from "../transport/model-route-options";
 import type { ModelStreamEvent } from "../transport/model-request-options";
 import type {
   AdjudicateResumeImportCandidatesInput,
   ResumeImportAdjudicationResult,
   ResumeImportStageExtractionResult,
-} from "../resume-import";
+} from "../model-resume-import/resume-import";
 import type {
   ResumeProfileExtraction,
   ExtractProfileFromResumeInput,
@@ -49,7 +49,6 @@ import type {
   JudgeJobFitsInput,
 } from "./fit-assessment-contract";
 import type { ExtractJobsFromPageInput } from "./browser-model-contract";
-
 import type {
   ResumeClaimCheckInput,
   ResumeClaimCheckResult,

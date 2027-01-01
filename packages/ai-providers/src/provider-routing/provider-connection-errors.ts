@@ -1,5 +1,5 @@
 import type { TestAiConnectionResult } from "@nestor/contracts";
-import { describeAiAccessFailure } from "../ai-provider-access-state";
+import { describeAiAccessFailure } from "./ai-provider-access-state";
 
 export function extractErrorDetails(rawBody: string): {
   message: string;

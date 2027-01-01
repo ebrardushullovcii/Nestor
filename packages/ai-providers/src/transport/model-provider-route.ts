@@ -1,5 +1,5 @@
-import { isOpenCodeBaseUrl } from "../model-request-identity";
-import { modelCredentialId } from "../ai-provider-access-state";
+import { isOpenCodeBaseUrl } from "../model-requests/model-request-identity";
+import { modelCredentialId } from "../provider-routing/ai-provider-access-state";
 import type { PerformModelRequestInput } from "./model-request-options";
 import type { ModelRequestHttpError } from "./model-request-errors";
 

@@ -5,7 +5,7 @@ import {
 import type { AgentTaskValidationIssue, ToolCall } from "@nestor/contracts";
 import type { z } from "zod";
 import type { AgentCapableJobFinderAiClient } from "../shared";
-import type { ModelReasoningTask } from "../openai-compatible-transport";
+import type { ModelReasoningTask } from "../transport/model-route-options";
 
 export function jsonObject(
   properties: Record<string, unknown>,

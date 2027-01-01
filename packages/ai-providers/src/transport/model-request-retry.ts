@@ -2,7 +2,7 @@ import {
   isAccountQuotaRefusal,
   isLongRetryAfterAccountPause,
   parseAdvisedRetryAfterMs,
-} from "../ai-provider-access-state";
+} from "../provider-routing/ai-provider-access-state";
 import type { ModelRequestRetryReason } from "./model-request-options";
 import {
   ModelRequestHttpError,

@@ -3,9 +3,9 @@ import type {
   ProfileCopilotPatchGroup,
 } from "@nestor/contracts";
 import type { ReviseCandidateProfileInput } from "../../shared";
-import { createUniqueId } from "../profile-copilot-helpers";
-import { fieldDescriptors } from "../profile-copilot-field-updates";
-import { segmentCommandClauses } from "../profile-copilot-field-updates-shared";
+import { createUniqueId } from "../profile-edit-assistance/profile-edit-review";
+import { fieldDescriptors } from "../profile-field-edits/profile-copilot-field-updates";
+import { segmentCommandClauses } from "../profile-field-edits/profile-command-clauses";
 import { type SalaryCommand, parseSalaryCommand } from "./salary-command-parse";
 import {
   formatAmount,

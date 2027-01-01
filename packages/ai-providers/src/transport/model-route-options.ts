@@ -4,7 +4,7 @@ import {
   modelReasoningEfforts,
   type ModelApiMode,
   type ModelReasoningEffort,
-} from "../default-model-route";
+} from "../provider-routing/default-model-route";
 
 export function parseModelApiMode(
   value: string | undefined,

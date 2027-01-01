@@ -3,7 +3,7 @@ import { fitsOpenAiCompatibleUserPayload } from "../request-compaction/model-pay
 import { buildJobsExtractionPrompt } from "../listing-extraction/listing-extraction-prompt";
 import { normalizeExtractedJobs } from "../listing-extraction/listing-response-normalization";
 import { prepareExtractionSelectionContext } from "../listing-extraction/listing-selection-context";
-import { modelConversationKeys } from "../model-request-identity";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import type { CompatibleClientState } from "./compatible-client-state";
 
 const SEARCH_RESULTS_MAX_MODEL_JOBS = 60;

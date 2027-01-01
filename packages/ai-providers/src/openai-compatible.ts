@@ -8,8 +8,7 @@ import type {
   StringMap,
   TailorResumeInput,
 } from "./shared";
-import { createDeterministicJobFinderAiClient } from "./deterministic";
-
+import { createDeterministicJobFinderAiClient } from "./deterministic/client";
 import {
   DEFAULT_AGGRESSIVE_RESUME_MODEL,
   DEFAULT_AGGRESSIVE_RESUME_MODEL_API_MODE,
@@ -18,22 +17,21 @@ import {
   DEFAULT_TEXT_MODEL,
   DEFAULT_TEXT_MODEL_API_MODE,
   DEFAULT_TEXT_MODEL_REASONING_EFFORT,
+} from "./provider-routing/default-model-route";
+import {
   parseModelApiMode,
   parseModelReasoningEffort,
   resolveTaskReasoningEffortsFromEnvironment,
-} from "./openai-compatible-transport";
+} from "./transport/model-route-options";
 import {
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
-} from "./model-request-transport";
-
+} from "./transport/model-request-transport";
 import { createBrowserVisualAnalysisProviderFromEnvironment } from "./browser-observations/browser-observation-provider";
-
 import {
   AiProviderNotConfiguredError,
   NO_AI_PROVIDER_REASON,
-} from "./ai-provider-access-failure";
-
+} from "./provider-routing/ai-provider-access-failure";
 import { createCompatibleClientState } from "./compatible-client/compatible-client-state";
 import { parseConfiguredTimeoutMs } from "./compatible-client/provider-timeouts";
 import {
@@ -77,7 +75,7 @@ import type {
   EnvironmentFallbackStopReason,
 } from "./compatible-client/environment-client-state";
 
-export { normalizeModelUsage } from "./model-token-usage";
+export { normalizeModelUsage } from "./model-requests/model-token-usage";
 
 export function createOpenAiCompatibleJobFinderAiClient(
   options: OpenAiCompatibleJobFinderAiClientOptions,
@@ -128,7 +126,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
 }
 
 /** Why a stage used the built-in reader when no model is available at all. */
-export { NO_AI_PROVIDER_REASON } from "./ai-provider-access-state";
+export { NO_AI_PROVIDER_REASON } from "./provider-routing/ai-provider-access-state";
 
 export function createJobFinderAiClientFromEnvironment(
   env: StringMap = process.env,

@@ -1,4 +1,4 @@
-import { toStringArray } from "../model-response-values";
+import { toStringArray } from "../transport/model-response-values";
 import {
   type ResumeImportFieldCandidateDraft,
   AgentProviderStatusSchema,
@@ -8,14 +8,12 @@ import { z } from "zod";
 import {
   ResumeVisionExtractionResultSchema,
   type ResumeVisionProvider,
-} from "../resume-import";
-
+} from "../model-resume-import/resume-import";
 import {
   DEFAULT_VISION_MODEL,
   modelApiModes,
   modelReasoningEfforts,
-} from "../openai-compatible-transport";
-
+} from "../provider-routing/default-model-route";
 import {
   normalizeVisualEvidence,
   normalizeVisionCandidate,

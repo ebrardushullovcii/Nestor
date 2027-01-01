@@ -3,18 +3,21 @@ import {
   DEFAULT_OPENCODE_GO_BASE_URL,
   type ModelApiMode,
   type ModelReasoningEffort,
-} from "./openai-compatible-transport";
+} from "./provider-routing/default-model-route";
 import {
   parseConfiguredBoolean,
   parseConfiguredPositiveInteger,
-} from "./model-request-transport";
-import type { AgentCapableJobFinderAiClient, StringMap } from "./shared";
+} from "./transport/model-request-transport";
+import type {
+  AgentCapableJobFinderAiClient,
+  StringMap,
+} from "./provider-contracts/provider-client-contract";
 import {
   assistantApiKey,
   describeAssistantModelRouteFromEnvironment,
   type AssistantModelCapabilities,
   type AssistantModelRouteSummary,
-} from "./assistant-model-route";
+} from "./provider-routing/assistant-model-route";
 
 export {
   ALTERNATIVE_ASSISTANT_MODEL,
@@ -27,7 +30,7 @@ export {
   type AssistantModelCapabilities,
   type AssistantModelRouteSummary,
   type AssistantModelRouteSummaryResolution,
-} from "./assistant-model-route";
+} from "./provider-routing/assistant-model-route";
 
 export interface AssistantModelRoute {
   model: string;

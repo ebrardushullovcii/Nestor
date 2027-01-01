@@ -109,7 +109,9 @@ const ProfileOperationsInputSchema = z
     }
   });
 
-export function createProfileCopilotToolState(request: ReviseCandidateProfileInput) {
+export function createProfileCopilotToolState(
+  request: ReviseCandidateProfileInput,
+) {
   const createRuntimeOwnedPatchGroup = (
     draft: ProfileCopilotReply,
     summary: string,

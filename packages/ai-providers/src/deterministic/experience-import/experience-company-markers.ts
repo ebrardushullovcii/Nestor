@@ -109,8 +109,14 @@ export function hasPollutedTitleSignals(value: string): boolean {
 function stripTrailingCompanyTenureDates(line: string): string {
   return cleanLine(
     stripMarkdownEmphasis(line)
-      .replace(new RegExp(`\\s*\\(\\s*${dateRangePattern.source}\\s*\\)\\s*$`, "i"), "")
-      .replace(new RegExp(`\\s*[|·•–—-]\\s*${dateRangePattern.source}\\s*$`, "i"), ""),
+      .replace(
+        new RegExp(`\\s*\\(\\s*${dateRangePattern.source}\\s*\\)\\s*$`, "i"),
+        "",
+      )
+      .replace(
+        new RegExp(`\\s*[|·•–—-]\\s*${dateRangePattern.source}\\s*$`, "i"),
+        "",
+      ),
   );
 }
 

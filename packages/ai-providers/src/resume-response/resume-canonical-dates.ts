@@ -1,4 +1,6 @@
-export function normalizeComparableText(value: string | null | undefined): string {
+export function normalizeComparableText(
+  value: string | null | undefined,
+): string {
   return (value ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
@@ -92,7 +94,9 @@ export function canonicalizeComparableDateRange(
   return canonicalizeComparableDatePart(trimmed);
 }
 
-export function isPlausibleResumeDateRange(value: string | null | undefined): boolean {
+export function isPlausibleResumeDateRange(
+  value: string | null | undefined,
+): boolean {
   const trimmed = value?.trim() ?? "";
   if (!trimmed) {
     return false;

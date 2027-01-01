@@ -7,9 +7,10 @@ import {
   type JobSearchPreferences,
 } from "@nestor/contracts";
 import { z } from "zod";
-import type { ExtractResumeImportStageInput } from "../resume-import";
+import type { ExtractResumeImportStageInput } from "../model-resume-import/resume-import";
 
-export const NullableStringSchema = NonEmptyStringSchema.nullable().default(null);
+export const NullableStringSchema =
+  NonEmptyStringSchema.nullable().default(null);
 
 const ResumeExtractionWorkModeSchema = z.preprocess((value) => {
   if (typeof value === "string") {

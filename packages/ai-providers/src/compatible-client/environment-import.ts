@@ -1,7 +1,9 @@
 import type { ExtractResumeImportStageTransportInput } from "../shared";
-import type { AdjudicateResumeImportCandidatesInput } from "../resume-import";
-import { logFallbackError, summarizeError } from "../resume-response/resume-draft-completion";
-
+import type { AdjudicateResumeImportCandidatesInput } from "../model-resume-import/resume-import";
+import {
+  logFallbackError,
+  summarizeError,
+} from "../resume-response/resume-draft-completion";
 import type { EnvironmentClientState } from "./environment-client-state";
 
 const RESUME_IMPORT_STAGE_SUBJECTS: Record<string, string> = {

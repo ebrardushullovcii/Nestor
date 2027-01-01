@@ -1,4 +1,4 @@
-import { toStringArray } from "../model-response-values";
+import { toStringArray } from "../transport/model-response-values";
 import {
   formatProofBankForModel,
   type AgentProviderStatus,
@@ -10,11 +10,11 @@ import {
   sanitizeStageCandidates,
   type ExtractResumeImportStageInput,
   type ResumeImportStageExtractionResult,
-} from "../resume-import";
-import { buildCandidateConfidenceBreakdown } from "../resume-import-helpers";
+} from "./resume-import";
+import { buildCandidateConfidenceBreakdown } from "./resume-import-helpers";
 import type { OpenAiCompatibleJsonOperation } from "../request-compaction/model-payload-compaction";
-import type { ModelReasoningEffort } from "../openai-compatible-transport";
-import { modelConversationKeys } from "../model-request-identity";
+import type { ModelReasoningEffort } from "../provider-routing/default-model-route";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import {
   normalizeTarget,
   normalizeCandidate,
@@ -122,7 +122,8 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
     payload: {
       ...sharedPayload,
       stage: input.stageInput.stage,
-      requestedSections: resumeImportTargetSectionsByStage[input.stageInput.stage],
+      requestedSections:
+        resumeImportTargetSectionsByStage[input.stageInput.stage],
       ...(blocks.length > 0 && input.stageInput.stage === "background"
         ? { fullText: input.stageInput.documentBundle.fullText }
         : {}),

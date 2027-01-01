@@ -5,12 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./access-state": "./src/ai-provider-access-state.ts",
-    "./assistant-model-route": "./src/assistant-model-route.ts",
+    "./access-state": "./src/provider-routing/ai-provider-access-state.ts",
+    "./assistant-model-route": "./src/provider-routing/assistant-model-route.ts",
     "./local-cli": "./src/live-assistant/local-cli-entry.ts",
-    "./model-catalog": "./src/model-catalog-entry.ts",
-    "./model-usage-scope": "./src/model-usage-scope.ts",
-    "./route-env": "./src/route-env.ts"
+    "./model-catalog": "./src/model-catalog/model-catalog-entry.ts",
+    "./model-usage-scope": "./src/model-requests/model-usage-scope.ts",
+    "./route-env": "./src/provider-routing/route-env.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

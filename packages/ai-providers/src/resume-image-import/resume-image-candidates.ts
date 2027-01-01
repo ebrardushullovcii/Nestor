@@ -1,4 +1,7 @@
-import { toStringArray, normalizeConfidence } from "../model-response-values";
+import {
+  toStringArray,
+  normalizeConfidence,
+} from "../transport/model-response-values";
 import {
   type ResumeDocumentBundle,
   type ResumeImportFieldCandidateDraft,
@@ -7,8 +10,8 @@ import {
   ResumeImportFieldCandidateDraftSchema,
   ResumeImportTargetSectionSchema,
 } from "@nestor/contracts";
-import { buildValuePreview } from "../resume-import";
-import { buildCandidateConfidenceBreakdown } from "../resume-import-helpers";
+import { buildValuePreview } from "../model-resume-import/resume-import";
+import { buildCandidateConfidenceBreakdown } from "../model-resume-import/resume-import-helpers";
 
 function normalizeTarget(
   value: unknown,

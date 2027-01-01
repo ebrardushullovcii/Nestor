@@ -365,9 +365,7 @@ function splitEmbeddedExperienceLine(line: string): string[] {
   return [cleaned];
 }
 
-function normalizeExperienceSectionLines(
-  lines: readonly string[],
-): string[] {
+function normalizeExperienceSectionLines(lines: readonly string[]): string[] {
   return lines
     .flatMap((line) => splitInlineBulletLine(line))
     .flatMap((line) => splitEmbeddedExperienceLine(line));

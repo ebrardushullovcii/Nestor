@@ -1,6 +1,6 @@
 import type { AiRoutingStage } from "@nestor/contracts";
-import { AiProviderNotConfiguredError } from "../ai-provider-access-state";
-import { getModelUsageContext } from "../model-usage-scope";
+import { AiProviderNotConfiguredError } from "./ai-provider-access-state";
+import { getModelUsageContext } from "../model-requests/model-usage-scope";
 import { createBrowserVisualAnalysisProviderFromEnvironment } from "../browser-observations/browser-observation-provider";
 import { type BrowserVisualAnalysisProvider } from "../browser-observations/browser-observation-payload";
 import { createJobFinderAiClientFromEnvironment } from "../openai-compatible";
@@ -8,7 +8,7 @@ import type { ChatWithToolsOptions, JobFinderAiClient } from "../shared";
 import {
   buildEnvForResolvedAiRoute,
   type StageRoutedClientResolution,
-} from "../route-env";
+} from "./route-env";
 
 function classifyChatWithToolsStage(
   options: ChatWithToolsOptions | undefined,

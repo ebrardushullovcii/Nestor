@@ -1,4 +1,4 @@
-import type { ExtractResumeImportStageInput } from "../resume-import";
+import type { ExtractResumeImportStageInput } from "./resume-import";
 import { compactOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
 import { ResumeImportBudgetError } from "../request-compaction/model-payload-compaction";
 

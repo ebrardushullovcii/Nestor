@@ -8,10 +8,8 @@ import type {
 import type { BrowserVisualAnalysisInput, Tool } from "@nestor/contracts";
 import type { ChatWithToolsOptions } from "../shared";
 import { logFallbackError } from "../resume-response/resume-draft-completion";
-import type { ModelApiMode } from "../openai-compatible-transport";
-
-import { isOpenCodeBaseUrl } from "../model-request-identity";
-
+import type { ModelApiMode } from "../provider-routing/default-model-route";
+import { isOpenCodeBaseUrl } from "../model-requests/model-request-identity";
 import type { EnvironmentClientState } from "./environment-client-state";
 import { FullFitEvidenceBudgetError } from "../request-compaction/model-payload-compaction";
 

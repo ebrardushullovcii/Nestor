@@ -3,7 +3,7 @@ import {
   type ModelIdleReason,
   ModelTurnTimeoutError,
 } from "@nestor/agent-runtime";
-import { recordModelRequestProgress } from "../model-request-events";
+import { recordModelRequestProgress } from "../model-requests/model-request-events";
 import type {
   ModelStreamEvent,
   PerformModelRequestInput,

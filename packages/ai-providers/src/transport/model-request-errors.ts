@@ -2,12 +2,12 @@ import {
   type ModelIdleReason,
   ModelOutputLimitError,
 } from "@nestor/agent-runtime";
-import type { ModelApiMode } from "../openai-compatible-transport";
+import type { ModelApiMode } from "../provider-routing/default-model-route";
 import {
   ACCOUNT_REFUSAL_CODE_PATTERN,
   isAccountQuotaRefusal,
   type AiKeyOwner,
-} from "../ai-provider-access-state";
+} from "../provider-routing/ai-provider-access-state";
 
 const REQUEST_SHAPE_STATUSES: ReadonlySet<number> = new Set([
   400, 413, 415, 422,

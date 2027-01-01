@@ -1,5 +1,4 @@
 import { runAgentTask } from "@nestor/agent-runtime";
-
 import {
   ResumeAssistantReplySchema,
   type AgentCapableJobFinderAiClient,
@@ -8,14 +7,13 @@ import {
 } from "../shared";
 import { describeAggressiveResumeEditPolicy } from "../resume-grounding/listing-requested-skills";
 import { compactOpenAiCompatibleUserPayload } from "../request-compaction/model-payload-compaction";
-import { modelConversationKeys } from "../model-request-identity";
+import { modelConversationKeys } from "../model-requests/model-request-identity";
 import {
   jsonSafe,
   clientContextWindowTokens,
   createModelAdapter,
   zodIssues,
 } from "./assistant-model-adapter";
-
 import {
   createResumeEditToolState,
   readResumeEditTools,

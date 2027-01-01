@@ -1996,7 +1996,7 @@ async function loadWorkspaceModules() {
       "/packages/browser-agent/src/apply/timing/timed-calls.ts",
     );
     const modelTransport = await vite.ssrLoadModule(
-      "/packages/ai-providers/src/model-request-transport.ts",
+      "/packages/ai-providers/src/transport/model-request-transport.ts",
     );
     const mutationResponseBody = await vite.ssrLoadModule(
       "/packages/browser-runtime/src/requests/mutation-response-body.ts",

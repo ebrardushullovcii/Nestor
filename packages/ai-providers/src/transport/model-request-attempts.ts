@@ -5,22 +5,22 @@ import {
   ModelTurnTimeoutError,
 } from "@nestor/agent-runtime";
 import type { ModelRequestUsage } from "@nestor/contracts";
-import { createModelRequestUsage } from "../model-request-usage";
-import { OPENCODE_SESSION_HEADER } from "../model-request-identity";
+import { createModelRequestUsage } from "../model-requests/model-request-usage";
+import { OPENCODE_SESSION_HEADER } from "../model-requests/model-request-identity";
 import {
   currentModelRequestYield,
   recordModelRequestEvent,
-} from "../model-request-events";
+} from "../model-requests/model-request-events";
 import {
   describeAiAccessFailure,
   formatRetryAfterDuration,
   aiKeyOwnerOf,
-} from "../ai-provider-access-state";
+} from "../provider-routing/ai-provider-access-state";
 import {
   emitModelUsageEvent,
   recordModelRequestAttempt,
   recordModelRequestUsage,
-} from "../model-usage-scope";
+} from "../model-requests/model-usage-scope";
 import type {
   ModelRequestEvent,
   PerformModelRequestInput,

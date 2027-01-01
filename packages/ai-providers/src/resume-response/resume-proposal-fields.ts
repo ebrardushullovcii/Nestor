@@ -1,4 +1,7 @@
-import { parseEvidenceLinkedText, type ParsedEvidenceLinkedText } from "../resume-grounding/resume-evidence-text";
+import {
+  parseEvidenceLinkedText,
+  type ParsedEvidenceLinkedText,
+} from "../resume-grounding/resume-evidence-text";
 
 // Keep this set in sync with the reference-only identifier fields on the
 // structured draft payloads validated through TailoredResumeDraftSchema and the
@@ -33,7 +36,8 @@ export function parseSkillProposalList(value: unknown): {
     assumption: string | null;
   }> = [];
   for (const entry of value) {
-    const parsed: ParsedEvidenceLinkedText | null = parseEvidenceLinkedText(entry);
+    const parsed: ParsedEvidenceLinkedText | null =
+      parseEvidenceLinkedText(entry);
     if (!parsed) continue;
     skills.push(parsed.text);
     const isStructuredObject =
@@ -87,10 +91,9 @@ export function sanitizeStringArray(value: unknown): string[] {
     : [];
 }
 
-export function sanitizeStructuredEntries<TEntry extends Record<string, unknown>>(
-  value: unknown,
-  requiredArrayKey?: keyof TEntry,
-): TEntry[] {
+export function sanitizeStructuredEntries<
+  TEntry extends Record<string, unknown>,
+>(value: unknown, requiredArrayKey?: keyof TEntry): TEntry[] {
   if (!Array.isArray(value)) {
     return [];
   }

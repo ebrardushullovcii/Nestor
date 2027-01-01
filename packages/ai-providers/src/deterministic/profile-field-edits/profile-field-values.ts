@@ -1,7 +1,5 @@
-import {
-  normalizeFactText,
-  trimNonEmptyString,
-} from "../profile-copilot-helpers";
+import { normalizeFactText } from "../profile-edit-assistance/profile-edit-review";
+import { trimNonEmptyString } from "../profile-edit-assistance/profile-contact-editing";
 import type { ProfileCopilotPatchGroup } from "@nestor/contracts";
 import type { ReviseCandidateProfileInput } from "../../shared";
 

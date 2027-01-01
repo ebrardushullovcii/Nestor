@@ -2,8 +2,7 @@ import type {
   CompensationCurrencyStatus,
   CompensationInterval,
 } from "@nestor/contracts";
-import { normalizeFactText } from "../profile-copilot-helpers";
-
+import { normalizeFactText } from "../profile-edit-assistance/profile-edit-review";
 import {
   buildAmbiguityQuestion,
   type ParsedSalaryAmounts,

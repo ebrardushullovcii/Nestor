@@ -49,11 +49,9 @@ const ResumePatchIdInputSchema = z.object({
   patchId: z.string().trim().min(1),
 });
 
-export function reviewResumeEditTools(request: ReviseResumeDraftInput): AgentTaskTool<
-  ReviseResumeDraftInput,
-  ResumeAssistantReply,
-  unknown
->[] {
+export function reviewResumeEditTools(
+  request: ReviseResumeDraftInput,
+): AgentTaskTool<ReviseResumeDraftInput, ResumeAssistantReply, unknown>[] {
   return [
     {
       name: "measure_resume_pages",
@@ -163,9 +161,7 @@ export function reviewResumeEditTools(request: ReviseResumeDraftInput): AgentTas
             value: { proposedChanges: 0 },
           };
         }
-        const check = await request.checkProposal?.(
-          context.draft.patches,
-        );
+        const check = await request.checkProposal?.(context.draft.patches);
         return {
           summary: check?.applyError
             ? "A proposed edit could not be applied"
