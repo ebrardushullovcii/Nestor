@@ -46,7 +46,12 @@ export function navigationOutcomeCases(): BuiltAppBatch[] {
             "Screen heading",
             "Visible main heading",
             await page
-              .locator("main:visible")
+              // Settings opens as a window over the screen.
+              .locator(
+                id === "settings"
+                  ? "[role=dialog]:visible, dialog:visible"
+                  : "main:visible",
+              )
               .getByRole("heading", { name: label, exact: true })
               .first()
               // A screen opened for the first time still has to load.
