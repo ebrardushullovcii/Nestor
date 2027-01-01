@@ -262,6 +262,7 @@ export const JOB_FINDER_CORE_PARTS = {
     "writing",
   ],
   "resume-import": [
+    "record-identity",
     "adjudication",
     "applying",
     "benchmark",
@@ -280,6 +281,8 @@ export const JOB_FINDER_CORE_PARTS = {
     "route-evidence",
   ],
   "job-search": [
+    "fit-recovery",
+    "inventory",
     "discovery",
     "fit-queue",
     "known-postings",
@@ -300,6 +303,11 @@ export const JOB_FINDER_CORE_PARTS = {
   ],
   applying: ["documents", "preparation", "review", "sending"],
   applications: [
+    "admission",
+    "attempts",
+    "posting-review",
+    "results",
+    "send-evidence",
     "page-handoffs",
     "preparation",
     "queue",
