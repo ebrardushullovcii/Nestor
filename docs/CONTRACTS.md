@@ -17,7 +17,7 @@ Each line names the symbol or file to check before changing the behavior. If the
 ### Candidate assets and profile
 
 - Candidate-asset paths, bytes and loaders stay in main; Profile resume metadata omits `storagePath` and `textContent`. Application attachments receive a main-process-only `loadVerifiedBytes` capability (`profile-store.ts`, `workspace-application-attachments.ts`, `agent-application-preparation.ts`).
-- Compensation matching compares only the saved minimum, and only when explicit currencies match; a null range maximum is not a ceiling, and missing or different currencies stay neutral and never infer an exchange rate (`matching-compensation.ts`).
+- The fit model compares listing pay with the saved minimum: on the same pay basis, interval and currency, with any conversion stated as an estimate (`fit-model-instructions.ts`).
 - The fresh-start seed persists no fake facts: identity strings stay null and placeholder strings are never counted as real (`createFreshStartCandidateProfile`, `hasProfileSetupPlaceholderValue`).
 - Setup readiness requires a name, one contact method and an enabled site, not an explicit target title (`evaluateProfileSetupReadiness`).
 - Profile copilot commits use the revision CAS boundary and retry a stale commit exactly once before surfacing `ProfileCommitStaleError` (`commitProfileCopilotStateWithStaleRetry`, `MAX_PROFILE_COMMIT_ATTEMPTS`).
@@ -59,7 +59,7 @@ Each line names the symbol or file to check before changing the behavior. If the
 
 ### AI providers and Live Assistant
 
-- Image routes have their own default model, API mode, and reasoning setting and never inherit the text defaults (`DEFAULT_VISION_MODEL*` in `openai-compatible-transport.ts`).
+- Image routes have their own default model, API mode, and reasoning setting and never inherit the text defaults (`DEFAULT_VISION_MODEL*` in `default-model-route.ts`).
 - A resume-import stage that fell back to the deterministic reader keeps `status: "completed"`; `fallbackKind` and `fallbackReason` are the only durable degradation record (`resume-import.ts`, `describeResumeImportStageFallback`).
 - Live Assistant contracts live in `packages/contracts/src/live-assistant/`. Values that come from a window or a file (settings, commands, attachments) have schemas; records main creates are plain types. Exports are named `Live*`, `LIVE_*` or `DesktopLiveAssistant*` (checked by `scripts/check-live-assistant-structure.mjs`).
 - Capture follows the `capture.microphone` and `capture.systemAudio` settings in both the renderer and main; the one-time disclosure is `acknowledgedAt`.

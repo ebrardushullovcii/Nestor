@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createJobFinderAiClientFromEnvironment } from "@nestor/ai-providers";
@@ -20,18 +27,28 @@ export async function runSearchRelevanceCli(args: string[], root: string) {
     live = args.includes("--live");
   if (args.includes("--resume") && !live)
     throw new Error("--resume requires --live.");
+  const providerRoot = path.resolve(root, "../ai-providers/src");
   const providerFiles = [
     "openai-compatible.ts",
-    "openai-compatible-transport.ts",
-  ];
+    ...(
+      await Promise.all(
+        ["compatible-client", "transport"].map(async (folder) =>
+          (await readdir(path.join(providerRoot, folder))).map(
+            (file) => `${folder}/${file}`,
+          ),
+        ),
+      )
+    ).flat(),
+  ]
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+    .sort();
   const providerCodeDigest = digest(
     (
       await Promise.all(
         providerFiles.map((file) =>
-          readFile(
-            path.resolve(root, "../ai-providers/src", file),
-            "utf8",
-          ).then((text) => text.replace(/\r\n/gu, "\n")),
+          readFile(path.join(providerRoot, file), "utf8").then((text) =>
+            text.replace(/\r\n/gu, "\n"),
+          ),
         ),
       )
     ).join("\n"),

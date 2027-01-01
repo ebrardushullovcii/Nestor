@@ -187,7 +187,7 @@ export async function performModelRequestAttempts(
         });
       if (abortOrigin === "transport_idle")
         traceOurs(
-          "packages/ai-providers/src/model-request-transport.ts:performModelRequestAttempts",
+          "packages/ai-providers/src/transport/model-request-attempts.ts:performModelRequestAttempts",
           "timed_out",
           `idle request liveness timeout (${idleReason})`,
         );
