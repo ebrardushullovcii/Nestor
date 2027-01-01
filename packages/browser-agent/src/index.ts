@@ -122,8 +122,8 @@ export { KNOWN_WEBMAIL, webmailUrlForEmail } from "./replies/webmail";
 export {
   createPageTools,
   type PageTools,
-  type PageToolPolicy,
 } from "./page-tools/page-tools";
+export { type PageToolPolicy } from "./page-tools/open-page";
 
 export { runJobSearchAgent } from "./search/job-search-agent";
 export {
