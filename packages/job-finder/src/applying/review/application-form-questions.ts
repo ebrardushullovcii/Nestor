@@ -3,10 +3,7 @@ import {
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
 } from "@nestor/browser-agent";
-import {
-  normalizeFormQuestionPrompt,
-  type RememberFormAnswerInput,
-} from "@nestor/contracts";
+import { normalizeFormQuestionPrompt } from "@nestor/contracts";
 import { explicitApplicationCountry } from "@nestor/browser-agent";
 import {
   inferAdministrativeAreaCountry,
@@ -261,26 +258,4 @@ function describeLegacyQuestionInput(
               : "choice"
             : "text";
   return { input, yesNo };
-}
-
-export function describeSavedFormAnswer(
-  prompt: string,
-  answer: string,
-): Pick<RememberFormAnswerInput, "key" | "input" | "options" | "answer"> {
-  const input = /^(?:yes|no)$/iu.test(answer)
-    ? "boolean"
-    : /^[-+]?\d+(?:\.\d+)?$/u.test(answer)
-      ? "number"
-      : "text";
-  return {
-    key: `question:${digest(`${normalizeFormQuestionPrompt(prompt)}|${input}|`)}`,
-    input,
-    options: [],
-    answer:
-      input === "boolean"
-        ? answer.toLowerCase() === "yes"
-          ? "Yes"
-          : "No"
-        : answer,
-  };
 }
