@@ -59,9 +59,7 @@ function summarizeStep(page: ApplyFormObservation | null): string | null {
   return page.step.label ? `Step: ${page.step.label}` : null;
 }
 
-function collectValidationErrors(
-  page: ApplyFormObservation | null,
-): string[] {
+function collectValidationErrors(page: ApplyFormObservation | null): string[] {
   const errors: string[] = [];
   const seen = new Set<string>();
   const add = (entry: string) => {
@@ -231,7 +229,9 @@ function foldConsumedReadContextParts(
         continue;
       }
       const nextOffset =
-        typeof chunk.nextOffset === "number" ? String(chunk.nextOffset) : "null";
+        typeof chunk.nextOffset === "number"
+          ? String(chunk.nextOffset)
+          : "null";
       rewrites.set(
         index,
         `[Consumed read_context_part payload folded: id=${JSON.stringify(chunk.id)}, chars ${chunk.offset}..${chunk.end} of ${chunk.totalChars}, nextOffset=${nextOffset}. Re-read with read_context_part if needed.]`,

@@ -524,7 +524,10 @@ export function reconcileReviewFormBucket(input: {
       // A wizard can keep every panel mounted. A collapsed panel's values
       // belong to its own step. Keep readback for fields already seen here,
       // including controls the employer collapses after a choice.
-      if (collapsedPanelField(next, control) && !bucket.fieldOwners.has(fieldKey))
+      if (
+        collapsedPanelField(next, control) &&
+        !bucket.fieldOwners.has(fieldKey)
+      )
         return false;
       return !!reviewLabel(control) || bucket.reviewLabels.has(fieldKey);
     });

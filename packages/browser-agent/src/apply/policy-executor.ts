@@ -963,28 +963,26 @@ export async function executeApplyProposal(
         return true;
       return Boolean(
         cs.selectedOptions?.some((option) => option.trim()) ||
-          cs.selectedItems?.some((item) => item.trim()) ||
-          (cs.value !== undefined && cs.value.trim().length > 0),
+        cs.selectedItems?.some((item) => item.trim()) ||
+        (cs.value !== undefined && cs.value.trim().length > 0),
       );
     };
     const canDeferObserve = Boolean(
       deps.deferObserve &&
-        result.ok &&
-        !isVerificationInput &&
-        result.controlState?.present !== false &&
-        control.nativePhoneCountry === undefined &&
-        !(
-          proposal.tool === "type" &&
-          (control.kind === "combobox" ||
-            control.selectedItems !== undefined ||
-            result.optionList !== undefined ||
-            result.controlState?.selectedItems !== undefined)
-        ) &&
-        !(proposal.tool === "select" && !selectConfirmedFromState(result)),
+      result.ok &&
+      !isVerificationInput &&
+      result.controlState?.present !== false &&
+      control.nativePhoneCountry === undefined &&
+      !(
+        proposal.tool === "type" &&
+        (control.kind === "combobox" ||
+          control.selectedItems !== undefined ||
+          result.optionList !== undefined ||
+          result.controlState?.selectedItems !== undefined)
+      ) &&
+      !(proposal.tool === "select" && !selectConfirmedFromState(result)),
     );
-    const after = canDeferObserve
-      ? observation
-      : await config.hands.observe();
+    const after = canDeferObserve ? observation : await config.hands.observe();
     const factOptions = {
       query:
         proposal.tool === "type" || proposal.tool === "select"
@@ -1072,12 +1070,12 @@ export async function executeApplyProposal(
     // A field may cite a single stored ID in groundedIn instead of the
     // dedicated argument. Resolve only a complete ID supplied to the model.
     // A list of several sources has no implicit primary source.
-    const reference = proposal.groundedIn?.length === 1
-      ? proposal.groundedIn[0]
-      : undefined;
+    const reference =
+      proposal.groundedIn?.length === 1 ? proposal.groundedIn[0] : undefined;
     const citedId = proposal.storedFactId ?? reference;
     const source = citedId ? citedStoredSource(config, citedId) : null;
-    const sourceId = proposal.storedFactId ??
+    const sourceId =
+      proposal.storedFactId ??
       (source && reference ? reference : `chosen.${control.ref}`);
     const checkedNow = observedControl
       ? observedControl.checked

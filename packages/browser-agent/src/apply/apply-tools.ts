@@ -270,7 +270,8 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
             url: { type: "string" },
             fresh: {
               type: "boolean",
-              description: "Open the address with a fresh GET even if already there, for example to check for a late receipt. By default the current page and edits are kept. A fresh read discards unsaved edits.",
+              description:
+                "Open the address with a fresh GET even if already there, for example to check for a late receipt. By default the current page and edits are kept. A fresh read discards unsaved edits.",
             },
             reason: {
               type: "string",
@@ -466,7 +467,9 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           properties: {
             ref: { type: "string" },
             savedResume: {
-              type: "string", minLength: 1, pattern: "\\S",
+              type: "string",
+              minLength: 1,
+              pattern: "\\S",
               description:
                 "Omit this field for a résumé uploaded for this application, even if a later step shows its filename or has no file input. Nestor already records uploads. Only give the visible filename or label when the site shows it will use a résumé from an existing site profile, including a read-only profile preview. Omit if unclear. No URLs or private data.",
             },
@@ -863,7 +866,14 @@ function parseProposalArguments(
       if (args.fresh !== undefined && typeof args.fresh !== "boolean")
         return { ok: false, error: "navigate fresh must be a boolean." };
       return url
-        ? { ok: true, proposal: withReason({ tool: "navigate" as const, url, ...(args.fresh === undefined ? {} : { fresh: args.fresh }) }) }
+        ? {
+            ok: true,
+            proposal: withReason({
+              tool: "navigate" as const,
+              url,
+              ...(args.fresh === undefined ? {} : { fresh: args.fresh }),
+            }),
+          }
         : { ok: false, error: "navigate needs a url." };
     }
     case "follow_link":
@@ -972,8 +982,18 @@ function parseProposalArguments(
       if (!ref) return needsRef();
       const savedResume = asString(args.savedResume);
       if (args.savedResume !== undefined && !savedResume)
-        return { ok: false, error: "savedResume must be a non-empty label when supplied." };
-      return { ok: true, proposal: { tool: "submit_application", ref, ...(savedResume ? {savedResume} : {}) } };
+        return {
+          ok: false,
+          error: "savedResume must be a non-empty label when supplied.",
+        };
+      return {
+        ok: true,
+        proposal: {
+          tool: "submit_application",
+          ref,
+          ...(savedResume ? { savedResume } : {}),
+        },
+      };
     }
     case "finish": {
       if (args.outcome !== undefined && args.outcome !== "declined")
@@ -1188,7 +1208,9 @@ export function fillFieldsDefinition(
   );
   if (!ids.size) return FILL_FIELDS_TOOL_DEFINITION;
   const definition = FILL_FIELDS_TOOL_DEFINITION.function;
-  const sources = [...ids].map((storedFactId) => JSON.stringify({ storedFactId }));
+  const sources = [...ids].map((storedFactId) =>
+    JSON.stringify({ storedFactId }),
+  );
   return {
     type: "function",
     function: {

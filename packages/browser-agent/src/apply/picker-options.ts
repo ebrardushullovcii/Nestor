@@ -97,10 +97,7 @@ function filterLargePickerOptions(
     .filter((token) => token.length >= 2);
   const exactCallingCode = /^\+([1-9]\d{0,2})$/u.exec(normalizedQuery);
   const exactCallingCodePattern = exactCallingCode
-    ? new RegExp(
-        `(?<![\\p{L}\\p{N}_])\\+${exactCallingCode[1]}(?!\\d)`,
-        "u",
-      )
+    ? new RegExp(`(?<![\\p{L}\\p{N}_])\\+${exactCallingCode[1]}(?!\\d)`, "u")
     : null;
   const direct: Array<{
     option: string;

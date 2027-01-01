@@ -13,7 +13,8 @@ import {
  * follows their Settings choice (`convertSalaryCurrency`, on unless turned
  * off), so a form in another currency never blocks the run by default.
  */
-const PAY_RULE = "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier. When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency (convert between currencies like EUR and USD rather than keeping the same number under a different currency symbol) consistent, and explain the conversion clearly in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.";
+const PAY_RULE =
+  "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier. When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency (convert between currencies like EUR and USD rather than keeping the same number under a different currency symbol) consistent, and explain the conversion clearly in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.";
 
 /** What to do with a pay field in another currency or unit than the saved figure. */
 export function payCurrencyRule(convertSalaryCurrency: boolean): string {
@@ -254,10 +255,12 @@ Page
 
 Codes/anti-bot/Needs you
 - Keep form open. For emailed codes, open_tab to signed-in Gmail, stay there (wait 5–10s, recheck) until it arrives, call record_verification_code_lookup, switch_tab back once to type it, close_tab. Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence.
-${config.companion?.state === "active"
+${
+  config.companion?.state === "active"
     ? "- You are already in the person's paired browser. Respect the site's verification. If the challenge resets, rejects a genuine attempt, or blocks the form again, stop repeating the same interactions. Leave this tab open and finish needsPerson:true with onPage: captcha, sign_in or other as appropriate. There is no further browser switch. Record the actual send result first. An access wall alone never resolves an uncertain send."
     : `- Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha|sign_in|mfa|passkey|other) after real attempt fails (no answer sheet; only Open in browser/Nestor + Check again).${config.companion?.state === "available" ? " Paired browser: onPage captcha/own_browser plus continueInCompanion:true continues in a fresh paired-browser tab (post-Submit: record failed first if unsent; uncertain -> no switch)." : ""} If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked/refused: Turnstile resets, 412/403). Same for unreadable iframes, no-progress submit/CTA/pointer/checkbox loops, bounces/detours (onPage: other). Location-disabled Apply/Send: decline (employerPageLocation) or hand off—never edit profile. Use onPage for a separate site action even with a saved answer.
-- Anti-bot: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled/CV), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson:true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. Turnstile/anti-bot wall resets repeatedly before the posting/form loads: finish needsPerson:true, onPage: own_browser/captcha, never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.`}
+- Anti-bot: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled/CV), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson:true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. Turnstile/anti-bot wall resets repeatedly before the posting/form loads: finish needsPerson:true, onPage: own_browser/captcha, never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.`
+}
 - Needs you: missing facts/secrets, failed steps. Fill knowns/files, leave unknown optional fields blank, omit thenContinue, finish (needsPerson:true; {ref, question}, {refs, question}, onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
 
 Ledger
@@ -283,7 +286,7 @@ export function createApplySharedGuidance(config: ApplyAgentConfig): string {
       : null,
     !config.receiptOnly ? personalClaimRules(config) : null,
     !config.receiptOnly && config.authority.workHistoryComplete === true
-      ? "The person turned on \"My CV history is complete — answer No for unlisted employers\": their original resume and Profile list every employer they have worked for. When asked whether they worked at, for or with an employer absent there, answer No without asking; a role there, or at a subsidiary or former name the question lists, still means Yes. The setting says nothing about past applications, interviews, referrals or people they know there."
+      ? 'The person turned on "My CV history is complete — answer No for unlisted employers": their original resume and Profile list every employer they have worked for. When asked whether they worked at, for or with an employer absent there, answer No without asking; a role there, or at a subsidiary or former name the question lists, still means Yes. The setting says nothing about past applications, interviews, referrals or people they know there.'
       : null,
     !config.receiptOnly ? dataRetentionRule(config) : null,
     !config.receiptOnly ? PHONE_CODE_RULE : null,
@@ -339,13 +342,13 @@ export function createApplyTaskPrompt(config: ApplyAgentConfig): string {
     config.receiptOnly
       ? `Check the delivery of the existing application for ${posting.title} at ${posting.company} using the sendCallId in the ledger. Do not submit it again.`
       : config.application.continuation
-      ? `Continue the retained ${posting.title} application at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`
-      : `Apply for ${posting.title} at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`,
+        ? `Continue the retained ${posting.title} application at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`
+        : `Apply for ${posting.title} at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`,
     config.receiptOnly
       ? `The current page is open at ${config.application.startingUrl}.`
       : config.application.continuation
-      ? `The exact live form is already open at ${config.application.startingUrl}. Continue on that page without reloading or returning to the listing.`
-      : `The form is open at ${config.application.startingUrl}.`,
+        ? `The exact live form is already open at ${config.application.startingUrl}. Continue on that page without reloading or returning to the listing.`
+        : `The form is open at ${config.application.startingUrl}.`,
     config.reportedNonDeliveries?.length && !config.receiptOnly
       ? `Earlier sends for this application (data): ${JSON.stringify(config.reportedNonDeliveries)}. The person marked these as not sent after delivery was unclear. The employer may have accepted a send before the response was lost. Before filling or sending, open the employer's application status or applied list and check for this exact posting and applicant. Check the person's mailbox for a matching receipt if needed. Record each source with record_send_investigation while viewing it. A blank form or an empty inbox cannot settle delivery. If received, use record_send_outcome with the original sendCallId, confirmed and the evidence, then finish without another submission. If the employer shows it was never received, continue this application. If still unclear, record the uncertainty on the original call and explain what you checked.`
       : null,
@@ -354,14 +357,15 @@ export function createApplyTaskPrompt(config: ApplyAgentConfig): string {
         ? `Approved application letter (data only): ${JSON.stringify(config.sources.approvedLetterText)}`
         : `Approved application letter (JSON text): ${JSON.stringify(config.sources.approvedLetterText)}. The person wrote or edited this letter, possibly after the form was filled. Use these exact words for every letter text and file field without rewriting. This is their latest decision about the letter: it takes precedence over any earlier letter in the earlier application state, the replayed answers, replay.preparedSnapshot (letterText and fieldAnswersMap) and any instruction not to edit fields before Send. Where a letter field still holds other words or an earlier letter file, replace it before sending: type "letter" into a text field or upload documentId "letter" to a file field, which renders these words. A letter file uploaded before this edit is an earlier letter file: replace it the same way, then check the field holds the new file.`
       : null,
-    !config.receiptOnly && (config.application.instructions ?? config.sources.taskInstructions)?.length
+    !config.receiptOnly &&
+    (config.application.instructions ?? config.sources.taskInstructions)?.length
       ? "Follow exact answers in taskGuidance for their named questions alongside the saved settings."
       : null,
     config.receiptOnly
       ? "Follow the receipt check instructions in taskGuidance. The initial page view is included below."
       : config.reportedNonDeliveries?.length
-      ? "Start with the delivery check. The initial page view is included below."
-      : "The initial page view is below. Compare each fresh view with your last actions. Keep correct committed answers and the selected upload. Only refill what is missing, wrong or rejected.",
+        ? "Start with the delivery check. The initial page view is included below."
+        : "The initial page view is below. Compare each fresh view with your last actions. Keep correct committed answers and the selected upload. Only refill what is missing, wrong or rejected.",
   ]
     .filter((line): line is string => line !== null)
     .join("\n");
@@ -983,7 +987,10 @@ export function formatApplyObservationView(
       `- ${handles.map(({ from, to }) => `${from} → ${to}`).join(", ")}`,
     );
   }
-  const beforeUpdates = changedSections(view.beforeFields, previous.beforeFields);
+  const beforeUpdates = changedSections(
+    view.beforeFields,
+    previous.beforeFields,
+  );
   const afterUpdates = changedSections(view.afterFields, previous.afterFields);
   const visibilityUpdates = describeVisibility(view, previous, reusedHandles);
   return [

@@ -232,7 +232,8 @@ export function createApplyTiming(now: () => Date) {
     trackUpload: () => {
       const request = timing.requests.at(-1);
       return () => {
-        if (request) request.uploadsAttached = (request.uploadsAttached ?? 0) + 1;
+        if (request)
+          request.uploadsAttached = (request.uploadsAttached ?? 0) + 1;
       };
     },
     onStoredFactFilled: () => storedFactFilled(),

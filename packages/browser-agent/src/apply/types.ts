@@ -978,12 +978,17 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
     | undefined;
   /** The saved job board associated with this listing, which can differ from
    * the employer hosting the actual application. */
-  siteProfile?: {
-    label: string;
-    url: string;
-    original?: ApplyDocument | undefined;
-    save: (report: JobSiteProfileReport, uploadedDocumentId?: string) => boolean;
-  } | undefined;
+  siteProfile?:
+    | {
+        label: string;
+        url: string;
+        original?: ApplyDocument | undefined;
+        save: (
+          report: JobSiteProfileReport,
+          uploadedDocumentId?: string,
+        ) => boolean;
+      }
+    | undefined;
   saveSendObservation?:
     | ((
         sendCallId: string,

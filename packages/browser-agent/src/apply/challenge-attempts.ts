@@ -743,7 +743,8 @@ export function createChallengeAttemptLedger() {
   const hasChallengeContext = (
     state: ScreenChallengeState,
     observation: ApplyFormObservation | null,
-  ): boolean => hasCorroboratedChallenge(state, observation) || hasAnyAttempt(state);
+  ): boolean =>
+    hasCorroboratedChallenge(state, observation) || hasAnyAttempt(state);
 
   const mergeRefusals = (
     state: ScreenChallengeState,

@@ -1049,7 +1049,10 @@ export function createInteractionLoopLedger() {
       if (kind === "wait") state.streak.waits += 1;
       else state.streak.observes += 1;
       state.streak.streakActions += 1;
-      pushEvent(state.streak.recentEvents, `${kind} -> no URL/step/form change`);
+      pushEvent(
+        state.streak.recentEvents,
+        `${kind} -> no URL/step/form change`,
+      );
     },
 
     invalidateViewport(screen: string): void {

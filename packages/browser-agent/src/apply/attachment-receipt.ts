@@ -65,11 +65,14 @@ export function buildAttachmentReceipt(input: {
   // supplies that evidence at Send. It never proves a local file hash.
   if (input.savedResume) {
     const label = sanitizeStoredResumeLabel(
-      input.savedResume, "Saved resume", isPrivateValue, redactText,
+      input.savedResume,
+      "Saved resume",
+      isPrivateValue,
+      redactText,
     );
     return {
       mode: "stored_profile",
-      ...(label ? {selectedResumeLabel: label} : {}),
+      ...(label ? { selectedResumeLabel: label } : {}),
       fileInputObserved,
       uploadsAttempted,
     };
@@ -181,10 +184,7 @@ export function buildAttachmentReceipt(input: {
 export interface PrimaryUploadObservationTracker {
   observe(observation: ApplyFormObservation): void;
   recordUpload(origin: string | null | undefined): void;
-  hasFileInput(
-    origin: string | null | undefined,
-    url?: string | null,
-  ): boolean;
+  hasFileInput(origin: string | null | undefined, url?: string | null): boolean;
   uploadsAttempted(origin: string | null | undefined): number;
   buildReceipt(input: {
     savedResume?: string | undefined;

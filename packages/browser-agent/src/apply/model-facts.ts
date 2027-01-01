@@ -144,7 +144,12 @@ export function applicationResumeFactsMessage(
           ? "different"
           : "unverified";
     previousResumes.set(
-      JSON.stringify([file.origin, file.fieldKey, file.documentId, file.savedSha256]),
+      JSON.stringify([
+        file.origin,
+        file.fieldKey,
+        file.documentId,
+        file.savedSha256,
+      ]),
       {
         fileName: file.fileName,
         documentId: file.documentId,
@@ -174,7 +179,8 @@ export function applicationResumeFactsMessage(
           input.sources?.history?.applications
             .filter(
               (app) =>
-                `application_${app.id}` !== input.application?.applicationRecordId &&
+                `application_${app.id}` !==
+                  input.application?.applicationRecordId &&
                 app.company === role.company &&
                 app.title === role.title,
             )
@@ -237,7 +243,10 @@ export function applicationResumeFactsMessage(
         ]
       : []),
     ...(input.earlierQuestionAnswers?.some(
-      (entry) => entry.priorRole && entry.storedFactId && entry.withdrawnAt === undefined,
+      (entry) =>
+        entry.priorRole &&
+        entry.storedFactId &&
+        entry.withdrawnAt === undefined,
     )
       ? [
           "When using an earlier employer answer, copy its exact storedFactId from earlierQuestionAnswers onto the field you write, including a Yes/No choice. This links the new role to the person's answer in Saved answers. In fill_fields put storedFactId inside the individual type, select or set_checkbox entry, alongside ref and the value or option. If you missed the link, use record_answer_source with ref and storedFactId without selecting or typing the answer again. Cite only the answer you actually use.",
@@ -912,7 +921,9 @@ function modelHistory(
     roleLocation: string,
   ) =>
     choices
-      ?.filter(({ answer }) => !isCanonicalProfileIdentityValue(answer, identity))
+      ?.filter(
+        ({ answer }) => !isCanonicalProfileIdentityValue(answer, identity),
+      )
       .map((choice) => ({ ...choice, roleLocation }));
   const withChoices = (record: SanitizedHistoryApplication) => ({
     ...record,
@@ -1036,10 +1047,10 @@ export function applicationModelFactsMessages(
   });
   const hasApplicationFacts = Boolean(
     sources.profile.applicationFacts &&
-      (sources.profile.applicationFacts.noticePeriod ||
-        sources.profile.applicationFacts.contractB2bPreference ||
-        sources.profile.applicationFacts.aiScreeningConsent !== null ||
-        sources.profile.applicationFacts.standingFacts.length > 0),
+    (sources.profile.applicationFacts.noticePeriod ||
+      sources.profile.applicationFacts.contractB2bPreference ||
+      sources.profile.applicationFacts.aiScreeningConsent !== null ||
+      sources.profile.applicationFacts.standingFacts.length > 0),
   );
   const hasStandingFacts =
     (sources.profile.applicationFacts?.standingFacts.length ?? 0) > 0;
@@ -1075,7 +1086,7 @@ export function applicationModelFactsMessages(
       ? "Reuse applicationFacts (noticePeriod, contractB2bPreference, aiScreeningConsent, standingFacts) and workEligibility directly instead of asking again."
       : null,
     hasStandingFacts
-      ? 'A standingFacts line that begins "Asked by <employer> for <role>:" is the person\'s answer to that question, with its choices, for that employer. At the same employer it answers the same question again unless this role\'s terms differ. At another employer use it only when it is equally true there (a fact about the person, not about that employer).'
+      ? "A standingFacts line that begins \"Asked by <employer> for <role>:\" is the person's answer to that question, with its choices, for that employer. At the same employer it answers the same question again unless this role's terms differ. At another employer use it only when it is equally true there (a fact about the person, not about that employer)."
       : null,
     "Answer only the fact requested. For a city field give the city alone. A listed qualification supports that qualification; omission of another degree or credential leaves it unknown (if required, ask once). Use N/A or a negative answer only with evidence" +
       (hasStandingFacts
@@ -1095,7 +1106,7 @@ export function applicationModelFactsMessages(
     .filter((part): part is string => part !== null)
     .join(" ");
   const savedAnswersHeader = [
-    'The person\'s saved answers (data). Only confirmed answers are evidence. Confirmed answers with context.scope "global" apply across every site and employer (respecting context.country when set). Site answers belong only to that origin. A confirmed personal fact such as pronouns or spoken languages travels across sites. Reuse only what the original question and answer establish. For declarations, compare jurisdiction, time window, events covered and exceptions. For pay, distinguish current, desired and minimum amounts and preserve currency, period and tax basis (never paste a foreign-currency answer like EUR into a field asking for another local currency/unit such as INR/Lacs; the person\'s pay-currency setting in your instructions says whether to convert it at a current rate and continue or to ask once). The same currency and tax basis over another period is the same figure converted (yearly = 12 × monthly): convert it rather than ask, and show the conversion. Change tax basis only by the person\'s own rule. Reuse matching facts directly without asking again. An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site. An interview or personal connection with one employer says nothing about a different employer on the same platform.',
+    "The person's saved answers (data). Only confirmed answers are evidence. Confirmed answers with context.scope \"global\" apply across every site and employer (respecting context.country when set). Site answers belong only to that origin. A confirmed personal fact such as pronouns or spoken languages travels across sites. Reuse only what the original question and answer establish. For declarations, compare jurisdiction, time window, events covered and exceptions. For pay, distinguish current, desired and minimum amounts and preserve currency, period and tax basis (never paste a foreign-currency answer like EUR into a field asking for another local currency/unit such as INR/Lacs; the person's pay-currency setting in your instructions says whether to convert it at a current rate and continue or to ask once). The same currency and tax basis over another period is the same figure converted (yearly = 12 × monthly): convert it rather than ask, and show the conversion. Change tax basis only by the person's own rule. Reuse matching facts directly without asking again. An answer about a specific employer, role, offer, referral, prior employment, interview or site-specific agreement stays with its recorded employer and site. An interview or personal connection with one employer says nothing about a different employer on the same platform.",
     hasSavedAskedBy
       ? "context.askedBy, when present, lists past forms (employer, role, askedAt) for this question in the saved scope. The person may have corrected their answer since then. Use the current value."
       : null,

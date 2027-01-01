@@ -9,10 +9,7 @@ import { candidateZoneOffsets } from "../shared-eligibility";
 import { currentCountryTimezone } from "./current-timezone";
 import { fieldNamesAnotherPerson, githubUsername } from "./github-username";
 import { requiresSavedNationalityAnswer } from "./person-nationality";
-import {
-  phoneCallingCode,
-  phoneLocalNumber,
-} from "./phone-answer";
+import { phoneCallingCode, phoneLocalNumber } from "./phone-answer";
 import { workEligibilityForModel } from "../search/listing-fit-person";
 import type {
   ApplyAnswer,
@@ -139,7 +136,9 @@ function confirmedProfile(profile: ApplyAnswerSources["profile"]) {
 }
 
 /** True when a record holds at least one non-null, non-empty value. */
-function hasPopulatedFields(value: Record<string, unknown> | undefined): boolean {
+function hasPopulatedFields(
+  value: Record<string, unknown> | undefined,
+): boolean {
   if (!value) return false;
   return Object.values(value).some((entry) => {
     if (entry === null || entry === undefined || entry === "") return false;
@@ -218,8 +217,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       other: profile.links
         .filter(
           (link): link is typeof link & { url: string } =>
-            typeof link.url === "string" &&
-            link.url.trim().length > 0,
+            typeof link.url === "string" && link.url.trim().length > 0,
         )
         .map((link) => ({
           label: link.label,

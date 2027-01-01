@@ -52,7 +52,7 @@ export function selectSendLedgerUpdate(input: {
   return "";
 }
 
-interface CanonicalProfileIdentity {
+export interface CanonicalProfileIdentity {
   exactTexts: ReadonlySet<string>;
   phoneDigits: ReadonlySet<string>;
 }
