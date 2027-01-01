@@ -1,3 +1,4 @@
+import { UPLOAD_REPAIR_QUESTION_ID } from "@nestor/browser-agent";
 import type { ApplicationReviewCard } from "@nestor/contracts";
 import { readPreparedApplicationSnapshot } from "../../applying/preparation/prepared-application-snapshot";
 import type {
@@ -129,7 +130,9 @@ export function buildRetainedPagePolicy(state: BuildRetainedPagePolicyInput) {
     }
     if (
       applications.needsYou.accessForApplication(row.id).length > 0 ||
-      applications.waitsOnFile(row.id)
+      // A refused upload is repaired on this very page. A file the person
+      // has yet to give is filled in like any other answer on resume.
+      applications.waitsOnFile(row.id, UPLOAD_REPAIR_QUESTION_ID)
     ) {
       return false;
     }

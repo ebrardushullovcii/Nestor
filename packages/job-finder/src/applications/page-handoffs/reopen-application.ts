@@ -1,3 +1,4 @@
+import { UPLOAD_REPAIR_QUESTION_ID } from "@nestor/browser-agent";
 import type { NeedsYouTask } from "@nestor/contracts";
 import { applicationIdentity } from "../application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
@@ -84,7 +85,7 @@ export function createReopenApplication({
     const questionOnly =
       row.state === "needs_you" &&
       access.length === 0 &&
-      !applications.waitsOnFile(id) &&
+      !applications.waitsOnFile(id, UPLOAD_REPAIR_QUESTION_ID) &&
       !applications.getSubmissionReceipt(id);
     const recoverable = row.state === "ready" || questionOnly;
     if (recoverable && !stillWaiting()) return unavailable;
