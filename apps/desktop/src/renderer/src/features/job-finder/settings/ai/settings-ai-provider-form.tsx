@@ -5,7 +5,7 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 
-import { StatusBadge } from "../shared/notices/status-badge";
+import { StatusBadge } from "../../shared/notices/status-badge";
 import { SettingsAiStageRouting } from "./settings-ai-stage-routing";
 
 import type { AiProviderDraft } from "./ai-provider-draft";

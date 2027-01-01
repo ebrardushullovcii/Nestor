@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
-import { APPLY_MODE_OPTIONS, ChoiceCards } from "../shared/fields/choice-cards";
-import { SettingsSectionHeading } from "./settings-section-heading";
+import { APPLY_MODE_OPTIONS, ChoiceCards } from "../../shared/fields/choice-cards";
+import { SettingsSectionHeading } from "../sections/settings-section-heading";
 import { Switch } from "@renderer/components/ui/switch";
 import type {
   ApplicationSalaryDisclosureRule,

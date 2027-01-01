@@ -8,7 +8,7 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { isMacPlatform } from "@renderer/components/workspace/platform";
-import { ToggleField } from "../shared/fields/toggle-field";
+import { ToggleField } from "../../shared/fields/toggle-field";
 import {
   applyAppearancePreference,
   getSystemPrefersDark,
@@ -18,8 +18,8 @@ import { SettingsSectionHeading } from "./settings-section-heading";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";
 import { SettingsRow } from "@renderer/components/settings-row";
 import { SettingsMenuBarIcon } from "./settings-menu-bar-icon";
-import { SettingsExternalBrowserSection } from "./settings-external-browser-section";
-import { SettingsSpeedControl } from "./settings-speed-control";
+import { SettingsExternalBrowserSection } from "../browser/settings-external-browser-section";
+import { SettingsSpeedControl } from "../workflow/settings-speed-control";
 import {
   hasOutstandingSectionChanges,
   useSettingsSectionSave,

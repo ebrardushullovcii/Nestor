@@ -21,7 +21,7 @@ import { useHasOpenJobFinderModal } from "../shared/navigation/job-finder-overla
 import {
   SettingsDirtySectionsProvider,
   useSettingsDirtySections,
-} from "./settings-dirty-sections";
+} from "./sections/settings-dirty-sections";
 import { SettingsFooter } from "./settings-footer";
 import { SettingsLayout } from "./settings-layout";
 import { SettingsLeaveGuard } from "./settings-leave-guard";
@@ -31,7 +31,7 @@ import {
   focusSettingsSection,
   settingsPaneOf,
   type SettingsPaneId,
-} from "./settings-section-anchor";
+} from "./sections/settings-section-anchor";
 
 /** A section below another in the same pane: a hairline, never a box. */
 

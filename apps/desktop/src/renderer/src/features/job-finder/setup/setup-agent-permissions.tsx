@@ -8,7 +8,7 @@ import { useStoredSettings } from "../shared/use-stored-settings";
 import {
   GoogleSignInBrowserAction,
   browserPermissionChoices,
-} from "../settings/settings-ai-behavior-section";
+} from "../settings/ai/settings-ai-behavior-section";
 import { ToggleField } from "../shared/fields/toggle-field";
 
 /**

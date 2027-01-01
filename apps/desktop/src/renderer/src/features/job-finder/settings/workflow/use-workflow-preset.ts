@@ -2,7 +2,7 @@ import type { DailyRunState, JobFinderSettings } from "@nestor/contracts";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { describeFailure } from "../shared/notices/describe-failure";
+import { describeFailure } from "../../shared/notices/describe-failure";
 import {
   WORKFLOW_PRESETS,
   detectActiveWorkflowPreset,

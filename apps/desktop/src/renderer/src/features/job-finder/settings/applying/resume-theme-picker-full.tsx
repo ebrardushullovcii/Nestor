@@ -11,7 +11,7 @@ import {
 import { Badge } from "@renderer/components/ui/badge";
 import { Check } from "lucide-react";
 import { cn } from "@renderer/lib/cn";
-import { renderResumeTemplateCatalogPreviewHtml } from "../../../../../shared/job-finder-resume-renderer";
+import { renderResumeTemplateCatalogPreviewHtml } from "../../../../../../shared/job-finder-resume-renderer";
 import {
   getAtsConfidenceLabel,
   getLaneLabel,

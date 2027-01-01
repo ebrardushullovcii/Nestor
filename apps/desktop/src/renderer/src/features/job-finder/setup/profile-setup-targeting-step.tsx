@@ -19,7 +19,7 @@ import type {
 
 import { ProfilePayFields } from "../profile/preferences/profile-pay-fields";
 
-import { WorkflowPresetPicker } from "../settings/workflow-preset-picker";
+import { WorkflowPresetPicker } from "../settings/workflow/workflow-preset-picker";
 import { SetupAgentPermissions } from "./setup-agent-permissions";
 
 import { SETUP_BLOCK_CLASS } from "./setup-target-block";

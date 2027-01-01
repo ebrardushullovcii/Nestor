@@ -9,8 +9,8 @@ import {
   type UpdateAiBehaviorInput,
 } from "@nestor/contracts";
 
-import { useAiBehaviorSliceSave } from "./settings-ai-behavior-draft";
-import { SettingsSectionSaveControl } from "./settings-section-save-control";
+import { useAiBehaviorSliceSave } from "../ai/settings-ai-behavior-draft";
+import { SettingsSectionSaveControl } from "../sections/settings-section-save-control";
 
 import {
   SettingsEmployerPacing,

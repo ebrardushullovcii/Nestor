@@ -3,11 +3,11 @@ import type {
   JobFinderSettings,
   UpdateAiBehaviorInput,
 } from "@nestor/contracts";
-import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
+import { useRegisterSettingsDirtySection } from "../sections/settings-dirty-sections";
 import {
   hasOutstandingSectionChanges,
   useSettingsSectionSave,
-} from "./settings-section-save";
+} from "../sections/settings-section-save";
 
 /**
  * One slice of the AI behavior preferences, saved on its own.

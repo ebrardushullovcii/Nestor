@@ -14,9 +14,9 @@ import {
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
-import { ChoiceCards, type ChoiceCardOption } from "../shared/fields/choice-cards";
-import { FormSelect } from "../shared/fields/form-select";
-import { ToggleField } from "../shared/fields/toggle-field";
+import { ChoiceCards, type ChoiceCardOption } from "../../shared/fields/choice-cards";
+import { FormSelect } from "../../shared/fields/form-select";
+import { ToggleField } from "../../shared/fields/toggle-field";
 
 const coverLetterPolicyOptions: readonly ChoiceCardOption<CoverLetterPolicy>[] =
   [

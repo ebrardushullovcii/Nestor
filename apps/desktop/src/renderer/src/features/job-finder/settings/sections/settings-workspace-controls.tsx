@@ -6,10 +6,10 @@ import { usePresence } from "@renderer/components/ui/use-presence";
 import {
   describeFailure,
   TECHNICAL_DETAILS_LABEL,
-} from "../shared/notices/describe-failure";
-import type { FailureDescription } from "../shared/notices/describe-failure";
+} from "../../shared/notices/describe-failure";
+import type { FailureDescription } from "../../shared/notices/describe-failure";
 import { SettingsRow } from "@renderer/components/settings-row";
-import { useModalFocusTrap } from "../shared/layout/use-modal-focus-trap";
+import { useModalFocusTrap } from "../../shared/layout/use-modal-focus-trap";
 
 interface SettingsWorkspaceControlsProps {
   onResetWorkspace: () => void | Promise<boolean | void>;

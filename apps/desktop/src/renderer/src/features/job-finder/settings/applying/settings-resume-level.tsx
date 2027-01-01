@@ -5,13 +5,13 @@ import type {
   TailoringMode,
 } from "@nestor/contracts";
 
-import { ChoiceCards, type ChoiceCardOption } from "../shared/fields/choice-cards";
+import { ChoiceCards, type ChoiceCardOption } from "../../shared/fields/choice-cards";
 import {
   RESUME_APPROACH_OPTIONS,
   STRONG_REWRITE_WARNING,
 } from "./profile-tailoring-copy";
-import { createReadCache } from "./settings-read-cache";
-import { resolveCurrentResumeApproach } from "./workflow-presets";
+import { createReadCache } from "../settings-read-cache";
+import { resolveCurrentResumeApproach } from "../workflow/workflow-presets";
 
 const resumeLevelOptions: readonly ChoiceCardOption<ResumeApproach>[] = [
   {

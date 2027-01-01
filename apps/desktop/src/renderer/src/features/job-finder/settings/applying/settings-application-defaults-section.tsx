@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import {
   JOB_FINDER_ROUTE_PATHS,
   SETTINGS_RESUME_LEVEL_ANCHOR_ID,
-} from "../shared/navigation/job-finder-route-hrefs";
+} from "../../shared/navigation/job-finder-route-hrefs";
 import type {
   JobFinderSettings,
   ResumeApproach,
@@ -12,18 +12,18 @@ import type {
   UpdateApplicationDefaultsInput,
   UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
-import { FormSelect } from "../shared/fields/form-select";
+import { FormSelect } from "../../shared/fields/form-select";
 import { ResumeThemePicker } from "./resume-theme-picker";
-import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
-import { SettingsSectionHeading } from "./settings-section-heading";
-import { SettingsSectionSaveControl } from "./settings-section-save-control";
+import { useRegisterSettingsDirtySection } from "../sections/settings-dirty-sections";
+import { SettingsSectionHeading } from "../sections/settings-section-heading";
+import { SettingsSectionSaveControl } from "../sections/settings-section-save-control";
 import { SettingsRow } from "@renderer/components/settings-row";
 import { SettingsWriteOnShortlist } from "./settings-write-on-shortlist";
 import { SettingsResumeLevel } from "./settings-resume-level";
 import {
   hasOutstandingSectionChanges,
   useSettingsSectionSave,
-} from "./settings-section-save";
+} from "../sections/settings-section-save";
 
 /**
  * Every resume choice in one place: the level new jobs are written at

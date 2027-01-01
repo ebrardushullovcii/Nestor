@@ -1,7 +1,7 @@
 import { UpdateAiProviderSettingsInputSchema } from "@nestor/contracts";
 import { useCallback } from "react";
 
-import { announceAiProviderStateChanged } from "../shared/notices/ai-connection-status";
+import { announceAiProviderStateChanged } from "../../shared/notices/ai-connection-status";
 
 import {
   seedDraftFromState,

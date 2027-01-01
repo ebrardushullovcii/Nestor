@@ -1,6 +1,6 @@
 import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import type { SettingsDirtySection } from "./settings-dirty-sections";
+import type { SettingsDirtySection } from "./sections/settings-dirty-sections";
 
 // The same words as the route skeleton.
 const SETTINGS_PAGE_DESCRIPTION =

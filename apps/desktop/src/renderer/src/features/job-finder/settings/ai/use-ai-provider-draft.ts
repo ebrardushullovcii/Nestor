@@ -7,7 +7,7 @@ import {
 } from "@nestor/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { createReadCache } from "./settings-read-cache";
+import { createReadCache } from "../settings-read-cache";
 
 import type { AiProviderDraft } from "./ai-provider-draft";
 import { seedDraftFromState, areDraftsEqual } from "./ai-provider-draft";

@@ -1,9 +1,9 @@
 import { type AiUsageSummary } from "@nestor/contracts";
 import { useCallback, useEffect, useState } from "react";
 
-import { createReadCache } from "./settings-read-cache";
+import { createReadCache } from "../settings-read-cache";
 
-import { sentInLastThirtyDays } from "../shared/home-sent";
+import { sentInLastThirtyDays } from "../../shared/home-sent";
 
 import type { AiBridge } from "./use-ai-provider-draft";
 const usageCache = createReadCache<AiUsageSummary>();

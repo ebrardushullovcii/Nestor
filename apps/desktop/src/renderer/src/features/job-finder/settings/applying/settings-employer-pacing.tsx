@@ -9,7 +9,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 
-import type { useAiBehaviorSliceSave } from "./settings-ai-behavior-draft";
+import type { useAiBehaviorSliceSave } from "../ai/settings-ai-behavior-draft";
 
 const WEEKLY_EMPLOYER_LIMIT_MIN = 1;
 const WEEKLY_EMPLOYER_LIMIT_MAX = 100;
