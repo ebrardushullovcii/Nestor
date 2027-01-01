@@ -6,8 +6,8 @@ import {
   ApplicationFilterMenu,
   ApplicationFilterSummary,
 } from "./list/application-filter-tools";
-import { ApplicationsListToolbar } from "./list/applications-list-toolbar";
-import { useRef } from "react";
+
+import { useRef, type ReactNode, type RefObject } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
@@ -16,7 +16,6 @@ import {
   useSetStatus,
   useTrackerChangeToast,
 } from "../application-detail/application-detail";
-import { useLockedFrameUnscrolled } from "./use-locked-frame-unscrolled";
 
 import { useApplicationsSideReads } from "./use-application-side-reads";
 import {
@@ -42,6 +41,7 @@ import { ApplicationsListView } from "./list/applications-list-view";
 import {
   useApplicationsView,
   useSaveApplicationsPreferences,
+  FILTER_ID,
 } from "./list/application-view-preferences";
 import {
   useApplicationsSelection,
@@ -49,6 +49,8 @@ import {
 } from "./list/use-applications-selection";
 import { useApplicationsListInteractions } from "./list/use-applications-list-interactions";
 import { useSavedApplicationViews } from "./list/use-applications-filters";
+import { ListSearch, ListSort, ListTools } from "../lists/index";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 /** Applications in the list or board, with the same details beside either view. */
 export function ApplicationsScreen() {
@@ -223,4 +225,78 @@ function followUpNotice(
       </Button>
     </div>
   );
+}
+
+function ApplicationsListToolbar({
+  view,
+  filters,
+}: {
+  view: ReturnType<typeof useApplicationsView>;
+  filters: ReactNode;
+}) {
+  const { filter, setFilter } = view;
+  return (
+    <ListTools>
+      <ListSearch
+        id={FILTER_ID}
+        label="Find an application"
+        placeholder="Filter applications"
+        title="Filter by company or role"
+        onChange={(text) => setFilter((current) => ({ ...current, text }))}
+        value={filter.text}
+      />
+      {filters}
+      <ListSort
+        label="Sort"
+        onChange={(sort) => setFilter((current) => ({ ...current, sort }))}
+        options={[
+          { value: "recent", label: "Latest change" },
+          { value: "applied", label: "Newest applied" },
+          { value: "next", label: "Next up" },
+        ]}
+        value={filter.sort}
+      />
+    </ListTools>
+  );
+}
+
+/**
+ * Applications is a locked screen: its list and its details scroll inside
+ * their own panes, and the boxes around them (the shell's `main`, the
+ * locked content box) are `overflow: hidden` frames that must never move.
+ * A frame that is hidden can still be scrolled from script or by the
+ * browser revealing something (`scrollIntoView` with `block: "start"`, a
+ * find, the assistant pointing at a section): the panes then slid up out
+ * of the window and left ~450px of empty page under them, with no
+ * scrollbar to bring them back. Any scroll of such a frame is undone as
+ * it happens. The panes and the screen's own scroll owner (`overflow:
+ * auto`) are untouched.
+ *
+ * `anchor` is an element in the screen's header, inside every frame.
+ */
+function useLockedFrameUnscrolled(
+  anchor: RefObject<HTMLElement | null>,
+): void {
+  // Only while Applications is the screen shown: a kept, hidden screen
+  // leaves the shared frames to the screen in front.
+  useEffectWhileKeptRouteShown(() => {
+    const onScroll = (event: Event) => {
+      const frame = event.target;
+      const node = anchor.current;
+      if (!(frame instanceof HTMLElement) || !node) return;
+      if (frame.scrollTop === 0 && frame.scrollLeft === 0) return;
+      // The frames around the header, and the content box right after it.
+      const around = frame !== node && frame.contains(node);
+      const content = frame.previousElementSibling?.contains(node) ?? false;
+      if (!around && !content) return;
+      const style = getComputedStyle(frame);
+      const overflowY = style.overflowY || style.overflow;
+      if (overflowY !== "hidden" && overflowY !== "clip") return;
+      frame.scrollTop = 0;
+      frame.scrollLeft = 0;
+    };
+    // Scroll events do not bubble; the capture phase sees every one.
+    document.addEventListener("scroll", onScroll, true);
+    return () => document.removeEventListener("scroll", onScroll, true);
+  }, [anchor]);
 }

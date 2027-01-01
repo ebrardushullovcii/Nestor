@@ -5,7 +5,7 @@ import type {
   useSetStatus,
 } from "../../application-detail/application-detail";
 
-import { type FilterState } from "./application-list-filter";
+import { type FilterState, NO_FILTER } from "./application-list-filter";
 
 import type {
   useApplicationsList,
@@ -17,9 +17,8 @@ import type { applicationListDetails } from "./application-list-details";
 import { ApplicationBulkActions } from "./application-bulk-actions";
 import { renderApplicationListNotices } from "./application-list-notices";
 import { ApplicationColumnHeaders } from "./application-row-columns";
-import { ApplicationListEmpty } from "./application-list-empty";
 
-import type { ReactNode } from "react";
+import type { ReactNode, Dispatch, SetStateAction } from "react";
 import {
   ALL_COLUMNS,
   type useApplicationsView,
@@ -29,6 +28,7 @@ import type {
   useApplicationsSelectionEffects,
 } from "./use-applications-selection";
 import type { useApplicationsListInteractions } from "./use-applications-list-interactions";
+import { ListEmpty } from "../../lists/status/list-empty";
 
 /** Drawn as loading until the notice above the rows is known. */
 const NO_ROWS: readonly TrackerRow[] = [];
@@ -189,4 +189,45 @@ function applicationListEndNote(filter: FilterState) {
     filter.archived
     ? null
     : "Applications appear here as Apply starts them.";
+}
+
+function ApplicationListEmpty({
+  filter,
+  setFilter,
+  total,
+  emptyApplications,
+}: {
+  filter: FilterState;
+  setFilter: Dispatch<SetStateAction<FilterState>>;
+  total: number;
+  emptyApplications: ReactNode;
+}) {
+  return filter.archived ? (
+    <ListEmpty
+      action={{
+        label: "Show active applications",
+        onClick: () =>
+          setFilter((current) => ({
+            ...NO_FILTER,
+            sort: current.sort,
+          })),
+      }}
+      detail="Archived applications keep their receipts, answers, and timeline."
+      title="No archived applications"
+    />
+  ) : total === 0 ? (
+    emptyApplications
+  ) : (
+    <ListEmpty
+      action={{
+        label: "Clear filters",
+        onClick: () =>
+          setFilter((current) => ({
+            ...NO_FILTER,
+            sort: current.sort,
+          })),
+      }}
+      title="No application matches these filters."
+    />
+  );
 }
