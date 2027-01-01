@@ -11,10 +11,10 @@ import {
   type ResumeApplicationMode,
 } from "@nestor/contracts";
 
-import { diffValues, undoChangeEntries } from "../shared/change-diff";
+import { diffValues, undoChangeEntries } from "../../shared/change-diff";
 import { commitProfileCopilotStateWithStaleRetry } from "./profile-commit-stale-conflict";
-import { createUniqueId } from "../shared/shared";
-import type { ProfileContext } from "../shared/profile-context";
+import { createUniqueId } from "../../shared/shared";
+import type { ProfileContext } from "../../shared/profile-context";
 import {
   buildProfileRevision,
   nextProfileRevisionSequence,

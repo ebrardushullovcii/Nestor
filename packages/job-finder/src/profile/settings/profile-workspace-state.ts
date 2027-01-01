@@ -12,8 +12,8 @@ import {
   type ResumeImportFieldCandidateSummary,
 } from "@nestor/contracts";
 
-import { buildProfileSetupReviewItems } from "./profile-setup-review-items";
-import type { ProfileContext } from "../shared/profile-context";
+import { buildProfileSetupReviewItems } from "../setup-review/profile-setup-review-items";
+import type { ProfileContext } from "../../shared/profile-context";
 
 function mergeReviewItems(
   storedItems: ProfileSetupState["reviewItems"],

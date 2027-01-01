@@ -17,12 +17,12 @@ import {
   type UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
 
-import type { ProfileContext } from "../shared/profile-context";
+import type { ProfileContext } from "../../shared/profile-context";
 
 import {
   normalizeJobFinderSettings,
   normalizeSearchPreferences,
-} from "../shared/search-preferences";
+} from "../../shared/search-preferences";
 
 export function createProfileSettingsMethods(
   ctx: ProfileContext,

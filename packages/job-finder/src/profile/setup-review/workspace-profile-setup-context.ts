@@ -11,20 +11,20 @@ import {
   deriveAndPersistProfileSetupState,
   readCurrentResumeImportRun,
   summarizeReviewCandidates,
-} from "./profile-workspace-state";
-import { hasBlockingResumeImportCandidates } from "../resume-import/resume-import-candidate-utils";
+} from "../settings/profile-workspace-state";
+import { hasBlockingResumeImportCandidates } from "../../resume-import/resume-import-candidate-utils";
 import {
   countResumeImportCandidates,
   isResumeImportActiveInProcess,
-} from "../resume-import/resume-import-workflow";
+} from "../../resume-import/resume-import-workflow";
 import {
   clearSettledVisionDeferredWarnings,
   recoverInterruptedDeferredVisionRun,
   recoverInterruptedTextImportRun,
-} from "../resume-import/resume-import-recovery";
-import { createUniqueId } from "../shared/shared";
-import { normalizeSearchPreferences } from "../shared/search-preferences";
-import type { ProfileContext } from "../shared/profile-context";
+} from "../../resume-import/resume-import-recovery";
+import { createUniqueId } from "../../shared/shared";
+import { normalizeSearchPreferences } from "../../shared/search-preferences";
+import type { ProfileContext } from "../../shared/profile-context";
 
 function buildBundleFromStoredResume(
   profile: CandidateProfile,

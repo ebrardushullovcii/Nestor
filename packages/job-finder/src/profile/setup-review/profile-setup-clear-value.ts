@@ -9,7 +9,7 @@ import {
   type ProfileSetupState,
 } from "@nestor/contracts";
 
-import { normalizeSearchPreferences } from "../shared/search-preferences";
+import { normalizeSearchPreferences } from "../../shared/search-preferences";
 
 // Clearing an identity fact leaves it empty (null). Instructional placeholder
 // strings must never be re-persisted as candidate facts; UI surfaces render

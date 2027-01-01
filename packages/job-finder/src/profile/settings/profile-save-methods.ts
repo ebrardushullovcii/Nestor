@@ -7,15 +7,15 @@ import {
   type ProfileSetupState,
 } from "@nestor/contracts";
 
-import type { ProfileContext } from "../shared/profile-context";
-import { normalizeProfileBeforeSave } from "../resume-import/profile-merge";
-import { resolvePendingReviewItemsAfterExplicitSave } from "./profile-setup-review-items";
+import type { ProfileContext } from "../../shared/profile-context";
+import { normalizeProfileBeforeSave } from "../../resume-import/profile-merge";
+import { resolvePendingReviewItemsAfterExplicitSave } from "../setup-review/profile-setup-review-items";
 import {
   deriveAndPersistProfileSetupState,
   readCurrentResumeImportRun,
 } from "./profile-workspace-state";
 
-import { normalizeSearchPreferences } from "../shared/search-preferences";
+import { normalizeSearchPreferences } from "../../shared/search-preferences";
 
 export function createProfileSaveMethods(ctx: ProfileContext) {
   const { repository } = ctx;

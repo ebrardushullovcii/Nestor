@@ -4,7 +4,7 @@ import {
   JobSearchPreferencesSchema,
   applyCompensationPreferenceChange,
 } from "@nestor/contracts";
-import { normalizeSearchPreferences } from "../shared/search-preferences";
+import { normalizeSearchPreferences } from "../../shared/search-preferences";
 import { applyProfileHistoryOperation } from "./profile-copilot-record-operations";
 
 export function applyProfilePreferenceOperation(

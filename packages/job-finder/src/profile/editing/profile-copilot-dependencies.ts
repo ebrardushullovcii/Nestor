@@ -1,4 +1,4 @@
-import type { ProfileContext } from "../shared/profile-context";
+import type { ProfileContext } from "../../shared/profile-context";
 import type {
   CandidateProfile,
   JobSearchPreferences,

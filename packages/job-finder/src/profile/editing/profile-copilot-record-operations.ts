@@ -10,11 +10,11 @@ import {
   CandidateLanguageSchema,
   CandidateProofBankEntrySchema,
 } from "@nestor/contracts";
-import { createUniqueId } from "../shared/shared";
+import { createUniqueId } from "../../shared/shared";
 import {
   areEquivalentExperienceRecords,
   areEquivalentEducationRecords,
-} from "../resume-import/resume-record-identity";
+} from "../../resume-import/resume-record-identity";
 
 type RecordPatch<TRecord extends { id: string }> = {
   [TKey in keyof Omit<TRecord, "id">]?: TRecord[TKey] | undefined;

@@ -1,6 +1,6 @@
-import { buildProfileSetupReviewItems } from "../../../profile/profile-setup-review-items";
+import { buildProfileSetupReviewItems } from "../../../profile/setup-review/profile-setup-review-items";
 
-import { isFinishedResumeImportRunStatus } from "../../../profile/profile-workspace-state";
+import { isFinishedResumeImportRunStatus } from "../../../profile/settings/profile-workspace-state";
 
 import { type AssistantPersonalState } from "../../session-state/store-reads";
 

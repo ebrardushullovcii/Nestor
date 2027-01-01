@@ -9,7 +9,7 @@ import {
   nextProfileRevisionSequence,
 } from "./profile-revisions";
 import { commitProfileCopilotStateWithStaleRetry } from "./profile-commit-stale-conflict";
-import { normalizeSearchPreferences } from "../shared/search-preferences";
+import { normalizeSearchPreferences } from "../../shared/search-preferences";
 
 /**
  * Plain-language names of the top-level fields that differ.

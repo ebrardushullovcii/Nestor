@@ -15,25 +15,25 @@ import {
   createWorkspaceAssistantEditMethods,
   type AssistantProfileEditResult,
   type AssistantUndoResult,
-} from "./workspace-assistant-edit-methods";
+} from "./editing/workspace-assistant-edit-methods";
 
-import { createWorkspaceProfileCopilotMethods } from "./workspace-profile-copilot-methods";
-import { createWorkspaceProfileSetupContextHelpers } from "./workspace-profile-setup-context";
-import { createWorkspaceProfileSetupReviewMethods } from "./workspace-profile-setup-review-methods";
+import { createWorkspaceProfileCopilotMethods } from "./editing/workspace-profile-copilot-methods";
+import { createWorkspaceProfileSetupContextHelpers } from "./setup-review/workspace-profile-setup-context";
+import { createWorkspaceProfileSetupReviewMethods } from "./setup-review/workspace-profile-setup-review-methods";
 
 import { createProfileServiceContext } from "./profile-service-context";
-import { createProfileSaveMethods } from "./profile-save-methods";
+import { createProfileSaveMethods } from "./settings/profile-save-methods";
 import {
   createProfileSettingsMethods,
   createWorkspaceBehaviorMethods,
-} from "./profile-settings-methods";
-import { createProfileSiteCheckMethods } from "./profile-site-check-methods";
-import { createProfileImportLifecycle } from "./profile-import-lifecycle";
+} from "./settings/profile-settings-methods";
+import { createProfileSiteCheckMethods } from "./settings/profile-site-check-methods";
+import { createProfileImportLifecycle } from "./setup-review/profile-import-lifecycle";
 import {
   createResumeImportMethod,
   createResumeAnalysisMethod,
   createResumeImportStateMethods,
-} from "./profile-resume-import-methods";
+} from "./setup-review/profile-resume-import-methods";
 import type { ProfileServiceOptions } from "./profile-service-options";
 export type { ProfileServiceOptions } from "./profile-service-options";
 

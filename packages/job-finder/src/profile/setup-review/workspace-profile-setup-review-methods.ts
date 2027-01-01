@@ -14,14 +14,14 @@ import {
   isSearchLocationCandidateTarget,
   sanitizeSearchLocationCandidateValue,
 } from "./profile-setup-location-suggestions";
-import { deriveAndPersistProfileSetupState } from "./profile-workspace-state";
-import { hasBlockingResumeImportCandidates } from "../resume-import/resume-import-candidate-utils";
+import { deriveAndPersistProfileSetupState } from "../settings/profile-workspace-state";
+import { hasBlockingResumeImportCandidates } from "../../resume-import/resume-import-candidate-utils";
 import {
   applyResolvedResumeImportCandidatesToWorkspace,
   countResumeImportCandidates,
-} from "../resume-import/resume-import-workflow";
+} from "../../resume-import/resume-import-workflow";
 
-import type { ProfileContext } from "../shared/profile-context";
+import type { ProfileContext } from "../../shared/profile-context";
 
 // Clearing an identity fact leaves it empty (null). Instructional placeholder
 // strings must never be re-persisted as candidate facts; UI surfaces render

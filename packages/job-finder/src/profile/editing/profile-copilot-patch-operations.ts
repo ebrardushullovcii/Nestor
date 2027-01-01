@@ -10,7 +10,7 @@ import {
   mirrorProfileListEdits,
   MIRRORED_PROFILE_LIST_FIELDS,
 } from "./profile-copilot-mirrored-lists";
-import { normalizeSearchPreferences } from "../shared/search-preferences";
+import { normalizeSearchPreferences } from "../../shared/search-preferences";
 import { applyProfilePreferenceOperation } from "./profile-copilot-preference-operations";
 
 export function applyPatchGroupOperationsToWorkspace(

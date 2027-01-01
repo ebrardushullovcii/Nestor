@@ -18,7 +18,7 @@ import {
   summarizeValue,
   type DerivedReviewDraft,
 } from "./profile-setup-review-mapping";
-import { normalizeText } from "../shared/shared";
+import { normalizeText } from "../../shared/shared";
 import {
   buildPendingItem,
   reviewIdentityKey,

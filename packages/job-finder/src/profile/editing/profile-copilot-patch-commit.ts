@@ -12,8 +12,8 @@ import {
   type CommitProfileCopilotStateInput,
 } from "./profile-commit-stale-conflict";
 import { applyPatchGroupOperationsToWorkspace } from "./profile-copilot-patch-operations";
-import { resolvePendingReviewItemsAfterExplicitSave } from "./profile-setup-review-items";
-import { deriveAndPersistProfileSetupState } from "./profile-workspace-state";
+import { resolvePendingReviewItemsAfterExplicitSave } from "../setup-review/profile-setup-review-items";
+import { deriveAndPersistProfileSetupState } from "../settings/profile-workspace-state";
 import {
   buildProfileRevision,
   nextProfileRevisionSequence,

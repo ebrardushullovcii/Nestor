@@ -8,19 +8,19 @@ import {
   type ResumeSourceDocument,
 } from "@nestor/contracts";
 
-import type { ProfileContext } from "../shared/profile-context";
-import { normalizeProfileBeforeSave } from "../resume-import/profile-merge";
+import type { ProfileContext } from "../../shared/profile-context";
+import { normalizeProfileBeforeSave } from "../../resume-import/profile-merge";
 
-import { landProfileSetupAfterImport } from "./profile-workspace-state";
+import { landProfileSetupAfterImport } from "../settings/profile-workspace-state";
 import {
   NO_USABLE_RESUME_MESSAGE,
   isResumeImportActiveInProcess,
   runResumeImportWorkflow,
-} from "../resume-import/resume-import-workflow";
+} from "../../resume-import/resume-import-workflow";
 
 import type { createWorkspaceProfileSetupContextHelpers } from "./workspace-profile-setup-context";
 
-import { uniqueStrings } from "../shared/shared";
+import { uniqueStrings } from "../../shared/shared";
 
 import type { createProfileImportLifecycle } from "./profile-import-lifecycle";
 

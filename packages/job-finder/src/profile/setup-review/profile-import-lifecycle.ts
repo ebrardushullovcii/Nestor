@@ -1,9 +1,9 @@
 import { RESUME_IMPORT_AI_UNAVAILABLE } from "@nestor/contracts";
 
-import { APP_AI_ACCESS } from "../shared/ai-access-watch";
-import type { ProfileContext } from "../shared/profile-context";
+import { APP_AI_ACCESS } from "../../shared/ai-access-watch";
+import type { ProfileContext } from "../../shared/profile-context";
 
-import type { ProfileServiceOptions } from "./profile-service-options";
+import type { ProfileServiceOptions } from "../profile-service-options";
 
 export function createProfileImportLifecycle(
   ctx: ProfileContext,
