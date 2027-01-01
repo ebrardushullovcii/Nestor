@@ -284,7 +284,7 @@ export async function readPersistedRunById(
 }
 
 /** Reusable suggestions belong to Needs you, including text awaiting confirmation. */
-export function resumeImportSavedAnswers(
+function resumeImportSavedAnswers(
   candidates: readonly ResumeImportFieldCandidate[],
 ): UpsertSavedFormAnswerInput[] {
   return candidates.flatMap((candidate) => {
