@@ -2,8 +2,11 @@ import type { JobStore } from "../../shared/store";
 import { toIso } from "../../shared/to-iso";
 import { parseTimestamp } from "./reply-times";
 
-/** What the last reply checks learned that helps the next one start. */
-interface ReplyCheckMemory {
+/**
+ * What the last reply checks learned that helps the next one start.
+ * @public Named in the store's own type.
+ */
+export interface ReplyCheckMemory {
   /** Webmail root that last opened signed in (never a message or search URL). */
   mailboxUrl: string | null;
   /** When the last completed check of every sent application started. */

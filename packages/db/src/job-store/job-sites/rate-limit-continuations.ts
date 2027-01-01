@@ -11,7 +11,8 @@ interface StoredRateLimitContinuation {
   urls: string[];
 }
 
-interface PendingRateLimitContinuation {
+/** @public Named in the store's own type. */
+export interface PendingRateLimitContinuation {
   searchId: string;
   sourceId: string;
   target: JobDiscoveryTarget;

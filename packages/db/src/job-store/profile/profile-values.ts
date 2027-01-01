@@ -139,8 +139,11 @@ export const PROFILE_ITEMS_SCHEMA = `CREATE TABLE IF NOT EXISTS profile_items(id
 CREATE INDEX IF NOT EXISTS profile_items_page ON profile_items(scope,owner,field,position,id);
 CREATE INDEX IF NOT EXISTS profile_items_value ON profile_items(scope,field,value,owner);`;
 /** Stable rows, including repeated values. Adding one fact does not rewrite its siblings. */
-/** Which saved list of short texts: whose it is and what it is called. */
-interface ItemList {
+/**
+ * Which saved list of short texts: whose it is and what it is called.
+ * @public Named in the store's own type.
+ */
+export interface ItemList {
   scope: string;
   owner: string;
   field: string;

@@ -17,10 +17,15 @@ type Handed = Exclude<ApplyPersonRequest, string>;
 type GroupRequest = Extract<Handed, { refs: unknown }>;
 type FieldRequest = Extract<Handed, { ref: unknown }>;
 type PageRequest = Extract<Handed, { onPage: unknown }>;
+type AnyRequest = {
+  [K in keyof (GroupRequest & FieldRequest)]?:
+    | (GroupRequest & FieldRequest)[K]
+    | undefined;
+};
 
 /** What the model said about the answer: where it belongs and which earlier card it continues. */
 export function questionFacts(item: ApplyPersonRequest) {
-  const request: Partial<GroupRequest & FieldRequest> =
+  const request: AnyRequest =
     typeof item === "object" && ("ref" in item || "refs" in item) ? item : {};
   const {
     existingQuestionId,

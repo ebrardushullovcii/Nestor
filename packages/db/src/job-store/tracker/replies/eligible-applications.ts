@@ -22,7 +22,8 @@ import {
   toStoredTrackerEvent,
 } from "./stored-events";
 
-interface ReplyCheckEligibleApplication {
+/** @public Named in the store's own type. */
+export interface ReplyCheckEligibleApplication {
   jobId: number;
   company: string;
   title: string;
