@@ -5,7 +5,7 @@ import {
   findRunningChromeDebugPortForUserDataDir,
   isTcpPortReachable,
   readDevToolsActivePort,
-} from "./chrome-debug-sessions";
+} from "./chrome-installation";
 
 export async function getDebuggerWebSocketUrl(
   debugPort: number,

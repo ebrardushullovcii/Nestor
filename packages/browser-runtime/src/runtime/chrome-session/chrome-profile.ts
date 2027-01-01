@@ -4,7 +4,7 @@ import { join } from "node:path";
 import {
   buildChromeExecutableCandidates,
   pathExists,
-} from "./chrome-executables";
+} from "./chrome-installation";
 
 export function isJsonRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

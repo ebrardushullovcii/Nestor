@@ -33,8 +33,9 @@ import {
 } from "./flow-run";
 import { keepFormForReopening } from "./keep-form";
 import { prepareOnPage } from "./prepare-on-page";
-import { pathExists } from "../chrome-session/chrome-executables";
+
 import { isHttpUrlLike } from "../application-pages/reusable-page";
+import { pathExists } from "../chrome-session/chrome-installation";
 
 // A continued run owns one exact prepared Page. Its live URL is more
 // authoritative than a persisted checkpoint URL: the form can move

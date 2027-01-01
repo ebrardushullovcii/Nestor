@@ -20,8 +20,11 @@ import { collectApplyDocumentSnapshot } from "./collect-document-snapshot";
 import { readFileFieldLabels } from "./file-field-labels";
 
 import { readApplySummaryRows } from "./summary-rows";
-import { collectHeldItems } from "./held-items";
-import { applyObservedControlEnrichment } from "./observed-controls";
+
+import {
+  applyObservedControlEnrichment,
+  collectHeldItems,
+} from "./observed-controls";
 import { readOpenedTabs } from "../actions/task-popups";
 
 type MainApplyDocumentBundle = ReturnType<

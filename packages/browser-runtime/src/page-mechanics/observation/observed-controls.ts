@@ -8,7 +8,8 @@ import {
   type CustomComboboxState,
 } from "../../controls/custom-combobox-state";
 import type { Frame, Page } from "playwright";
-import { readHeldItems, cleanObservedHeldItem } from "./held-items";
+
+import { withListboxesReader } from "../../controls/listbox-relation";
 
 export async function enrichObservedControls(
   root: Page | Frame,
@@ -141,4 +142,46 @@ async function readCustomComboboxStates(
     }
   }
   return byIndex;
+}
+
+function cleanObservedHeldItem(item: string): string {
+  return item
+    .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
+    .replace(/^\s*[×✕✖✗✘]\s*/u, "")
+    .replace(/\s*[×✕✖✗✘]\s*$/u, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+export const collectHeldItems = withListboxesReader(
+  (elements, wanted: number[], facts) =>
+    wanted.map((index) => {
+      const element = elements[index];
+      const own = element
+        ? facts(element, "data-nestor-option-list").filter(
+            (list) => list.relation === "own",
+          )
+        : [];
+      return [
+        index,
+        own.length ? own.flatMap((list) => list.items) : null,
+      ] as const;
+    }),
+);
+
+/** What each field holds in a list inside its own box, for fields that have one. */
+async function readHeldItems(
+  root: Page | Frame,
+  indexes: readonly number[],
+): Promise<Map<number, string[]>> {
+  if (indexes.length === 0) return new Map();
+  const read = await root
+    .locator(APPLY_CONTROL_SELECTOR)
+    .evaluateAll(collectHeldItems, [...indexes])
+    .catch(() => [] as ReadonlyArray<readonly [number, string[] | null]>);
+  return new Map(
+    read.flatMap(([index, items]) =>
+      items ? [[index, items] as [number, string[]]] : [],
+    ),
+  );
 }
