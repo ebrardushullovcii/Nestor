@@ -351,24 +351,27 @@ function preserveRemovedSkills(
     return priorSkillValues.has(normalized) && !allSavedSkills.has(normalized);
   };
 
-  const genuinelyNew = incomingValues.filter((entry) => {
-    const normalized = normalizeText(entry);
-    return (
-      normalized.length > 0 &&
-      !currentValues.has(normalized) &&
-      !wasRemovedByUser(normalized)
-    );
-  });
-  const touchesPreviouslyRemoved = incomingValues.some((entry) => {
-    const normalized = normalizeText(entry);
-    return normalized.length > 0 && wasRemovedByUser(normalized);
-  });
+  const normalizedValues = incomingValues.map((entry) => ({
+    entry,
+    normalized: normalizeText(entry),
+  }));
+  const genuinelyNew = normalizedValues
+    .filter(
+      ({ normalized }) =>
+        normalized.length > 0 &&
+        !currentValues.has(normalized) &&
+        !wasRemovedByUser(normalized),
+    )
+    .map(({ entry }) => entry);
+  const touchesPreviouslyRemoved = normalizedValues.some(
+    ({ normalized }) => normalized.length > 0 && wasRemovedByUser(normalized),
+  );
 
   if (genuinelyNew.length === 0) {
     if (
       touchesPreviouslyRemoved ||
-      incomingValues.every((entry) =>
-        priorValuesForExactTarget.has(normalizeText(entry)),
+      normalizedValues.every(({ normalized }) =>
+        priorValuesForExactTarget.has(normalized),
       )
     ) {
       return rejectAsAlreadyImported(candidate, input.now);
