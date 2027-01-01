@@ -4,8 +4,13 @@ import { Check, ExternalLink, X } from "lucide-react";
 import { formProgress } from "../../application-detail/record/form-progress";
 import { formatReviewGrounding } from "../../shared/notices/handoff-text";
 import { BrowserAnswerSheet } from "./browser-answer-sheet";
-import { finishFiles, Step } from "./browser-finish-details";
-import { BrowserFinishFiles } from "./browser-finish-files";
+import {
+  finishFiles,
+  Step,
+  type FinishFile,
+  FileRow,
+  filesLeadCopy,
+} from "./browser-finish-details";
 
 /**
  * Everything a person needs to finish an application in their own browser
@@ -231,4 +236,49 @@ function browserFinishLetter(record: ApplicationDetails | null | undefined) {
     record,
   );
   return { letter, letterGroundedIn };
+}
+
+function BrowserFinishFiles({
+  n,
+  files,
+  props,
+  showAttachmentStatus,
+}: {
+  n: number;
+  files: FinishFile[];
+  props: {
+    blockedUrl?: string;
+    resourcesOnly?: boolean;
+    record: ApplicationDetails | null | undefined;
+    disabled: boolean;
+    onOpen: (browser: "own" | "nestor") => void;
+    onSettle: ((sent: boolean) => void) | null;
+  };
+  showAttachmentStatus: boolean;
+}) {
+  return (
+    <Step
+      n={n}
+      title={
+        files.length === 1 && files[0]?.status === "prepared"
+          ? "Attach this file"
+          : "Files for this form"
+      }
+    >
+      <p className="text-sm text-foreground-soft">{filesLeadCopy(files)}</p>
+      <ul
+        aria-label="Files to attach"
+        className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) bg-(--surface-well)"
+      >
+        {files.map((file, index) => (
+          <FileRow
+            disabled={props.disabled}
+            file={file}
+            key={`${index}:${file.fileName}`}
+            showAttachmentStatus={showAttachmentStatus}
+          />
+        ))}
+      </ul>
+    </Step>
+  );
 }

@@ -1,7 +1,7 @@
 import type { NeedsYouTriageItem } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
-import { useState } from "react";
+import { useState, type Dispatch, type SetStateAction } from "react";
 import { useNavigate } from "react-router-dom";
 import { applyFailureLine } from "../../shared/notices/apply-failure";
 import { CONFIRM_STEP_DONE_ACTION } from "../../shared/navigation/job-finder-browser-handoff-copy";
@@ -12,9 +12,11 @@ import { PageStepActions } from "./page-step-actions";
 import { PageStepHeading } from "./page-step-heading";
 import { pageStepOpening } from "./page-step-opening";
 import { pageStepReporting } from "./page-step-reporting";
-import { PageStepResources } from "./page-step-resources";
+
 import { useClearBrowserReconnectError } from "./use-companion-reconnect-clear";
 import { useWaitingApplication } from "../list/detail/use-waiting-application";
+import { Disclosure } from "@renderer/components/ui/disclosure";
+import { OwnBrowserFinish } from "./own-browser-finish";
 
 /**
  * Two buttons: open the exact page, then hand it back. A step on a site the
@@ -218,4 +220,44 @@ function pageStepTitle(
       : task.blockedUrl
         ? "Finish it in your own browser"
         : STEP_TITLE[task.kind];
+}
+
+function PageStepResources({
+  showResources,
+  setShowResources,
+  record,
+  disabled,
+  openPage,
+}: {
+  showResources: boolean;
+  setShowResources: Dispatch<SetStateAction<boolean>>;
+  record: ReturnType<typeof useWaitingApplication>;
+  disabled: boolean;
+  openPage: (inNestor?: boolean) => Promise<void>;
+}) {
+  return (
+    <Disclosure
+      className="pl-7"
+      summary="Answer sheet and resume"
+      open={showResources}
+      onOpenChange={setShowResources}
+    >
+      {showResources ? (
+        record === null ? (
+          <p role="alert" className="text-sm text-foreground-soft">
+            Couldn’t load the answers and files. Close and reopen this section
+            to try again.
+          </p>
+        ) : (
+          <OwnBrowserFinish
+            resourcesOnly
+            disabled={disabled}
+            record={record}
+            onOpen={(browser) => void openPage(browser === "nestor")}
+            onSettle={null}
+          />
+        )
+      ) : null}
+    </Disclosure>
+  );
 }
