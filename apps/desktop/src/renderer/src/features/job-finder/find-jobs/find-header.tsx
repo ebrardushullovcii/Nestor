@@ -4,19 +4,19 @@ import { useMemo } from "react";
 import { CountFigure, STAGE_LABEL, countWords } from "../lists";
 import { PageTabs, type PageTab } from "../shared/layout/page-tabs";
 import { PageHeader } from "../shared/layout/page-header";
-import { DailyRunControl } from "./daily-run-control";
-import type { useFindEmptyState } from "./find-empty-state";
-import { RescoreSavedJobs } from "./rescore-saved-jobs";
-import { SearchPanel } from "./search-panel";
-import type { useFindPreferences, useSourceView } from "./use-find-preferences";
-import type { useFindResults } from "./use-find-results";
+import { DailyRunControl } from "./daily/daily-run-control";
+import type { useFindEmptyState } from "./results/find-empty-state";
+import { RescoreSavedJobs } from "./fit/rescore-saved-jobs";
+import { SearchPanel } from "./search/search-panel";
+import type { useFindPreferences, useSourceView } from "./results/use-find-preferences";
+import type { useFindResults } from "./results/use-find-results";
 import type { useFindRoute } from "./use-find-route";
 import { TABS } from "./use-find-route";
 import type {
   useFindSearch,
   useFindSearchError,
   useSearchStartControls,
-} from "./use-find-search";
+} from "./search/use-find-search";
 import type { useFindTopActions } from "./use-find-top-actions";
 
 export function useFindHeader(input: {

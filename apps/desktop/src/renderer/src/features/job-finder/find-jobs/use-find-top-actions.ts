@@ -1,10 +1,10 @@
 import { type TriageStage } from "@nestor/contracts";
 import { useCallback } from "react";
 import { NO_SELECTION } from "../lists";
-import type { useFindPreferences, useSourceView } from "./use-find-preferences";
+import type { useFindPreferences, useSourceView } from "./results/use-find-preferences";
 import type { useFindRoute } from "./use-find-route";
-import type { useFindSearch } from "./use-find-search";
-import type { useFindSelection } from "./use-find-selection";
+import type { useFindSearch } from "./search/use-find-search";
+import type { useFindSelection } from "./results/use-find-selection";
 
 export function useFindTopActions(input: {
   route: ReturnType<typeof useFindRoute>;

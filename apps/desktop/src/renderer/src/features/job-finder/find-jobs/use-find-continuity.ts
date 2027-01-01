@@ -5,12 +5,12 @@ import type {
   useFindFloor,
   useFindPreferences,
   useSourceView,
-} from "./use-find-preferences";
-import { FLOOR_KEY, REVIEW_KEY } from "./use-find-preferences";
-import type { useFindResults } from "./use-find-results";
+} from "./results/use-find-preferences";
+import { FLOOR_KEY, REVIEW_KEY } from "./results/use-find-preferences";
+import type { useFindResults } from "./results/use-find-results";
 import type { useFindRoute } from "./use-find-route";
 import type { useFindScreenWidth } from "./use-find-screen-width";
-import type { useFindSelection } from "./use-find-selection";
+import type { useFindSelection } from "./results/use-find-selection";
 
 export function useFindContinuity(input: {
   route: ReturnType<typeof useFindRoute>;

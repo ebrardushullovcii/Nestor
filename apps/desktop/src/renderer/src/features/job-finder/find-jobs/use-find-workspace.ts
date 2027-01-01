@@ -1,28 +1,28 @@
-import { TRIAGE_ACTIONS } from "./triage-actions";
-import { useAutoOpenedJob, useTrackMissingJob } from "./use-find-active-job";
+import { TRIAGE_ACTIONS } from "./fit/triage-actions";
+import { useAutoOpenedJob, useTrackMissingJob } from "./detail/use-find-active-job";
 import {
   useAssistantFindContext,
   useAssistantFindView,
   useLinkedFindJob,
 } from "./use-find-assistant";
 import { useFindContinuity } from "./use-find-continuity";
-import { useFindKeys, useFindMoves } from "./use-find-moves";
+import { useFindKeys, useFindMoves } from "./results/use-find-moves";
 import {
   useFindFloor,
   useFindPreferences,
   useSourceView,
-} from "./use-find-preferences";
-import { useFindResults, usePrefetchAdjacentJobs } from "./use-find-results";
+} from "./results/use-find-preferences";
+import { useFindResults, usePrefetchAdjacentJobs } from "./results/use-find-results";
 import type { useFindRoute } from "./use-find-route";
 import { useFindScreenWidth } from "./use-find-screen-width";
 import {
   useFindSearch,
   useFindSearchError,
   useSearchStartControls,
-} from "./use-find-search";
-import { useFindSelection, useSelectionScope } from "./use-find-selection";
-import { useFindViewport } from "./use-find-viewport";
-import { usePrioritizedFit } from "./use-prioritized-fit";
+} from "./search/use-find-search";
+import { useFindSelection, useSelectionScope } from "./results/use-find-selection";
+import { useFindViewport } from "./results/use-find-viewport";
+import { usePrioritizedFit } from "./fit/use-prioritized-fit";
 
 export function useFindWorkspace(route: ReturnType<typeof useFindRoute>) {
   const preferences = useFindPreferences();
