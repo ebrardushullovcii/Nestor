@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { ContextType } from "react";
 import { UNSAFE_LocationContext as LocationContext } from "react-router-dom";
-import type { JobSiteYieldMetrics } from "@nestor/contracts";
+import type { JobSiteYieldMetrics, JobSite } from "@nestor/contracts";
 
 import {
   NO_SELECTION,
@@ -12,7 +12,6 @@ import {
   useListKeys,
   type ListSelection,
 } from "../../lists";
-import { useSiteDetail } from "../details/use-site-detail";
 
 import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 
@@ -155,4 +154,43 @@ export function useProfileSiteSelection({
     widespreadOutage,
     yieldBySiteId,
   };
+}
+
+function useSiteDetail(id: number | null) {
+  const [site, setSite] = useState<JobSite | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (id === null) {
+      setSite(null);
+      return;
+    }
+    let live = true;
+    const load = () => {
+      void window.nestor.jobs
+        .run("get_site", { id })
+        .then((next) => {
+          if (live) {
+            setSite(next);
+            setError(null);
+          }
+        })
+        .catch((reason: unknown) => {
+          if (live)
+            setError(
+              reason instanceof Error
+                ? reason.message
+                : "Could not load this site.",
+            );
+        });
+    };
+    load();
+    const unsubscribe = window.nestor.jobs.onChange((change) => {
+      if (change.cause === "sites") load();
+    });
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, [id]);
+  return { site: site?.id === id ? site : null, error };
 }
