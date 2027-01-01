@@ -1,7 +1,8 @@
 import { afterAll, afterEach, expect, test } from "vitest";
 import { filterMergedFitReadyJobIds } from "../job-store";
-import { markVerifiedOpen } from "../jobs/found/verified-open";
+
 import { openJobStore } from "../open-job-store";
+import { markVerifiedOpen } from "../jobs/found/found-job-refresh";
 
 const store = openJobStore(":memory:");
 const { sql } = store;
