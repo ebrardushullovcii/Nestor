@@ -1,5 +1,5 @@
 import type { JobStore } from "../../shared/store";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import { normalizeUrl } from "../../postings/urls";
 import { mergeRecordedUrls } from "./posting-outcome-evidence";
 import type {

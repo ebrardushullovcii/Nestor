@@ -1,10 +1,11 @@
 import { normalizeEmployerKey } from "@nestor/contracts";
 import { traceSafe } from "@nestor/core/run-trace";
 import type { JobStore } from "../../shared/store";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import { prepareFitEvidenceText, finishFitEvidenceText } from "./fit-evidence";
 import { readResumePostingResult } from "../../resumes/resume-row";
 import { type FitCompanyHistoryContext } from "./fit-company-history-context";
+
 export function readFitPostingHistory(
   store: JobStore,
   context: Pick<

@@ -2,13 +2,14 @@ import type { MutableFitHistory } from "./fit-company-history-context";
 import { normalizeEmployerKey } from "@nestor/contracts";
 import { applicationHistoryUrls } from "./application-history";
 import type { JobStore } from "../../shared/store";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import { compactFitEvidenceText } from "./fit-evidence";
 import { mergeRecordedUrls } from "../../sends/ledger/posting-outcome-evidence";
 import {
   type FitCompanyHistoryContext,
   parseFitOutcomeJson,
 } from "./fit-company-history-context";
+
 export function readFitApplicationAttempts(
   store: JobStore,
   context: Pick<

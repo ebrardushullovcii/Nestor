@@ -3,7 +3,7 @@ import {
   NeedsYouTaskSchema,
   type NeedsYouTask,
 } from "@nestor/contracts";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 
 export type Task = {
   ask_reason_json?: string | null;

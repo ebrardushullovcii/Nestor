@@ -1,4 +1,3 @@
-import { DAY_MS } from "../shared/day";
 import {
   TRACKER_FILTER_OF_LANE,
   type ApplicationLane,
@@ -8,6 +7,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 import { jobTextFilterSql } from "../jobs/list/job-text-query";
 import { APPLICATION_REASON_SQL, laneOfReasonSql } from "../status/status";
+import { DAY_MS } from "../shared/dates";
 
 /** A tracker status (alias `t`) that is not yet a sent stage. */
 export const UNSENT = "('applying', 'not_sent')";

@@ -7,7 +7,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 import type { JobStore } from "../shared/store";
 import { normalizeCost } from "./ai-usage-totals";
-import { DAY_MS } from "../shared/day";
+import { DAY_MS } from "../shared/dates";
 
 type SiteYieldRow = {
   siteId: number;

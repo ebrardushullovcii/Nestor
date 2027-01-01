@@ -5,7 +5,7 @@ import {
 } from "@nestor/contracts";
 import type { Statements } from "../../shared/statements";
 import { postingNumberLinks } from "../../postings/posting-numbers";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import { rolePrefix, roleRangeEnd } from "../../postings/employer-names";
 import { FIT_ELIGIBLE } from "../../fit/fit-rules";
 import { ROW_COLUMNS, type RowRecord, toRow } from "./job-list-row";

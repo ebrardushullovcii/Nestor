@@ -10,13 +10,12 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 import { countScheduleUpcoming } from "../jobs/list/job-stage-counts";
 import type { JobStore } from "../shared/store";
-import { toIso } from "../shared/to-iso";
+import { toIso, DAY_MS } from "../shared/dates";
 import {
   TRACKER_EVENT_COLUMNS,
   toStoredTrackerEvent as toEvent,
   type StoredEventRow as EventRecord,
 } from "./replies/stored-events";
-import { DAY_MS } from "../shared/day";
 
 /**
  * An active application (alias `t`) at the interview, assessment or offer

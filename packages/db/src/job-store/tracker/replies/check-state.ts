@@ -5,7 +5,7 @@ import type {
   TrackerEventAtPrecision,
 } from "@nestor/contracts";
 import type { JobStore } from "../../shared/store";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import { parseTimestamp } from "./reply-times";
 
 const DEFAULT_REPLY_CHECK_STATE: ReplyCheckState = {

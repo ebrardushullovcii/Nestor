@@ -1,7 +1,7 @@
 import type { MutableFitHistory } from "./fit-company-history-context";
 import { normalizeEmployerKey } from "@nestor/contracts";
 import type { JobStore } from "../../shared/store";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import { extractRecordedApplicationUrls } from "../../postings/recorded-urls";
 import {
   effectiveLedgerOutcomes,
@@ -15,6 +15,7 @@ import {
   type FitCompanyHistoryContext,
   parseFitOutcomeJson,
 } from "./fit-company-history-context";
+
 export function readFitLedgerHistory(
   store: JobStore,
   context: Pick<

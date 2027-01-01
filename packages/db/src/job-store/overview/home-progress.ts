@@ -1,4 +1,3 @@
-import { DAY_MS } from "../shared/day";
 import {
   HOME_RECENT_DAYS,
   JobFilterSchema,
@@ -15,6 +14,7 @@ import {
   shortlistStatusJoins,
 } from "../status/shortlist-status";
 import type { JobStore } from "../shared/store";
+import { DAY_MS } from "../shared/dates";
 
 type Sql = JobStore["sql"];
 // Times can come back as REAL, so each day is cast to a whole number.

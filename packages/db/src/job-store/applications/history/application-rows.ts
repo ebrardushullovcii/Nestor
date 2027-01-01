@@ -1,7 +1,7 @@
 import type { ApplicationRow, ApplicationApplyMode } from "@nestor/contracts";
 import { APPLICATION_AWAITS_APPROVAL } from "../../status/shortlist-status";
 import { applicationStatusFrom } from "../../status/status";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import {
   RECEIPT_CHECK_AT,
   RECEIPT_CHECK_PENDING,

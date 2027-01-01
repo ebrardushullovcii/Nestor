@@ -1,5 +1,5 @@
 import type { JobHideOwner, JobRow, JobStage } from "@nestor/contracts";
-import { toIso } from "../../shared/to-iso";
+import { toIso } from "../../shared/dates";
 import { fromWorkModeMask } from "./job-list-filter";
 
 export const ROW_COLUMNS = `j.id, j.stage, j.stage_at, j.stage_note, j.hide_owner, j.title, j.company, j.location,
