@@ -672,6 +672,14 @@ function copySyntheticBaseResume(dataDir) {
   return resumeFile;
 }
 
+/** NESTOR_AI_MODEL and its like, given on the command line for one run. */
+const modelsNamedForThisRun = () =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key, value]) => /^NESTOR_AI_(?:[A-Z]+_)*MODEL$/.test(key) && value,
+    ),
+  );
+
 export function buildLaunchEnv(
   appDir,
   dataDir,
@@ -693,7 +701,7 @@ export function buildLaunchEnv(
   }
 
   const aiEnv = liveAi
-    ? (aiEnvOverride ?? loadAiEnv().loaded)
+    ? (aiEnvOverride ?? { ...loadAiEnv().loaded, ...modelsNamedForThisRun() })
     : (modelEnv ?? {});
   const allowAiHosts = liveAi ? extractAllowedAiHosts(aiEnv) : [];
 
