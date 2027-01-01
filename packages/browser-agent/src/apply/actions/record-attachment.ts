@@ -1,11 +1,9 @@
+import { trackUpload } from "../timing/apply-clock";
 import { screenKey } from "../form-replay";
 import {
-  buildSameNameReplacementBaseline,
-  buildTrackedAttemptedAttachment,
-  clearSupersededAttachmentsOnUpload,
   currentUploadControl,
   describeUnconfirmedUploadResult,
-} from "../attachment-retention";
+} from "../attachments/attachment-facts";
 import { buildAuxiliaryAttachmentReceiptMeta } from "../auxiliary-tab-attachments";
 import { supersedeAuxiliarySlotOnUpload } from "../auxiliary-tab-handoff";
 import { countPositiveNonEditableFileMentionsBySurface } from "../form-facts";
@@ -20,6 +18,11 @@ import {
   auxiliaryPrivacy,
 } from "../tabs/helper-tabs";
 import { observe } from "../page/observe";
+import { buildTrackedAttemptedAttachment } from "../attachments/tracked-attachment";
+import {
+  buildSameNameReplacementBaseline,
+  clearSupersededAttachmentsOnUpload,
+} from "../attachments/replaced-uploads";
 
 /** Remember an attached file, and tell the model whether the page shows it. */
 export function recordAttachment(
@@ -99,7 +102,7 @@ export function recordAttachment(
     ...(entryOrigin ? { origin: entryOrigin } : {}),
   };
   run.attachments.push(entry);
-  run.awaitingConfirmation.set(entry, run.timingRecord.trackUpload());
+  run.awaitingConfirmation.set(entry, trackUpload(run.timingRecord));
   const screen = screenKey(before);
   const dropzoneTarget =
     !control && "ref" in proposal

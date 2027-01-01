@@ -1,5 +1,5 @@
 import { redactVerificationData } from "@nestor/core/run-trace";
-import { serializeProgressUploadedFiles } from "../attachment-retention";
+import { serializeProgressUploadedFiles } from "../attachments/attachment-facts";
 import { buildAuxiliaryHandoffProgress } from "../auxiliary-tab-handoff";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";

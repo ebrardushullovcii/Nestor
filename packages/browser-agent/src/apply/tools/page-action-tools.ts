@@ -1,3 +1,9 @@
+import { noteChallengeScreenshot } from "../attempts/note-challenge";
+import {
+  noteStallScreenshot,
+  noteStallPointer,
+  noteStallKeyboard,
+} from "../attempts/note-stall-input";
 import { type AgentLoopTool } from "@nestor/agent-runtime";
 import { describeBrowserError } from "@nestor/contracts";
 import { createVisualPageTools } from "../../visual-page-tools";
@@ -12,6 +18,7 @@ import { describeView } from "../page/describe-view";
 import { runProposal } from "../actions/run-proposal";
 import { storeContextPart } from "../run/run-records";
 import { readPage } from "../page/observe";
+import { noteChallengePointer } from "../attempts/note-challenge-press";
 
 /** The tools that read and change the page, one step at a time. */
 export function createPageActionTools(
@@ -26,13 +33,15 @@ export function createPageActionTools(
     {
       onScreenshot: (input, image) => {
         if (isTrackedFormPage(run, run.page)) {
-          run.challengeAttempts.recordScreenshot(
+          noteChallengeScreenshot(
+            run.challengeAttempts,
             tabScreenKey(run, run.page),
             run.page,
             input.frame,
             image,
           );
-          run.interactionLoops.recordScreenshot(
+          noteStallScreenshot(
+            run.interactionLoops,
             tabScreenKey(run, run.page),
             run.page,
             input.frame,
@@ -44,14 +53,16 @@ export function createPageActionTools(
         const before = visualBefore ?? after;
         if (result.ok) recordInteractionWrites(run, before, after);
         if (isTrackedFormPage(run, before)) {
-          run.challengeAttempts.recordPointer(
+          noteChallengePointer(
+            run.challengeAttempts,
             tabScreenKey(run, before),
             tabScreenKey(run, after),
             input,
             result,
             isTrackedFormPage(run, after) ? after : null,
           );
-          run.interactionLoops.recordPointer(
+          noteStallPointer(
+            run.interactionLoops,
             tabScreenKey(run, before),
             tabScreenKey(run, after),
             before,
@@ -101,7 +112,8 @@ export function createPageActionTools(
               definition.function.name === "press_key") &&
             isTrackedFormPage(run, beforeTool)
           ) {
-            run.interactionLoops.recordKeyboard(
+            noteStallKeyboard(
+              run.interactionLoops,
               tabScreenKey(run, beforeTool),
               run.page
                 ? tabScreenKey(run, run.page)

@@ -1,5 +1,10 @@
+import {
+  noteChallengeRejection,
+  noteChallengeWait,
+} from "../attempts/note-challenge";
+import { noteStallWait } from "../attempts/note-stall-input";
 import { screenKey } from "../form-replay";
-import { currentUploadControl } from "../attachment-retention";
+import { currentUploadControl } from "../attachments/attachment-facts";
 import { observedAttachmentLifecycle } from "../form-facts";
 import { type ApplyExecutionOutcome, questionPrompt } from "../policy-executor";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
@@ -11,6 +16,14 @@ import {
   isTrackedFormPage,
 } from "../tabs/helper-tabs";
 import { note } from "../run/run-records";
+import { forgetChallengeViewport } from "../attempts/challenge-state";
+import { forgetStallViewport } from "../attempts/stall-state";
+import {
+  noteStallSubmitRefusal,
+  noteStallClick,
+  noteStallControl,
+} from "../attempts/note-stall-press";
+import { noteChallengeClick } from "../attempts/note-challenge-press";
 
 /** A send the page refused counts towards the same-screen attempts. */
 export function noteRefusedSubmit(
@@ -50,7 +63,7 @@ export function noteRefusedSubmit(
       ...before.clickables,
       ...before.links,
     ].find((entry) => entry.ref === proposal.ref);
-    run.interactionLoops.recordSubmitRefusal({
+    noteStallSubmitRefusal(run.interactionLoops, {
       screen: tabScreenKey(run, before),
       before,
       after: isTrackedFormPage(run, outcome.observation)
@@ -216,7 +229,8 @@ export function recordClickAttempt(
     ...before.links,
     ...before.clickables,
   ].find((entry) => entry.ref === proposal.ref);
-  run.challengeAttempts.recordClick(
+  noteChallengeClick(
+    run.challengeAttempts,
     tabScreenKey(run, before),
     tabScreenKey(run, outcome.observation),
     before,
@@ -233,7 +247,7 @@ export function recordClickAttempt(
       reason: outcome.kind === "refused" ? outcome.reason : undefined,
     },
   );
-  run.interactionLoops.recordClick({
+  noteStallClick(run.interactionLoops, {
     beforeScreen: tabScreenKey(run, before),
     afterScreen: tabScreenKey(run, outcome.observation),
     before,
@@ -247,7 +261,7 @@ export function recordClickAttempt(
     clickFacts: outcome.clickFacts,
   });
   if (outcome.kind === "refused") {
-    run.interactionLoops.recordSubmitRefusal({
+    noteStallSubmitRefusal(run.interactionLoops, {
       screen: tabScreenKey(run, before),
       before,
       after: isTrackedFormPage(run, outcome.observation)
@@ -260,7 +274,7 @@ export function recordClickAttempt(
       reason: outcome.reason,
     });
   } else if (outcome.clickFacts?.requestsAfterClick?.length) {
-    run.challengeAttempts.recordSubmitRejection({
+    noteChallengeRejection(run.challengeAttempts, {
       screen: tabScreenKey(run, before),
       before,
       after: isTrackedFormPage(run, outcome.observation)
@@ -327,7 +341,7 @@ export function recordOtherAttempt(
     const targetControl = before.controls.find(
       (control) => control.ref === proposal.ref,
     );
-    run.interactionLoops.recordControlAttempt({
+    noteStallControl(run.interactionLoops, {
       beforeScreen: tabScreenKey(run, before),
       afterScreen: tabScreenKey(run, outcome.observation),
       tool: proposal.tool,
@@ -346,21 +360,23 @@ export function recordOtherAttempt(
     outcome.kind === "moved" &&
     isTrackedFormPage(run, before)
   ) {
-    run.challengeAttempts.invalidateViewport(tabScreenKey(run, before));
-    run.interactionLoops.invalidateViewport(tabScreenKey(run, before));
+    forgetChallengeViewport(run.challengeAttempts, tabScreenKey(run, before));
+    forgetStallViewport(run.interactionLoops, tabScreenKey(run, before));
   }
   if (
     proposal.tool === "wait" &&
     outcome.kind === "moved" &&
     isTrackedFormPage(run, before)
   ) {
-    run.challengeAttempts.recordWait(
+    noteChallengeWait(
+      run.challengeAttempts,
       tabScreenKey(run, before),
       tabScreenKey(run, outcome.observation),
       proposal.milliseconds,
       isTrackedFormPage(run, outcome.observation) ? outcome.observation : null,
     );
-    run.interactionLoops.recordWaitOrObserve(
+    noteStallWait(
+      run.interactionLoops,
       tabScreenKey(run, before),
       tabScreenKey(run, outcome.observation),
       "wait",
@@ -373,7 +389,8 @@ export function recordOtherAttempt(
     outcome.kind === "observed" &&
     isTrackedFormPage(run, before)
   ) {
-    run.interactionLoops.recordWaitOrObserve(
+    noteStallWait(
+      run.interactionLoops,
       tabScreenKey(run, before),
       tabScreenKey(run, outcome.observation),
       "observe",

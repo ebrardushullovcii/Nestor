@@ -1,3 +1,4 @@
+import { recordFullView } from "./view-history";
 import { formatApplyObservationView } from "../apply-prompts";
 import { observedFormUrl, type ApplyConversation } from "./apply-conversation";
 import { restartAnswerUpdates } from "./saved-answer-updates";
@@ -42,7 +43,8 @@ export function restoreAfterCompaction(chat: ApplyConversation) {
   restartAnswerUpdates(chat);
   // The earlier delta bases may now live in read_context_history.
   const restoredView = run.lastView
-    ? run.views.recordFullView(
+    ? recordFullView(
+        run.views,
         formatApplyObservationView(run.lastView),
         run.page,
         run.lastView,

@@ -1,10 +1,6 @@
 import { safePageUrl } from "../send-page-evidence";
 import { redactVerificationText } from "@nestor/core/run-trace";
 import { aggregateSendOutcome } from "../send-outcome-state";
-import {
-  clearDeferredPostSendInvalidations,
-  flushDeferredPostSendInvalidations,
-} from "../attachment-retention";
 import { evictAuxiliaryTabAttachments } from "../auxiliary-tab-attachments";
 import type { ApplyRun } from "../run/apply-run";
 import { auxiliaryTab } from "../tabs/helper-tabs";
@@ -15,6 +11,13 @@ import {
 } from "./verification-form";
 import { saveProgress } from "../page/save-progress";
 import { reconcileReview } from "../form-state/review-answers";
+import { clearChallenges } from "../attempts/challenge-state";
+import { clearStalls } from "../attempts/stall-state";
+import { noteFailedSend } from "../attempts/note-stall-press";
+import {
+  clearDeferredPostSendInvalidations,
+  flushDeferredPostSendInvalidations,
+} from "../attachments/upload-invalidations";
 
 export function updateSendOutcome(
   run: ApplyRun,
@@ -48,8 +51,8 @@ export function updateSendOutcome(
   }
   if (outcome === "confirmed") {
     run.failedSends.delete(id);
-    run.challengeAttempts.clear();
-    run.interactionLoops.clear();
+    clearChallenges(run.challengeAttempts);
+    clearStalls(run.interactionLoops);
     clearDeferredPostSendInvalidations({
       attemptedAttachments: run.attemptedAttachments,
     });
@@ -80,7 +83,7 @@ export function updateSendOutcome(
     }
   }
   if (outcome === "failed") {
-    run.interactionLoops.recordFailedSendOutcome({
+    noteFailedSend(run.interactionLoops, {
       sendCallId: id,
       formUrl: run.pressedSends.get(id)?.url ?? run.primaryObservation?.url,
       currentUrl: run.primaryObservation?.url,

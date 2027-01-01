@@ -1,3 +1,6 @@
+import { setObservationChars, setTimedPage } from "../timing/apply-clock";
+import { noteChallengeObservation } from "../attempts/note-challenge";
+import { noteStallObservation } from "../attempts/note-stall-input";
 import { safePageUrl } from "../send-page-evidence";
 import {
   setAuxiliaryVerificationTraceOmitted,
@@ -126,8 +129,12 @@ export function observe(
   run.page = next;
   run.pageObservationFresh = true;
   if (isTrackedFormPage(run, next)) {
-    run.challengeAttempts.recordObservation(tabScreenKey(run, next), next);
-    run.interactionLoops.recordObservation(tabScreenKey(run, next), next);
+    noteChallengeObservation(
+      run.challengeAttempts,
+      tabScreenKey(run, next),
+      next,
+    );
+    noteStallObservation(run.interactionLoops, tabScreenKey(run, next), next);
   }
   if (activeAuxiliary) {
     if (run.sendingAuxiliaryTab?.tabId !== activeAuxiliary.id) {
@@ -250,8 +257,8 @@ export function observe(
   run.occurrences.observe(next);
   run.receipts.observe(next);
   reconcileReview(run, next);
-  run.timingRecord.setObservationChars(describeObservation(next).length);
-  run.timingRecord.setPage(next);
+  setObservationChars(run.timingRecord, describeObservation(next).length);
+  setTimedPage(run.timingRecord, next);
   // The press itself records the read right after it (afterSend).
   if (!afterSend) saveOpenSendPages(run, next);
 }

@@ -1,4 +1,9 @@
 import {
+  shouldRefreshDeltaChain,
+  recordFullView,
+  recordDeltaView,
+} from "../conversation/view-history";
+import {
   applyObservationView,
   formatApplyObservationView,
 } from "../apply-prompts";
@@ -47,16 +52,18 @@ export function describeView(
     full ||
     !previous ||
     view.pageKey !== previous.pageKey ||
-    (run.appendOnlyHistory && run.views.shouldRefreshDeltaChain());
+    (run.appendOnlyHistory && shouldRefreshDeltaChain(run.views));
   run.lastView = view;
   if (!run.appendOnlyHistory || needsFullRefresh) {
-    return run.views.recordFullView(
+    return recordFullView(
+      run.views,
       formatApplyObservationView(view),
       page,
       view,
     );
   }
-  return run.views.recordDeltaView(
+  return recordDeltaView(
+    run.views,
     formatApplyObservationView(view, previous),
     page,
     view,

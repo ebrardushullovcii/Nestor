@@ -1,3 +1,4 @@
+import { onEntriesNotAttempted } from "../timing/apply-clock";
 import type { AgentLoopToolOutcome } from "@nestor/agent-runtime";
 import { describeBrowserError } from "@nestor/contracts";
 import { traceOurs } from "@nestor/core/run-trace";
@@ -47,7 +48,7 @@ export async function fillEntry(
     batch.lines.push(
       `${index + 1}. click ${request.thenContinue}: not attempted. Continue not pressed: ${nameEntries(batch.failedEntries)} failed.`,
     );
-    run.timingRecord.onEntriesNotAttempted(1);
+    onEntriesNotAttempted(run.timingRecord, 1);
     return null;
   }
   const plannedRef = "ref" in step ? step.ref : undefined;

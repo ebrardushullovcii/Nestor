@@ -7,18 +7,13 @@ import type {
   SubmissionFieldAction,
 } from "@nestor/contracts";
 import { withReasoningTask, type LLMClient } from "../../agent/contracts";
-import { createApplyViewCompactionTracker } from "../apply-view-compaction";
-import { createApplyTiming } from "../apply-timing";
+import { createApplyViewCompactionTracker } from "../conversation/view-history";
+import { createApplyTiming } from "../timing/apply-clock";
 import { createVerificationLookupTrace } from "../apply-access-trace";
 import { createApplyModelActivity } from "../model-activity";
 import { buildCanonicalProfileIdentity } from "../send-outcome-state";
 import type { ApplyObservationView } from "../apply-prompts";
 import { createPrimaryUploadObservationTracker } from "../attachment-receipt";
-import type {
-  LiveUploadStatus,
-  RetainedAttachmentSeen,
-  TrackedAttemptedAttachment,
-} from "../attachment-retention";
 import type {
   AuxiliaryTabFormState,
   OwnBrowserAuxiliaryHandoffSnapshot,
@@ -32,8 +27,6 @@ import type {
   PrimaryOutOfBandPrePress,
   PrimarySendSnapshot,
 } from "../pre-action-snapshots";
-import { createChallengeAttemptLedger } from "../challenge-attempts";
-import { createInteractionLoopLedger } from "../stall-attempts";
 import { createFieldWriteLedger } from "../field-write-changes";
 import { createApplyGuardState } from "../policy-executor";
 import { createQuestionOccurrences } from "../question-occurrences";
@@ -53,6 +46,14 @@ import type {
 import { createRunConfig } from "./run-config";
 import { isPrivateReviewValue } from "../form-state/review-answers";
 import { auxiliaryTab } from "../tabs/helper-tabs";
+import { createChallengeAttemptLedger } from "../attempts/challenge-state";
+import { createInteractionLoopLedger } from "../attempts/stall-state";
+import { timedHands, timedModel } from "../timing/timed-calls";
+import type {
+  LiveUploadStatus,
+  RetainedAttachmentSeen,
+  TrackedAttemptedAttachment,
+} from "../attachments/tracked-attachment";
 
 /** What one application was started with. */
 class ApplyRunStart {
@@ -83,12 +84,12 @@ export class ApplyRun extends ApplyRunStart {
 
   latestSelectResult: ApplyWriteResult | null = null;
 
-  readonly hands = this.timingRecord.hands(this.input.hands);
+  readonly hands = timedHands(this.timingRecord, this.input.hands);
 
   readonly config = createRunConfig(this);
 
   readonly modelActivity = createApplyModelActivity(
-    this.timingRecord.model(withReasoningTask(this.client, "apply")),
+    timedModel(this.timingRecord, withReasoningTask(this.client, "apply")),
   );
 
   readonly guardState = createApplyGuardState();

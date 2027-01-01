@@ -1,4 +1,3 @@
-import type { TrackedAttemptedAttachment } from "../attachment-retention";
 import { isSameAuxiliaryApplicationRoute } from "../auxiliary-tab-attachments";
 import type {
   AuxiliaryTabFormState,
@@ -8,6 +7,7 @@ import { trackedFrameOrigin } from "../employer-auxiliary-send";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
+import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
 
 /** Drop the answers and files that belong to another form than the one being sent. */
 export function keepOnlySentForm(

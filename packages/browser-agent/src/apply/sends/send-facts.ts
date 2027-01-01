@@ -1,6 +1,6 @@
 import { safePageUrl } from "../send-page-evidence";
 import { screenKey } from "../form-replay";
-import { buildAttachmentStateFact } from "../attachment-retention";
+import { buildAttachmentStateFact } from "../attachments/attachment-facts";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
 import {
@@ -14,6 +14,8 @@ import {
   isSendControl,
   observedVerificationForm,
 } from "./verification-form";
+import { challengeFact } from "../attempts/challenge-state";
+import { stallFact } from "../attempts/stall-fact";
 
 export function unresolvedSendsFact(run: ApplyRun): string {
   const open = [...run.pressedSends].filter(
@@ -205,8 +207,12 @@ export function actionLineageFact(run: ApplyRun): string {
     summary,
     attachmentFact,
     currentWriteScreen ? run.fieldWrites.fact(currentWriteScreen) : "",
-    currentWriteScreen ? run.challengeAttempts.fact(currentWriteScreen) : "",
-    currentWriteScreen ? run.interactionLoops.fact(currentWriteScreen) : "",
+    currentWriteScreen
+      ? challengeFact(run.challengeAttempts, currentWriteScreen)
+      : "",
+    currentWriteScreen
+      ? stallFact(run.interactionLoops, currentWriteScreen)
+      : "",
     ...[...run.failedSends.keys()].map((id) => failedSendFact(run, id)),
     ...(uploads
       ? [

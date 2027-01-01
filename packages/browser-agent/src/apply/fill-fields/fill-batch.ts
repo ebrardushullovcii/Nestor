@@ -1,3 +1,4 @@
+import { onEntriesNotAttempted } from "../timing/apply-clock";
 import type {
   AgentLoopToolContext,
   AgentLoopToolOutcome,
@@ -92,7 +93,7 @@ export function entriesNotAttempted(
       (entry, index) =>
         `${from + index + 1}. ${entry.tool}${"ref" in entry ? ` ${entry.ref}` : ""}: not attempted (${reason}).`,
     );
-  batch.run.timingRecord.onEntriesNotAttempted(skipped.length);
+  onEntriesNotAttempted(batch.run.timingRecord, skipped.length);
   return skipped;
 }
 

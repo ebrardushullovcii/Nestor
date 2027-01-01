@@ -1,10 +1,11 @@
+import { onToolTiming, onTurnEvent } from "../timing/apply-clock";
 import { runAgentLoop } from "@nestor/agent-runtime";
 import { verificationIsPrivate } from "@nestor/core/run-trace";
 import {
   createApplySystemPrompt,
   createApplyTaskPrompt,
 } from "../apply-prompts";
-import { APPLY_SUPERSEDED_CONTENT_BATCH_CHARS } from "../apply-view-compaction";
+import { APPLY_SUPERSEDED_CONTENT_BATCH_CHARS } from "./view-history";
 import { applicationResumeFactsMessage } from "../model-facts";
 import { describeView } from "../page/describe-view";
 import type { ApplyRun } from "../run/apply-run";
@@ -19,6 +20,7 @@ import { runApplyTool } from "./run-tool";
 import { APPLY_MODEL_IDLE_TIMEOUT_MS } from "../run/run-config";
 import { readPage } from "../page/observe";
 import { describeDocuments } from "../attachments/run-attachments";
+import { supersededContent } from "./superseded-content";
 
 function describeIdle(ms: number): string {
   const minutes = ms / 60_000;
@@ -79,14 +81,14 @@ export async function runApplyConversation(
         `The application page stopped responding in Nestor's browser: a step made no progress for ${describeIdle(idleMs)}, and the page could not be read afterwards either`,
     },
     retainCompactedHistory: true,
-    supersededContent: (messages) => run.views.supersededContent(messages),
+    supersededContent: (messages) => supersededContent(run.views, messages),
     supersededContentAppendOnlyBatchChars: APPLY_SUPERSEDED_CONTENT_BATCH_CHARS,
     onHistoryCompacted: () => restoreAfterCompaction(chat),
     compactionMaxChars: Math.floor(
       (run.input.modelContextWindowTokens ?? 64000) * 3.6 * 0.8,
     ),
-    onToolTiming: run.timingRecord.onToolTiming,
-    onTurnEvent: run.timingRecord.onTurnEvent,
+    onToolTiming: (timing) => onToolTiming(run.timingRecord, timing),
+    onTurnEvent: (event) => onTurnEvent(run.timingRecord, event),
     ...(run.input.onProgress
       ? {
           onStep: (progress) =>

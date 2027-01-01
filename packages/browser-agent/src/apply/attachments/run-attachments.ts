@@ -1,11 +1,7 @@
+import { reconcileTrackedAttachments } from "./reconcile-attachments";
 import { safePageUrl } from "../send-page-evidence";
 import { screenKey } from "../form-replay";
-import {
-  headingSignatureOf,
-  reconcileTrackedAttachments,
-  sanitizeUploadPageUrl,
-  seedPriorUploadReceipts,
-} from "../attachment-retention";
+import { sanitizeUploadPageUrl } from "./attachment-facts";
 import {
   collectPreservedVerificationFieldKeys,
   scopeConflictsWithPress,
@@ -23,6 +19,8 @@ import {
 } from "../sends/verification-form";
 import { serializeApplicationData } from "../application-facts";
 import { isCoverLetterControl } from "../cover-letter";
+import { headingSignatureOf } from "./tracked-attachment";
+import { seedPriorUploadReceipts } from "./prior-uploads";
 
 export function seedRetainedAttachments(
   run: ApplyRun,

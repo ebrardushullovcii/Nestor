@@ -5,7 +5,6 @@ import {
   buildAttachmentReceipt,
   hasObservedFileInputForObservation,
 } from "./attachment-receipt";
-import type { TrackedAttemptedAttachment } from "./attachment-retention";
 import {
   promoteAuxiliaryAttachmentForEmployer,
   type AuxiliaryTabFormState,
@@ -20,6 +19,7 @@ import type {
   ApplyFormControl,
   ApplyFormObservation,
 } from "./types";
+import type { TrackedAttemptedAttachment } from "./attachments/tracked-attachment";
 
 export interface EmployerAuxiliarySendSnapshot {
   tabId: string;

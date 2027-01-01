@@ -1,3 +1,4 @@
+import { onProposalStart, onProposalOutcome } from "../timing/apply-clock";
 import { randomUUID } from "node:crypto";
 import type { AgentLoopToolOutcome } from "@nestor/agent-runtime";
 import { applyStepShape } from "../apply-prompts";
@@ -85,7 +86,7 @@ export async function runProposal(
   run.latestSelectResult = null;
   // Single tool calls and fill_fields entries both run here, so the
   // per-request counters are kept in this one place.
-  run.timingRecord.onProposalStart(proposal);
+  onProposalStart(run.timingRecord, proposal);
   run.pageObservationFresh = false;
   const outcome = await executeApplyProposal(proposal, before.signature, {
     config:
@@ -106,7 +107,7 @@ export async function runProposal(
       return id;
     },
   });
-  run.timingRecord.onProposalOutcome(proposal, before, outcome);
+  onProposalOutcome(run.timingRecord, proposal, before, outcome);
   if (outcome.kind === "finished") {
     await readHandedOptions(run, outcome.forPerson);
     const result = finish(

@@ -1,3 +1,4 @@
+import { timingSnapshot } from "./timing/apply-clock";
 import {
   withVerificationPrivacy,
   redactVerificationData,
@@ -7,7 +8,6 @@ import { traceApplyVault } from "./apply-access-trace";
 import { collectObservedEmployerUrls } from "./auxiliary-tab-handoff";
 import type { ApplyAgentConfig, ApplyAgentResult } from "./types";
 import { ApplyRun } from "./run/apply-run";
-
 import { createApplyTools } from "./tools/create-apply-tools";
 import { runApplyConversation } from "./conversation/run-conversation";
 import { buildApplyResult } from "./result/build-result";
@@ -58,7 +58,7 @@ async function runApplyAgentPrivate(
     } finally {
       run.contextParts.dispose();
       run.abort.abort();
-      run.input.onTiming?.(run.timingRecord.snapshot());
+      run.input.onTiming?.(timingSnapshot(run.timingRecord));
     }
   }
 }

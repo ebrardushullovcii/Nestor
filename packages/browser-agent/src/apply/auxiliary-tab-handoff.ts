@@ -15,7 +15,6 @@ import {
   sanitizeUploadPageUrl,
 } from "./auxiliary-tab-attachments";
 import { screenKey } from "./form-replay";
-import type { TrackedAttemptedAttachment } from "./attachment-retention";
 import { questionPrompt } from "./policy-executor";
 import { questionLabel } from "./question-text";
 import {
@@ -28,6 +27,7 @@ import type {
   ApplyFormControl,
   ApplyFormObservation,
 } from "./types";
+import type { TrackedAttemptedAttachment } from "./attachments/tracked-attachment";
 
 const SESSION_SUBSTEP_PATH_RE =
   /\/apply\/(?:cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm|verify|submit|step(?:[-_/]?\d+)?)(?:\/|$)|\/verify\/?$/iu;

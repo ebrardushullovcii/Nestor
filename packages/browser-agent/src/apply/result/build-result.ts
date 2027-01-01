@@ -1,3 +1,4 @@
+import { timingSnapshot } from "../timing/apply-clock";
 import {
   traceEvent,
   redactVerificationText,
@@ -219,8 +220,8 @@ export async function buildApplyResult(
     pauses: sanitizedPauses,
     notes: sanitizedNotes,
     timeline: sanitizedTimeline,
-    modelTurns: run.timingRecord.snapshot().modelTurns,
-    timing: run.timingRecord.snapshot(),
+    modelTurns: timingSnapshot(run.timingRecord).modelTurns,
+    timing: timingSnapshot(run.timingRecord),
     readyToSend:
       outcome === "skipped" ||
       outcome === "declined" ||

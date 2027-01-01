@@ -1,3 +1,4 @@
+import { noteChallengeRejection } from "../attempts/note-challenge";
 import {
   traceApplyLifecycle,
   sanitizeRecordedUrl,
@@ -23,6 +24,7 @@ import {
 } from "../tabs/helper-tabs";
 import { currentScreenResets } from "../attachments/run-attachments";
 import { updateSendOutcome } from "./update-outcome";
+import { noteStallSubmit } from "../attempts/note-stall-press";
 
 /** Keep what was sent, on which page and with what result. */
 export function rememberPress(
@@ -306,7 +308,7 @@ export function recordSubmitAttempt(
 ) {
   const { prePress, afterPress, decision, formOrigin, receipt, pressFacts } =
     input;
-  run.interactionLoops.recordSubmitAttempt({
+  noteStallSubmit(run.interactionLoops, {
     beforeScreen: tabScreenKey(run, prePress),
     afterScreen: afterPress
       ? tabScreenKey(run, afterPress)
@@ -322,7 +324,7 @@ export function recordSubmitAttempt(
     sendControlPresent: pressFacts?.sendControlPresent ?? undefined,
     browserPressIssued: true,
   });
-  run.challengeAttempts.recordSubmitRejection({
+  noteChallengeRejection(run.challengeAttempts, {
     screen: tabScreenKey(run, prePress),
     before: prePress,
     after: isTrackedFormPage(run, afterPress) ? afterPress : null,

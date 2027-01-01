@@ -1,5 +1,4 @@
 import { safePageUrl } from "../send-page-evidence";
-import { flushDeferredPostSendInvalidations } from "../attachment-retention";
 import { carryForwardPostVerificationAttachments } from "../post-verification-attachments";
 import {
   reconcileReviewFormBucket,
@@ -22,6 +21,7 @@ import {
 } from "../form-state/field-keys";
 import { reconcileAttachments } from "../attachments/run-attachments";
 import { saveProgress } from "../page/save-progress";
+import { flushDeferredPostSendInvalidations } from "../attachments/upload-invalidations";
 
 /** Bring what is remembered about the form up to date before a new press. */
 export function settleFormBeforeSend(

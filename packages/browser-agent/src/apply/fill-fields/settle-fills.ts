@@ -13,6 +13,7 @@ import {
   type PendingFill,
 } from "./fill-batch";
 import { readPage } from "../page/observe";
+import { noteStallControl } from "../attempts/note-stall-press";
 
 const isReadable = (readability: ApplyFormControl["valueReadability"]) =>
   readability !== "opaque" && readability !== "unreadable";
@@ -58,7 +59,7 @@ function settleFill(
       ? `The picker did not keep "${fill.proposal.option}" selected.`
       : undefined;
   if (isTrackedFormPage(run, fill.before)) {
-    run.interactionLoops.recordControlAttempt({
+    noteStallControl(run.interactionLoops, {
       beforeScreen: tabScreenKey(run, fill.before),
       afterScreen: tabScreenKey(run, fresh),
       tool: fill.proposal.tool,

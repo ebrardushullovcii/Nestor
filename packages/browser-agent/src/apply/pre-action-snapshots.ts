@@ -1,7 +1,6 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { buildAttachmentReceipt } from "./attachment-receipt";
-import type { TrackedAttemptedAttachment } from "./attachment-retention";
 import { isSameAuxiliaryApplicationRoute } from "./auxiliary-tab-attachments";
 import type { AuxiliaryTabFormState } from "./auxiliary-tab-handoff";
 import {
@@ -20,6 +19,7 @@ import type {
   ApplyFormObservation,
   ApplyPrePressSnapshot,
 } from "./types";
+import type { TrackedAttemptedAttachment } from "./attachments/tracked-attachment";
 
 export interface PrimarySendSnapshot {
   finalUrl: string | null;
