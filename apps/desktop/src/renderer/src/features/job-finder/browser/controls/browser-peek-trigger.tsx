@@ -4,13 +4,13 @@ import { type DesktopBrowserState } from "@nestor/contracts";
 import {
   JOB_FINDER_BROWSER_LABEL,
   OPEN_JOB_FINDER_BROWSER_ACTION,
-} from "../shared/navigation/job-finder-browser-handoff-copy";
+} from "../../shared/navigation/job-finder-browser-handoff-copy";
 
-import { HEADER_ATTENTION_BADGE_STYLE } from "../shared/tools/header-tool-count";
+import { HEADER_ATTENTION_BADGE_STYLE } from "../../shared/tools/header-tool-count";
 
-import type { BrowserCommand, BrowserStatus } from "./browser-peek-state";
+import type { BrowserCommand, BrowserStatus } from "../browser-peek-state";
 
-import type { BrowserBridge, BrowserPeekRefs } from "./browser-peek-types";
+import type { BrowserBridge, BrowserPeekRefs } from "../browser-peek-types";
 
 import { BrowserGlyph } from "./browser-glyph";
 

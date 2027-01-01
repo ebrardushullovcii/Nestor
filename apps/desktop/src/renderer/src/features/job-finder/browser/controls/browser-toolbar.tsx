@@ -19,17 +19,17 @@ import {
 } from "lucide-react";
 import { type DesktopBrowserState } from "@nestor/contracts";
 
-import { ActionMenu, type MenuAction } from "../shared/tools/action-menu";
+import { ActionMenu, type MenuAction } from "../../shared/tools/action-menu";
 
 import type {
   BrowserCommand,
   BrowserTab,
   BrowserStatus,
-} from "./browser-peek-state";
+} from "../browser-peek-state";
 import type { useBrowserAddress } from "./use-browser-address";
 
-import type { useBrowserJobCapture } from "./use-browser-job-capture";
-import type { BrowserPeekRefs } from "./browser-peek-types";
+import type { useBrowserJobCapture } from "../use-browser-job-capture";
+import type { BrowserPeekRefs } from "../browser-peek-types";
 import type { Dispatch, SetStateAction } from "react";
 
 type BrowserMenuProps = {

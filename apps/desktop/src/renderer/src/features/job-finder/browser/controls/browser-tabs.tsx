@@ -1,9 +1,9 @@
 import { LoaderCircle, Plus, X } from "lucide-react";
 import { type DesktopBrowserState } from "@nestor/contracts";
 
-import { SiteIcon } from "../job-sites/site-list/site-icon";
+import { SiteIcon } from "../../job-sites/site-list/site-icon";
 
-import type { BrowserCommand, BrowserTab } from "./browser-peek-state";
+import type { BrowserCommand, BrowserTab } from "../browser-peek-state";
 
 function tabLabel(tab: DesktopBrowserState["tabs"][number]): string {
   return tab.checkingSite ? `Checking ${tab.checkingSite}` : tab.title;

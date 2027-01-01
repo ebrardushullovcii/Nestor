@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { resolveBrowserAddress } from "@nestor/contracts";
 
-import type { BrowserPeekRefs } from "./browser-peek-types";
-import type { BrowserCommand, BrowserTab } from "./browser-peek-state";
+import type { BrowserPeekRefs } from "../browser-peek-types";
+import type { BrowserCommand, BrowserTab } from "../browser-peek-state";
 import type { FormEvent } from "react";
 
 export function useBrowserAddress({

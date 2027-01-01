@@ -11,11 +11,11 @@ import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-ov
 import { currentWorkItem, useWorkThrough } from "../shared/notices/work-through";
 import "./browser-peek.css";
 
-import { BrowserPasswordOffer } from "./browser-passwords";
+import { BrowserPasswordOffer } from "./account/browser-passwords";
 
-import { BrowserPeekTrigger } from "./browser-peek-trigger";
-import { BrowserToolbar } from "./browser-toolbar";
-import { BrowserTabs } from "./browser-tabs";
+import { BrowserPeekTrigger } from "./controls/browser-peek-trigger";
+import { BrowserToolbar } from "./controls/browser-toolbar";
+import { BrowserTabs } from "./controls/browser-tabs";
 import { BrowserViewport } from "./browser-viewport";
 import {
   useBrowserPeekRefs,
@@ -48,11 +48,11 @@ import {
   useBrowserPageCover,
   useBrowserViewport,
 } from "./use-browser-page-viewport";
-import { useBrowserAddress } from "./use-browser-address";
+import { useBrowserAddress } from "./controls/use-browser-address";
 import {
   useBrowserCookieImport,
   useWelcomeImportSources,
-} from "./use-browser-cookie-import";
+} from "./account/use-browser-cookie-import";
 import { useBrowserPeekFocus } from "./use-browser-peek-focus";
 
 async function closeBrowserWithToast(

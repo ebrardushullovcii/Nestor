@@ -1,9 +1,9 @@
 import { Import, KeyRound } from "lucide-react";
 
-import type { useBrowserCookieImport } from "./use-browser-cookie-import";
+import type { useBrowserCookieImport } from "../account/use-browser-cookie-import";
 
 import { BrowserGlyph } from "./browser-glyph";
-import { isLockedImportNote } from "./use-browser-cookie-import";
+import { isLockedImportNote } from "../account/use-browser-cookie-import";
 
 export function BrowserWelcome({
   imports,

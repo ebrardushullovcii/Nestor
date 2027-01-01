@@ -6,8 +6,8 @@ import {
   type DesktopBrowserImportSource,
 } from "@nestor/contracts";
 
-import type { BrowserBridge, BrowserPeekRefs } from "./browser-peek-types";
-import type { BrowserCommand } from "./browser-peek-state";
+import type { BrowserBridge, BrowserPeekRefs } from "../browser-peek-types";
+import type { BrowserCommand } from "../browser-peek-state";
 
 const GOOGLE_SIGN_IN_URL = "https://accounts.google.com/";
 
