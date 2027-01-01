@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import type {
   useSetArchived,
   useSetStatus,
-} from "../application-detail/application-detail";
+} from "../../application-detail/application-detail";
 import type { FilterState } from "./application-list-filter";
 import type { useApplicationsList } from "./use-applications-list";
 

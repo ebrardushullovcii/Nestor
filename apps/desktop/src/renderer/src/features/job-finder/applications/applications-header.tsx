@@ -1,21 +1,21 @@
-import type { useSavedApplicationViews } from "./use-applications-filters";
+import type { useSavedApplicationViews } from "./list/use-applications-filters";
 import { PageHeader } from "../shared/layout/page-header";
 import { NoticeStack } from "../shared/notices/notice-stack";
 
-import { ListShortcuts } from "./use-applications-list-keys";
+import { ListShortcuts } from "./list/use-applications-list-keys";
 
 import type { useApplicationsReplyTracking } from "./use-applications-reply-tracking";
 
-import { SaveViewForm } from "./application-view-menu";
+import { SaveViewForm } from "./list/application-view-menu";
 import { ApplicationsHeaderActions } from "./applications-header-actions";
 
 import type { ReactNode, RefObject } from "react";
-import type { useApplicationsView } from "./application-view-preferences";
+import type { useApplicationsView } from "./list/application-view-preferences";
 import type {
   useApplicationsSelection,
   useApplicationsSelectionEffects,
-} from "./use-applications-selection";
-import type { useApplicationsListInteractions } from "./use-applications-list-interactions";
+} from "./list/use-applications-selection";
+import type { useApplicationsListInteractions } from "./list/use-applications-list-interactions";
 
 export function ApplicationsHeader({
   view,

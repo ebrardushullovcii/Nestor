@@ -17,11 +17,11 @@ import {
 
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { useStoreList } from "../lists";
-import { TrackerBadge } from "../application-detail/timeline/tracker-badge";
+import { useStoreList } from "../../lists";
+import { TrackerBadge } from "../../application-detail/timeline/tracker-badge";
 import { cn } from "@renderer/lib/cn";
 
-import { useSetStatus } from "../application-detail/application-detail";
+import { useSetStatus } from "../../application-detail/application-detail";
 import {
   affectsTracker,
   countGroup,
@@ -31,7 +31,7 @@ import {
   OPEN_STATUSES,
   STAGE_DOT,
   STAGE_GROUPS,
-} from "../application-detail/timeline/tracker-format";
+} from "../../application-detail/timeline/tracker-format";
 
 type Group = (typeof STAGE_GROUPS)[number];
 

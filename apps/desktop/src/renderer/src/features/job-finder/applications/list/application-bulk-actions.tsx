@@ -6,12 +6,12 @@ import {
 } from "@nestor/contracts";
 import { Archive, ArchiveRestore } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { NO_SELECTION, plural, type ListSelection } from "../lists";
+import { NO_SELECTION, plural, type ListSelection } from "../../lists";
 import type {
   useSetArchived,
   useSetStatus,
-} from "../application-detail/application-detail";
-import { OPEN_STATUSES } from "../application-detail/timeline/tracker-format";
+} from "../../application-detail/application-detail";
+import { OPEN_STATUSES } from "../../application-detail/timeline/tracker-format";
 import type { FilterState } from "./application-list-filter";
 
 export function ApplicationBulkActions({

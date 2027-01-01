@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useDetailSheet, NO_SELECTION, type ListSelection } from "../lists";
+import { useDetailSheet, NO_SELECTION, type ListSelection } from "../../lists";
 
 import { type FilterState } from "./application-list-filter";
 
@@ -9,11 +9,11 @@ import {
   type ApplicationsSelectionSnapshot,
   useApplicationsAssistantView,
   useApplicationsAssistantContext,
-} from "./applications-assistant";
+} from "../applications-assistant";
 import {
   useLinkedApplication,
   useApplicationFilterSelection,
-} from "./use-linked-application";
+} from "../use-linked-application";
 
 import { useApplicationsListKeys } from "./use-applications-list-keys";
 

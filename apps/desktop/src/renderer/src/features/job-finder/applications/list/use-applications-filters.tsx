@@ -1,9 +1,9 @@
 import { useState } from "react";
 import type { useToast } from "@renderer/components/ui/toast";
-import type { useTrackerChangeToast } from "../application-detail/application-detail";
+import type { useTrackerChangeToast } from "../../application-detail/application-detail";
 import { applicationSavedViews } from "./application-list-commands";
 import { NO_FILTER, type FilterState } from "./application-list-filter";
-import type { useApplicationsSideReads } from "./use-application-side-reads";
+import type { useApplicationsSideReads } from "../use-application-side-reads";
 import type { useApplicationsView } from "./application-view-preferences";
 
 function viewKey(filter: FilterState) {

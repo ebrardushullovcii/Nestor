@@ -1,4 +1,4 @@
-import { isSelected, type ListSelection } from "../lists";
+import { isSelected, type ListSelection } from "../../lists";
 import type { FilterState } from "./application-list-filter";
 import type { useApplicationsList } from "./use-applications-list";
 

@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import { type TrackerStatusCounts } from "@nestor/contracts";
-import { ListReadError, type ListSelection } from "../lists";
-import { BoardDetailSheet } from "../application-detail/board-detail-sheet";
+import { ListReadError, type ListSelection } from "../../lists";
+import { BoardDetailSheet } from "../../application-detail/board-detail-sheet";
 import { ApplicationsBoard } from "./applications-board";
 import { BoardOverflowCue } from "./board-overflow-cue";
-import type { FilterState } from "./application-list-filter";
-import type { Prefs } from "./application-view-preferences";
-import type { useApplicationsList } from "./use-applications-list";
+import type { FilterState } from "../list/application-list-filter";
+import type { Prefs } from "../list/application-view-preferences";
+import type { useApplicationsList } from "../list/use-applications-list";
 
 export function ApplicationsBoardView({
   query,

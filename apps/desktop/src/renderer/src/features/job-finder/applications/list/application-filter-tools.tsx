@@ -6,8 +6,8 @@ import {
   FilterOption,
   ListFilters,
   ListSummary,
-} from "../lists";
-import { countGroup, STAGE_GROUPS } from "../application-detail/timeline/tracker-format";
+} from "../../lists";
+import { countGroup, STAGE_GROUPS } from "../../application-detail/timeline/tracker-format";
 import {
   APPLICATION_STAGE_SECTIONS,
   stageSelectionSort,
@@ -19,7 +19,7 @@ import {
   QUIET_DAYS,
 } from "./application-list-filter";
 import type { useApplicationsView } from "./application-view-preferences";
-import type { useApplicationsSideReads } from "./use-application-side-reads";
+import type { useApplicationsSideReads } from "../use-application-side-reads";
 import type { useSavedApplicationViews } from "./use-applications-filters";
 import type {
   useApplicationsList,

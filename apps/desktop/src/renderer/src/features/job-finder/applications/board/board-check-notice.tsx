@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 
-import type { NoticeRow } from "../shared/notices/notice-stack";
+import type { NoticeRow } from "../../shared/notices/notice-stack";
 
 /**
  * The job-board updates notice, as one row of the screen's single status bar

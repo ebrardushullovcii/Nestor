@@ -6,8 +6,8 @@ import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Dialog, DialogGround } from "@renderer/components/ui/dialog";
 import { Input } from "@renderer/components/ui/input";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
-import { ActionMenu, type MenuAction } from "../shared/tools/action-menu";
-import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
+import { ActionMenu, type MenuAction } from "../../shared/tools/action-menu";
+import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
 import {
   ALL_COLUMNS,
   COLUMN_LABEL,

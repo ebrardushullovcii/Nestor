@@ -1,10 +1,10 @@
 import { type RefObject, useCallback } from "react";
 import { type TrackerRow } from "@nestor/contracts";
 
-import { type useDetailSheet, type ListRowState } from "../lists";
+import { type useDetailSheet, type ListRowState } from "../../lists";
 
-import type { useSetStatus } from "../application-detail/application-detail";
-import type { ApplicationsSelectionSnapshot } from "./applications-assistant";
+import type { useSetStatus } from "../../application-detail/application-detail";
+import type { ApplicationsSelectionSnapshot } from "../applications-assistant";
 import type { Column, Prefs } from "./application-view-preferences";
 
 import { ApplicationRowSkeleton } from "./application-row-columns";

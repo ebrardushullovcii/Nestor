@@ -1,12 +1,12 @@
 import { Button } from "@renderer/components/ui/button";
 import { plural } from "../lists";
-import { NO_FILTER } from "./application-list-filter";
-import { ApplicationStageTabs } from "./application-stage-filters";
+import { NO_FILTER } from "./list/application-list-filter";
+import { ApplicationStageTabs } from "./list/application-stage-filters";
 import {
   ApplicationFilterMenu,
   ApplicationFilterSummary,
-} from "./application-filter-tools";
-import { ApplicationsListToolbar } from "./applications-list-toolbar";
+} from "./list/application-filter-tools";
+import { ApplicationsListToolbar } from "./list/applications-list-toolbar";
 import { useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useToast } from "@renderer/components/ui/toast";
@@ -22,33 +22,33 @@ import { useApplicationsSideReads } from "./use-application-side-reads";
 import {
   useApplicationsList,
   applicationCounts,
-} from "./use-applications-list";
+} from "./list/use-applications-list";
 
 import {
   applicationExport,
   useCompanyFilter,
-} from "./application-list-commands";
+} from "./list/application-list-commands";
 
 import { useApplicationsReplyTracking } from "./use-applications-reply-tracking";
 import {
   useFirstApplicationStep,
   applicationListDetails,
-} from "./application-list-details";
+} from "./list/application-list-details";
 
-import { ApplicationsBoardView } from "./applications-board-view";
+import { ApplicationsBoardView } from "./board/applications-board-view";
 
 import { ApplicationsHeader } from "./applications-header";
-import { ApplicationsListView } from "./applications-list-view";
+import { ApplicationsListView } from "./list/applications-list-view";
 import {
   useApplicationsView,
   useSaveApplicationsPreferences,
-} from "./application-view-preferences";
+} from "./list/application-view-preferences";
 import {
   useApplicationsSelection,
   useApplicationsSelectionEffects,
-} from "./use-applications-selection";
-import { useApplicationsListInteractions } from "./use-applications-list-interactions";
-import { useSavedApplicationViews } from "./use-applications-filters";
+} from "./list/use-applications-selection";
+import { useApplicationsListInteractions } from "./list/use-applications-list-interactions";
+import { useSavedApplicationViews } from "./list/use-applications-filters";
 
 /** Applications in the list or board, with the same details beside either view. */
 export function ApplicationsScreen() {

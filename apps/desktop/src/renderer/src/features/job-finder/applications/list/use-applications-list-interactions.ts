@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { countSelected, isSelecting } from "../lists";
-import type { useSetStatus } from "../application-detail/application-detail";
+import { countSelected, isSelecting } from "../../lists";
+import type { useSetStatus } from "../../application-detail/application-detail";
 
 import type {
   useApplicationsList,

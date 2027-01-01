@@ -1,9 +1,9 @@
 import { type TrackerRow } from "@nestor/contracts";
-import { ListDetailLayout, ListPane } from "../lists";
+import { ListDetailLayout, ListPane } from "../../lists";
 import type {
   useSetArchived,
   useSetStatus,
-} from "../application-detail/application-detail";
+} from "../../application-detail/application-detail";
 
 import { type FilterState } from "./application-list-filter";
 

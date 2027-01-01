@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type TrackerView } from "@nestor/contracts";
 
 import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
-import type { useApplicationsList } from "./use-applications-list";
-import { QUIET_DAYS } from "./application-list-filter";
+import type { useApplicationsList } from "./list/use-applications-list";
+import { QUIET_DAYS } from "./list/application-list-filter";
 
 interface ApplicationActivityCounts {
   unconfirmed: number;

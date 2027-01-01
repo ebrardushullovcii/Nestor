@@ -1,4 +1,4 @@
-import { LIST_ROW_SELECT_PAD_CLASS } from "../lists";
+import { LIST_ROW_SELECT_PAD_CLASS } from "../../lists";
 import { cn } from "@renderer/lib/cn";
 import type { Column, Density } from "./application-view-preferences";
 

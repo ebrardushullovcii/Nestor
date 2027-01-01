@@ -13,8 +13,8 @@ import {
   useListKeys,
   type ListKeys,
   type ListSelection,
-} from "../lists";
-import type { ApplicationsSelectionSnapshot } from "./applications-assistant";
+} from "../../lists";
+import type { ApplicationsSelectionSnapshot } from "../applications-assistant";
 import type { useApplicationsList } from "./use-applications-list";
 import { FILTER_ID } from "./application-view-preferences";
 

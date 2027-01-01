@@ -14,10 +14,10 @@ import {
 } from "../lists";
 
 import type { ApplicationsSelectionSnapshot } from "./applications-assistant";
-import { type FilterState, NO_FILTER } from "./application-list-filter";
-import type { Prefs } from "./application-view-preferences";
+import { type FilterState, NO_FILTER } from "./list/application-list-filter";
+import type { Prefs } from "./list/application-view-preferences";
 
-import type { useApplicationsList } from "./use-applications-list";
+import type { useApplicationsList } from "./list/use-applications-list";
 
 export function useLinkedApplication({
   searchParams,
