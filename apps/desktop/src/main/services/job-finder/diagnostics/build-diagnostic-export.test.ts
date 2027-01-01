@@ -66,8 +66,6 @@ describe("buildJobFinderDiagnosticExport", () => {
       originalResumeReady: true,
       tailoredResumeCount: 2,
       prepareOnlyApplicationCount: 1,
-      finalSubmissionAuthorized: false,
-      accountCreationAuthorized: false,
     });
     expect(diagnostic.redactionManifest).toMatchObject({
       policy: "strict_allowlist_v1",

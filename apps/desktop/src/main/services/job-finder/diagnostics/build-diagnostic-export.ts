@@ -84,8 +84,6 @@ export function buildJobFinderDiagnosticExport(input: {
       originalResumeReady: facts.originalResumeReady,
       tailoredResumeCount: facts.approvedResumes,
       prepareOnlyApplicationCount: facts.applications.ready ?? 0,
-      finalSubmissionAuthorized: false,
-      accountCreationAuthorized: false,
     },
     evidence: {
       sourceDebugRuns: facts.siteChecks,

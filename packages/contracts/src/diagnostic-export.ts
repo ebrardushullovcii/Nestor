@@ -136,8 +136,6 @@ export const JobFinderDiagnosticExportSchema = z
         originalResumeReady: z.boolean(),
         tailoredResumeCount: CountSchema,
         prepareOnlyApplicationCount: CountSchema,
-        finalSubmissionAuthorized: z.literal(false),
-        accountCreationAuthorized: z.literal(false),
       })
       .strict(),
     evidence: z

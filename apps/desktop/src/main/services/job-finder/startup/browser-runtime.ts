@@ -247,7 +247,6 @@ export function createDesktopBrowserRuntime(
                   intermediateMutationAllowedOrigins: [syntheticOrigin],
                   recheckIntermediateMutationAuthority: (observedOrigin) =>
                     Promise.resolve(observedOrigin === syntheticOrigin),
-                  accountCreationAuthorized: false,
                   submitAuthorized: false,
                 },
             executionOptions,

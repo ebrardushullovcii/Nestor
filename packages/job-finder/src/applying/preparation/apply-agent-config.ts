@@ -181,9 +181,6 @@ export function applyRunPermissions(
     ...(executionInput.readBrowserPermissions
       ? { readBrowserPermissions: executionInput.readBrowserPermissions }
       : {}),
-    accountCreationAuthorized: browserAgentPermissionsOf(
-      executionInput.settings,
-    ).createAccounts,
     authority: activeAuthority,
   };
 }
