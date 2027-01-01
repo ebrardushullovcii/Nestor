@@ -78,7 +78,7 @@ export function useScheduleDialogs(
   const closeDialog = () => {
     setDialog((current) => current && { ...current, open: false });
     // Asked once: coming back to this page doesn't open it again.
-    if (asked) void navigate("..", { replace: true, state: null });
+    if (asked) void navigate(".", { replace: true, state: null });
   };
   const openApplication = useCallback(
     (item: ScheduleEventItem) =>
