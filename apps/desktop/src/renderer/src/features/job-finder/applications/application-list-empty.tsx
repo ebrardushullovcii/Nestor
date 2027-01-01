@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction, ReactNode } from "react";
-import { ListEmpty } from "../lists/list-empty";
+import { ListEmpty } from "../lists/status/list-empty";
 import { type FilterState, NO_FILTER } from "./application-list-filter";
 
 export function ApplicationListEmpty({

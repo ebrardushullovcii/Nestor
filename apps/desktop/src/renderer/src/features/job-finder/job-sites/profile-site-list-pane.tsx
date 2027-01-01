@@ -1,6 +1,6 @@
 import { ListPane, toggleSelection } from "../lists";
 
-import { ListEmpty } from "../lists/list-empty";
+import { ListEmpty } from "../lists/status/list-empty";
 
 import { type SiteDebugActions } from "./profile-discovery-target-row";
 

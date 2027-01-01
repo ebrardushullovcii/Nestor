@@ -3,7 +3,7 @@ import { useToast } from "@renderer/components/ui/toast";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { captchaFormUrl } from "../../application-detail/handoff/action-needed";
 import { useListDetailRegionId } from "../../lists";
-import { HOLD_MS } from "../../lists/use-store-list";
+import { HOLD_MS } from "../../lists/windowing/use-store-list";
 import { useWorkThrough } from "../../shared/notices/work-through";
 import { createTaskAnswerAction, taskAnswerScope } from "./task-answer";
 import { describeError } from "./task-answer-copy";

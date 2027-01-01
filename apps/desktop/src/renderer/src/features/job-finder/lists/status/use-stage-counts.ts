@@ -1,7 +1,7 @@
 import type { JobChange, JobStageCounts } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 
-import { createCoalescedRead } from "../shared/coalesced-read";
+import { createCoalescedRead } from "../../shared/coalesced-read";
 
 const STAGE_COUNTS_COALESCE_MS = 150;
 

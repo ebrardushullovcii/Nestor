@@ -4,7 +4,7 @@ import type { Dispatch, SetStateAction } from "react";
 import type { NavigateFunction } from "react-router-dom";
 import type { ListSelection } from "../../lists";
 import { NO_SELECTION } from "../../lists";
-import { ListEmpty } from "../../lists/list-empty";
+import { ListEmpty } from "../../lists/status/list-empty";
 import type { useAiAccountNeeds } from "../../shared/notices/use-ai-account-needs";
 import type { useEmployerAnswers } from "../profile-answers/employer-answers";
 import { describeWaitingAbove } from "./needs-list-copy";

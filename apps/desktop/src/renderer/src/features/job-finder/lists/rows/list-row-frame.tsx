@@ -8,7 +8,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { useListDetailRegionId } from "./list-detail-layout";
+import { useListDetailRegionId } from "../detail/list-detail-layout";
 import { jobFinderListRowClassName } from "./list-row";
 import { ListRowBody } from "./list-row-body";
 import { ListRowCheck } from "./list-row-check";

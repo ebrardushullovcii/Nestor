@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useListContinuity } from "../lists/use-list-continuity";
+import { useListContinuity } from "../lists/windowing/use-list-continuity";
 import type {
   FloorChoice,
   useFindFloor,

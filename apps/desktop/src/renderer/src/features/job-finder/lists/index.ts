@@ -12,9 +12,9 @@ export {
   cleanDescription,
   getCleanedDescription,
 } from "@renderer/lib/job-description";
-export { CountFigure } from "./count-figure";
-export { countText, countWords } from "./count-text";
-export { EmptyPane, besideList, type BesideList } from "./empty-pane";
+export { CountFigure } from "./status/count-figure";
+export { countText, countWords } from "./status/count-text";
+export { EmptyPane, besideList, type BesideList } from "./detail/empty-pane";
 export { Fit } from "./fit";
 export {
   STAGE_LABEL,
@@ -35,9 +35,9 @@ export {
   ListDetailLayout,
   isStackedLayout,
   useListDetailRegionId,
-} from "./list-detail-layout";
+} from "./detail/list-detail-layout";
 export { ListPane } from "./list-pane";
-export { ListReadError, readErrorText } from "./list-read-error";
+export { ListReadError, readErrorText } from "./status/list-read-error";
 export {
   ActiveFilter,
   EmployerFilter,
@@ -49,12 +49,12 @@ export {
   ListSummary,
   ListTools,
 } from "./list-tools";
-export { ListRowCheck } from "./list-row-check";
-export { LIST_ROW_SELECT_PAD_CLASS, ListRowFrame } from "./list-row-frame";
-export { listRowPlacement, type ListRowState } from "./list-row-placement";
-export { useRowPress } from "./list-row-press";
-export { ListRowSkeleton } from "./list-row-skeleton";
-export { prepareListRowTransition } from "./list-row-transition";
+export { ListRowCheck } from "./rows/list-row-check";
+export { LIST_ROW_SELECT_PAD_CLASS, ListRowFrame } from "./rows/list-row-frame";
+export { listRowPlacement, type ListRowState } from "./rows/list-row-placement";
+export { useRowPress } from "./rows/list-row-press";
+export { ListRowSkeleton } from "./rows/list-row-skeleton";
+export { prepareListRowTransition } from "./rows/list-row-transition";
 export {
   NO_SELECTION,
   SELECTING,
@@ -68,10 +68,10 @@ export {
   toSelectionInput,
   toggleSelection,
   type ListSelection,
-} from "./list-selection";
-export { DetailSheetBack, useDetailSheet } from "./use-detail-sheet";
-export { prefetchJobDetails, useJobDetail } from "./use-job-detail";
+} from "./selection/list-selection";
+export { DetailSheetBack, useDetailSheet } from "./detail/use-detail-sheet";
+export { prefetchJobDetails, useJobDetail } from "./detail/use-job-detail";
 export { useJobList } from "./use-job-list";
-export { useListKeys, type ListKeys } from "./use-list-keys";
-export { useSelectAllCount } from "./use-select-all-count";
-export { useStoreList } from "./use-store-list";
+export { useListKeys, type ListKeys } from "./selection/use-list-keys";
+export { useSelectAllCount } from "./selection/use-select-all-count";
+export { useStoreList } from "./windowing/use-store-list";

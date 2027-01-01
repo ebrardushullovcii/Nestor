@@ -18,7 +18,7 @@ import {
   jobFinderListRowMetaClassName,
   jobFinderListRowStatusClassName,
   jobFinderListRowTitleClassName,
-} from "../../lists/list-row";
+} from "../../lists/rows/list-row";
 import { plural } from "../../shared/triage-format";
 import type { SiteRow } from "./needs-list-items";
 import { toWorkItem } from "./needs-list-items";

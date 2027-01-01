@@ -2,13 +2,13 @@ import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder"
 import { cn } from "@renderer/lib/cn";
 import type { RefObject } from "react";
 import { Fragment } from "react";
-import type { ListPaneProps, ListRefs } from "./list-pane-props";
-import { ListReadError } from "./list-read-error";
-import { jobFinderListRegionClassName } from "./list-row";
-import { ListRowSkeleton } from "./list-row-skeleton";
+import type { ListPaneProps, ListRefs } from "../list-pane-props";
+import { ListReadError } from "../status/list-read-error";
+import { jobFinderListRegionClassName } from "../rows/list-row";
+import { ListRowSkeleton } from "../rows/list-row-skeleton";
 import { ListScrollbar } from "./list-scrollbar";
-import { isSelected } from "./list-selection";
-import type { useDrawnRows } from "./use-drawn-rows";
+import { isSelected } from "../selection/list-selection";
+import type { useDrawnRows } from "../rows/use-drawn-rows";
 import { withExiting } from "./use-list-motion";
 import type { useListWindow } from "./use-list-window";
 

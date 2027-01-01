@@ -1,6 +1,6 @@
 import type { JobChange } from "@nestor/contracts";
 import type { RefObject } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
 import { createStorePageRead } from "./read-store-list-page";
 import type { StoreListOptions, StoreListState } from "./store-list-state";
 

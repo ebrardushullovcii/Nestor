@@ -3,7 +3,7 @@ import { Checkbox } from "@renderer/components/ui/checkbox";
 import { FitText } from "@renderer/components/ui/fit-text";
 import { modShortcut } from "@renderer/components/workspace/platform";
 import { cn } from "@renderer/lib/cn";
-import type { ListPaneProps } from "./list-pane-props";
+import type { ListPaneProps } from "../list-pane-props";
 import {
   clearSelected,
   NO_SELECTION,

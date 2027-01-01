@@ -1,5 +1,5 @@
 import { desktopPlatform } from "@renderer/components/workspace/platform";
-import { useStageCounts } from "@renderer/features/job-finder/lists/use-stage-counts";
+import { useStageCounts } from "@renderer/features/job-finder/lists/status/use-stage-counts";
 import {
   useNeedsYouBlocked,
   useNeedsYouCount,
@@ -10,7 +10,7 @@ import {
   startLaunchReads,
   useLaunchReads,
 } from "@renderer/features/job-finder/shared/launch-reads";
-import { RouteSkeleton } from "@renderer/features/job-finder/lists/route-skeleton";
+import { RouteSkeleton } from "@renderer/features/job-finder/lists/status/route-skeleton";
 import { ThemeProvider } from "@renderer/app/theme-provider";
 import {
   CalendarDays,

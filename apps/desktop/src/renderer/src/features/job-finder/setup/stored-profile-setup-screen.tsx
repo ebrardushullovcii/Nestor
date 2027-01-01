@@ -4,7 +4,7 @@ import type { CandidateProfile, ProfileSetupStep } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 
 import { ProfileSetupScreen } from "./profile-setup-screen";
-import { GuidedSetupSkeleton } from "../lists/route-skeleton";
+import { GuidedSetupSkeleton } from "../lists/status/route-skeleton";
 
 import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { editorProfile } from "../profile/editing/profile-edits";

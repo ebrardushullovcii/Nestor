@@ -1,4 +1,4 @@
-import { isInHiddenKeptRoute } from "./list-route-visibility";
+import { isInHiddenKeptRoute } from "../list-route-visibility";
 
 export type ListRowTransitionHandler = (
   targetId: number,

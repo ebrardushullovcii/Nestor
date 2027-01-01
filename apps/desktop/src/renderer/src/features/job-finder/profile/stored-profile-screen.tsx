@@ -5,7 +5,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { ProfileScreen } from "./profile-screen";
-import { ScreenReadWarning } from "../lists/screen-read-warning";
+import { ScreenReadWarning } from "../lists/status/screen-read-warning";
 import { useStoredSettings } from "../shared/use-stored-settings";
 import { useStoredProfile } from "./use-stored-profile";
 import { RecoveredProfileDraft } from "./editing/recovered-profile-draft";

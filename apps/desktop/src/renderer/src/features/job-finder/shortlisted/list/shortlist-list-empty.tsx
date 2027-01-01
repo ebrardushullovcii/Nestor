@@ -3,7 +3,7 @@ import type { useShortlistTab, Tab } from "./use-shortlist-tab";
 import type { NavigateFunction } from "react-router-dom";
 import type { Dispatch, SetStateAction } from "react";
 import { plural } from "../../lists";
-import { ListEmpty } from "../../lists/list-empty";
+import { ListEmpty } from "../../lists/status/list-empty";
 
 interface ShortlistListEmptyProps {
   filtered: boolean;

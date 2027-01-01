@@ -1,4 +1,4 @@
-import { ListReadError } from "./";
+import { ListReadError } from "..";
 
 /**
  * A screen whose content is already shown (Profile, Settings) when a later

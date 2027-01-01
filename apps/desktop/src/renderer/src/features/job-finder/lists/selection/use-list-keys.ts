@@ -1,9 +1,9 @@
-import { isTyping } from "../shared/navigation/is-typing";
+import { isTyping } from "../../shared/navigation/is-typing";
 import { useContext, useEffect, useRef } from "react";
 
-import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
+import { KeptRouteVisibilityContext } from "../../shared/layout/kept-route-visibility";
 
-import { prepareListRowTransition } from "./list-row-transition";
+import { prepareListRowTransition } from "../rows/list-row-transition";
 
 export interface ListKeys {
   rows: readonly { id: number }[];

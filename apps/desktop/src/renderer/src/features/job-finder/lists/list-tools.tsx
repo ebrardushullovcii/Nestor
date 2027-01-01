@@ -11,7 +11,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { cn } from "@renderer/lib/cn";
 import { PopoverButton } from "../shared/tools/popover-button";
-import { CountFigure } from "./count-figure";
+import { CountFigure } from "./status/count-figure";
 
 type DataAttributes = Record<`data-${string}`, string>;
 

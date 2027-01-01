@@ -1,4 +1,4 @@
-import { ListReadError } from "../lists/list-read-error";
+import { ListReadError } from "../lists/status/list-read-error";
 
 import { useNavigate } from "react-router-dom";
 

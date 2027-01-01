@@ -1,4 +1,4 @@
-import { FormSectionsSkeleton } from "../lists/route-skeleton";
+import { FormSectionsSkeleton } from "../lists/status/route-skeleton";
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { PageHeaderStack } from "../shared/layout/page-header";
 import { ListReadError } from "../lists";

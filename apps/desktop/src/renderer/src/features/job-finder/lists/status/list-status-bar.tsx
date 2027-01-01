@@ -5,10 +5,10 @@ import { cn } from "@renderer/lib/cn";
 import { ListChecks } from "lucide-react";
 import type { RefObject } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { formatCount } from "./job-format";
-import type { ListPaneProps } from "./list-pane-props";
-import { allLoadedSelected, SELECTING } from "./list-selection";
-import { ListSelectionBar } from "./list-selection-bar";
+import { formatCount } from "../job-format";
+import type { ListPaneProps } from "../list-pane-props";
+import { allLoadedSelected, SELECTING } from "../selection/list-selection";
+import { ListSelectionBar } from "../selection/list-selection-bar";
 
 export function useListStatus<Row extends { id: number }>(
   props: ListPaneProps<Row>,

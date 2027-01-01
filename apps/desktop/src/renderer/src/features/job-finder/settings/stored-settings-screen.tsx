@@ -7,7 +7,7 @@ import { SettingsFooter, type SettingsSaveNote } from "./settings-footer";
 import { SettingsLayout } from "./settings-layout";
 import { SettingsScreen, useSettingsPane } from "./settings-screen";
 import { listLocalResumeTemplates } from "../../../../../shared/job-finder-resume-catalog";
-import { ScreenReadWarning } from "../lists/screen-read-warning";
+import { ScreenReadWarning } from "../lists/status/screen-read-warning";
 import { useStoredSettings } from "../shared/use-stored-settings";
 
 const RESUME_TEMPLATES = listLocalResumeTemplates();

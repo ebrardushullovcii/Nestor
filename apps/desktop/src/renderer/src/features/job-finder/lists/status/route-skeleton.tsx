@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 
 import { cn } from "@renderer/lib/cn";
-import { ListRowSkeleton } from "./list-row-skeleton";
+import { ListRowSkeleton } from "../rows/list-row-skeleton";
 
-import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
-import { PageHeader } from "../shared/layout/page-header";
-import { LIST_DETAIL_COLUMNS_CLASS } from "./list-detail-columns";
+import { LockedScreenLayout } from "../../shared/layout/locked-screen-layout";
+import { PageHeader } from "../../shared/layout/page-header";
+import { LIST_DETAIL_COLUMNS_CLASS } from "../detail/list-detail-columns";
 
 /**
  * The lazy-route loading frame.

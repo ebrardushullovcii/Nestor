@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { takeLaunchList } from "../lists/use-list-continuity";
+import { takeLaunchList } from "../lists/windowing/use-list-continuity";
 import { ReplyCheckNotice } from "../replies/reply-check-notice";
 import { useReplyCheck } from "../replies/use-reply-check";
 import { markFirstScreenShown } from "../shared/layout/after-first-screen";

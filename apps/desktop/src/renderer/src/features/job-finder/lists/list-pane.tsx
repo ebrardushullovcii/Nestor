@@ -2,18 +2,18 @@ import { cn } from "@renderer/lib/cn";
 import { useContext, useEffect, useMemo, useRef } from "react";
 import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
 import type { ListPaneProps } from "./list-pane-props";
-import { ListReadError } from "./list-read-error";
-import { ListModeContext } from "./list-row-press";
-import { listContent, ListScrollPane } from "./list-scroll-pane";
-import { isSelecting } from "./list-selection";
-import { ListStatusBar, useListStatus } from "./list-status-bar";
-import { useDrawnRows } from "./use-drawn-rows";
-import { useListAnchor } from "./use-list-anchor";
-import { useListPagination } from "./use-list-pagination";
-import { useListReveal } from "./use-list-reveal";
-import { useListBarFocus, useListRowFocus } from "./use-list-row-focus";
-import { useListWindow } from "./use-list-window";
-import { useRowsDuringWheel } from "./use-rows-during-wheel";
+import { ListReadError } from "./status/list-read-error";
+import { ListModeContext } from "./rows/list-row-press";
+import { listContent, ListScrollPane } from "./windowing/list-scroll-pane";
+import { isSelecting } from "./selection/list-selection";
+import { ListStatusBar, useListStatus } from "./status/list-status-bar";
+import { useDrawnRows } from "./rows/use-drawn-rows";
+import { useListAnchor } from "./windowing/use-list-anchor";
+import { useListPagination } from "./windowing/use-list-pagination";
+import { useListReveal } from "./windowing/use-list-reveal";
+import { useListBarFocus, useListRowFocus } from "./rows/use-list-row-focus";
+import { useListWindow } from "./windowing/use-list-window";
+import { useRowsDuringWheel } from "./rows/use-rows-during-wheel";
 
 /**
  * The list half of a list screen. Its header has two rows of fixed height:

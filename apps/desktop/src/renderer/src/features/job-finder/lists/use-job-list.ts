@@ -1,9 +1,9 @@
 import type { JobListPage, JobListQueryInput, JobRow } from "@nestor/contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { fetchJobDetail } from "./use-job-detail";
-import { affectsStageCounts } from "./use-stage-counts";
-import { useStoreList } from "./use-store-list";
+import { fetchJobDetail } from "./detail/use-job-detail";
+import { affectsStageCounts } from "./status/use-stage-counts";
+import { useStoreList } from "./windowing/use-store-list";
 
 type JobListFilter = Omit<JobListQueryInput, "cursor" | "limit">;
 

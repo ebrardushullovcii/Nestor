@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import type { ListPaneProps, ListRefs } from "./list-pane-props";
+import type { ListPaneProps, ListRefs } from "../list-pane-props";
 
 /** Freeze background row reorders while actively wheel-scrolling, flushing once scroll pauses. */
 const WHEEL_FREEZE_MS = 400;

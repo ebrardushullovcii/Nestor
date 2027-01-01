@@ -8,15 +8,15 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ListPaneProps, ListRefs } from "./list-pane-props";
+import type { ListPaneProps, ListRefs } from "../list-pane-props";
 import type { RowMotionState } from "./list-row-placement";
-import { WHEEL_SUPPRESS_MS } from "./list-window-metrics";
-import type { ExitingRow } from "./use-list-motion";
-import { useExitingRows, useRowMotion } from "./use-list-motion";
+import { WHEEL_SUPPRESS_MS } from "../windowing/list-window-metrics";
+import type { ExitingRow } from "../windowing/use-list-motion";
+import { useExitingRows, useRowMotion } from "../windowing/use-list-motion";
 import { useWindowTabStop } from "./use-list-row-focus";
-import type { useListWindow } from "./use-list-window";
+import type { useListWindow } from "../windowing/use-list-window";
 
-import type { KeptRouteVisibility } from "../shared/layout/kept-route-visibility";
+import type { KeptRouteVisibility } from "../../shared/layout/kept-route-visibility";
 type WindowState<Row extends { id: number }> = ReturnType<
   typeof useListWindow<Row>
 >;

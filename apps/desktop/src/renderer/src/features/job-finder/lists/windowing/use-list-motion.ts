@@ -1,6 +1,6 @@
 import { prefersMotion } from "@renderer/lib/motion";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { RowMotionState } from "./list-row-placement";
+import type { RowMotionState } from "../rows/list-row-placement";
 import { OVERSCAN, WHEEL_SUPPRESS_MS } from "./list-window-metrics";
 
 /** How long a leaving row stays drawn: the 160ms exit plus a frame. */

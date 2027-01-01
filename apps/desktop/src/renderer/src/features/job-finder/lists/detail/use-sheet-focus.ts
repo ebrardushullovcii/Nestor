@@ -1,6 +1,6 @@
 import { useContext, useLayoutEffect, useRef } from "react";
-import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
-import { isInHiddenKeptRoute } from "./list-route-visibility";
+import { KeptRouteVisibilityContext } from "../../shared/layout/kept-route-visibility";
+import { isInHiddenKeptRoute } from "../list-route-visibility";
 
 /** Whether a details panel lies over its list right now (sheet mode). */
 function sheetCoversList(panel: HTMLElement): boolean {

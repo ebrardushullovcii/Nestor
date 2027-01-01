@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 import { useLayoutEffect, useRef } from "react";
-import type { ListPaneProps, ListRefs } from "./list-pane-props";
-import { isInHiddenKeptRoute } from "./list-route-visibility";
+import type { ListPaneProps, ListRefs } from "../list-pane-props";
+import { isInHiddenKeptRoute } from "../list-route-visibility";
 import { WHEEL_SUPPRESS_MS } from "./list-window-metrics";
 import type { useListWindow } from "./use-list-window";
 

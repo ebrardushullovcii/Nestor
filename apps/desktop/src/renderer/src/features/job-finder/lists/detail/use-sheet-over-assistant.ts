@@ -4,8 +4,8 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
-import { isInHiddenKeptRoute } from "./list-route-visibility";
+import { KeptRouteVisibilityContext } from "../../shared/layout/kept-route-visibility";
+import { isInHiddenKeptRoute } from "../list-route-visibility";
 
 /** The sheet's distance from the window's right edge when it spans the chat. */
 const SHEET_OVER_ASSISTANT_GUTTER = 16;

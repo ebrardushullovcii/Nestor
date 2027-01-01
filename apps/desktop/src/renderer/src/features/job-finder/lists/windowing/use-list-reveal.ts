@@ -6,14 +6,14 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-import type { ListPaneProps, ListRefs } from "./list-pane-props";
-import { isInHiddenKeptRoute } from "./list-route-visibility";
-import type { ListRowTransitionHandler } from "./list-row-transition";
-import { listRowTransitions, moveRowFocus } from "./list-row-transition";
+import type { ListPaneProps, ListRefs } from "../list-pane-props";
+import { isInHiddenKeptRoute } from "../list-route-visibility";
+import type { ListRowTransitionHandler } from "../rows/list-row-transition";
+import { listRowTransitions, moveRowFocus } from "../rows/list-row-transition";
 import { WHEEL_SUPPRESS_MS } from "./list-window-metrics";
 import type { useListWindow } from "./use-list-window";
 
-import type { KeptRouteVisibility } from "../shared/layout/kept-route-visibility";
+import type { KeptRouteVisibility } from "../../shared/layout/kept-route-visibility";
 type WindowState<Row extends { id: number }> = ReturnType<
   typeof useListWindow<Row>
 >;

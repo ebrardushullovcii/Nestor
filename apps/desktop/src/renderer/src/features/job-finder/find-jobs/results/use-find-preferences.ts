@@ -7,7 +7,7 @@ import {
   type TriageStage,
 } from "@nestor/contracts";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { readListView } from "../../lists/use-list-continuity";
+import { readListView } from "../../lists/windowing/use-list-continuity";
 import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
 import { type PostingDateChoice } from "./find-scope-controls";
 import { type RescoreSelection } from "../fit/rescore-saved-jobs";

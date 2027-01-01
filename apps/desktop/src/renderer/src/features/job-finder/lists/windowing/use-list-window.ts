@@ -5,12 +5,12 @@ import {
 } from "@tanstack/react-virtual";
 import type { RefObject } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import type { ListPaneProps, ListRefs } from "./list-pane-props";
-import { isInHiddenKeptRoute } from "./list-route-visibility";
+import type { ListPaneProps, ListRefs } from "../list-pane-props";
+import { isInHiddenKeptRoute } from "../list-route-visibility";
 import { OVERSCAN, ROW_HEIGHT } from "./list-window-metrics";
-import { useListRowSize, useMeasureUniformRows } from "./use-list-row-size";
+import { useListRowSize, useMeasureUniformRows } from "../rows/use-list-row-size";
 
-import type { KeptRouteVisibility } from "../shared/layout/kept-route-visibility";
+import type { KeptRouteVisibility } from "../../shared/layout/kept-route-visibility";
 type ListWindowOptions<Row extends { id: number }> = ListRefs & {
   props: ListPaneProps<Row>;
   rows: readonly Row[];
