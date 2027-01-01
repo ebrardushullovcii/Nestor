@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Input } from "@renderer/components/ui/input";
 import { AddSites } from "./add-sites";
-import { useSitePage } from "./use-site-page";
+import { useSitePage } from "../details/use-site-page";
 
 export function SetupSites(props: {
   registerFlush?: (flush: (() => Promise<void>) | null) => void;

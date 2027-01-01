@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { useNavigate } from "react-router-dom";
-import { useSourceLeadsDialog } from "../../job-sites/source-leads";
+import { useSourceLeadsDialog } from "../../job-sites/leads/source-leads";
 import {
   renderSearchButtons,
   useSearchChoices,

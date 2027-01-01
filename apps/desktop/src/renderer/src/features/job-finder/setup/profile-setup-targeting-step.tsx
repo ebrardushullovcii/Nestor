@@ -1,4 +1,4 @@
-import { SetupSites } from "../job-sites/setup-sites";
+import { SetupSites } from "../job-sites/leads/setup-sites";
 import { useId } from "react";
 
 import type { UseFormReturn } from "react-hook-form";

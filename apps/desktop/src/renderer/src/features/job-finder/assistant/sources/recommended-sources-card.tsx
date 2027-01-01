@@ -1,10 +1,10 @@
 import { jobSiteLabel } from "@nestor/contracts";
 import { useEffect, useState } from "react";
-import { useDraftField } from "../../job-sites/opening-draft";
+import { useDraftField } from "../../job-sites/openings/opening-draft";
 import {
   useOpeningActions,
   useSourcePreviews,
-} from "../../job-sites/source-openings";
+} from "../../job-sites/openings/source-openings";
 import { useAssistant } from "../../shared/tools/assistant-provider";
 import { describeFailure } from "../../shared/notices/describe-failure";
 import type { AssistantPartActions } from "../parts/assistant-part-actions";

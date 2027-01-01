@@ -3,7 +3,7 @@ import {
   type AssistantMessagePart,
 } from "@nestor/contracts";
 import { useMemo, useRef } from "react";
-import { useDraftField } from "../../job-sites/opening-draft";
+import { useDraftField } from "../../job-sites/openings/opening-draft";
 import { type AnswerRecipient } from "../../needs-you/progress/answer-progress";
 import { type ReviewAddress } from "./card-review";
 import { useAnswerDraft } from "./suggested-answer-draft";

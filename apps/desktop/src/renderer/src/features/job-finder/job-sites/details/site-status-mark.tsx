@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { BadgeTone } from "../shared/job-finder-types";
+import type { BadgeTone } from "../../shared/job-finder-types";
 
 const DOT_COLOR = {
   active: "bg-(--info-text)",

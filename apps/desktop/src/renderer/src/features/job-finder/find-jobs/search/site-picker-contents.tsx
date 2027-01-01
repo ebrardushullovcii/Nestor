@@ -4,8 +4,8 @@ import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Input } from "@renderer/components/ui/input";
 import { cn } from "@renderer/lib/cn";
 import { useNavigate } from "react-router-dom";
-import { SiteIcon } from "../../job-sites/site-icon";
-import type { useSitePage } from "../../job-sites/use-site-page";
+import { SiteIcon } from "../../job-sites/site-list/site-icon";
+import type { useSitePage } from "../../job-sites/details/use-site-page";
 import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
 import { siteDisplayName } from "./site-display-name";
 

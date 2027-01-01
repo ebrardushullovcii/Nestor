@@ -1,7 +1,7 @@
 import type { JobSiteYieldMetrics } from "@nestor/contracts";
 import { Link } from "react-router-dom";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { sourceReviewHref } from "../shared/navigation/job-finder-route-hrefs";
+import { sourceReviewHref } from "../../shared/navigation/job-finder-route-hrefs";
 
 function formatSpend(amount: number): string {
   if (!Number.isFinite(amount) || amount <= 0) return "$0.00";

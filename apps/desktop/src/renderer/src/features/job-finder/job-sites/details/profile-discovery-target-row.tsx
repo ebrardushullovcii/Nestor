@@ -6,9 +6,9 @@ import type {
 
 import { useToast } from "@renderer/components/ui/toast";
 
-import { useListDetailRegionId } from "../lists";
+import { useListDetailRegionId } from "../../lists";
 
-import { ProfileSiteAccountCard } from "./profile-site-account-card";
+import { ProfileSiteAccountCard } from "../accounts/profile-site-account-card";
 import { ProfileSiteYieldCard } from "./profile-site-yield-card";
 import { DiscoveryTargetInstructions } from "./profile-discovery-target-row-sections";
 

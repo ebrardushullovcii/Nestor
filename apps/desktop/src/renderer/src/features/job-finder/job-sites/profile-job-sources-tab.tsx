@@ -3,19 +3,19 @@ import type { SourceInstructionArtifact } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 import { EmptyPane, ListDetailLayout } from "../lists";
 
-import { AddSites } from "./add-sites";
+import { AddSites } from "./leads/add-sites";
 
-import { SourceLeadsButton } from "./source-leads";
+import { SourceLeadsButton } from "./leads/source-leads";
 
 import {
   ProfileDiscoveryTargetRow,
   type SiteDebugActions,
-} from "./profile-discovery-target-row";
+} from "./details/profile-discovery-target-row";
 
-import { ProfileSiteListPane } from "./profile-site-list-pane";
-import { useProfileSiteList } from "./use-profile-site-list";
-import { useProfileSiteSelection } from "./use-profile-site-selection";
-import { useProfileSiteBulkActions } from "./use-profile-site-bulk-actions";
+import { ProfileSiteListPane } from "./site-list/profile-site-list-pane";
+import { useProfileSiteList } from "./site-list/use-profile-site-list";
+import { useProfileSiteSelection } from "./site-list/use-profile-site-selection";
+import { useProfileSiteBulkActions } from "./site-list/use-profile-site-bulk-actions";
 
 interface FindJobSitesPromptContext {
   targetRoles?: readonly string[] | undefined;

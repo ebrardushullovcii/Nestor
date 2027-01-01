@@ -2,7 +2,7 @@ import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 
-import { JOB_FINDER_SETTINGS_AI_HREF } from "../shared/navigation/job-finder-route-hrefs";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "../../shared/navigation/job-finder-route-hrefs";
 
 /** What searches last recorded about signing in to the site. */
 

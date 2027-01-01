@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { JobSite, JobSiteListSort, JobSitePage } from "@nestor/contracts";
 
-import { useStoreList } from "../lists";
+import { useStoreList } from "../../lists";
 
 const EMPTY_SITE_COUNTS: JobSitePage["counts"] = {
   all: 0,

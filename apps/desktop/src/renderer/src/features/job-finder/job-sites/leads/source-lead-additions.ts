@@ -1,6 +1,6 @@
 import type { useNavigate } from "react-router-dom";
 
-import { searchSelectedSites } from "../shared/navigation/search-selected-sites";
+import { searchSelectedSites } from "../../shared/navigation/search-selected-sites";
 
 import {
   siteCount,

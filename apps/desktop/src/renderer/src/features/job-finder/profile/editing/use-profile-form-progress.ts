@@ -1,4 +1,4 @@
-import { useSitePage } from "../../job-sites/use-site-page";
+import { useSitePage } from "../../job-sites/details/use-site-page";
 import { useMemo } from "react";
 import { evaluateProfileSetupReadiness } from "@nestor/contracts";
 import type { CandidateProfile, JobSearchPreferences } from "@nestor/contracts";

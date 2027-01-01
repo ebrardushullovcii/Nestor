@@ -2,7 +2,7 @@ import { Button } from "@renderer/components/ui/button";
 
 import { Dialog } from "@renderer/components/ui/dialog";
 
-import { CheckedOpenings } from "./checked-openings";
+import { CheckedOpenings } from "../openings/checked-openings";
 
 import { siteCount } from "./source-lead-types";
 import { useSourceLeads } from "./use-source-leads";

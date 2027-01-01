@@ -1,6 +1,6 @@
 import type { JobSite, JobSiteProfileState } from "@nestor/contracts";
 
-import type { BadgeTone } from "../shared/job-finder-types";
+import type { BadgeTone } from "../../shared/job-finder-types";
 
 /** What searches last recorded about signing in to the site. */
 

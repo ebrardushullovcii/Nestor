@@ -1,8 +1,8 @@
-import { ListPane, toggleSelection } from "../lists";
+import { ListPane, toggleSelection } from "../../lists";
 
-import { ListEmpty } from "../lists/status/list-empty";
+import { ListEmpty } from "../../lists/status/list-empty";
 
-import { type SiteDebugActions } from "./profile-discovery-target-row";
+import { type SiteDebugActions } from "../details/profile-discovery-target-row";
 
 import {
   ProfileSiteFilters,

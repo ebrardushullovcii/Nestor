@@ -1,10 +1,10 @@
 import { Button } from "@renderer/components/ui/button";
 import { ArrowLeft } from "lucide-react";
-import { CheckedOpenings } from "../../job-sites/checked-openings";
+import { CheckedOpenings } from "../../job-sites/openings/checked-openings";
 import type {
   useOpeningActions,
   useSourcePreviews,
-} from "../../job-sites/source-openings";
+} from "../../job-sites/openings/source-openings";
 import type { useAssistant } from "../../shared/tools/assistant-provider";
 import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 import { ReviewStorageWarning } from "../answers/card-review";

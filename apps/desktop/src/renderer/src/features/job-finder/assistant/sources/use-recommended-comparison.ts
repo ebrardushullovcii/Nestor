@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { openingKey } from "../../job-sites/source-openings";
+import { openingKey } from "../../job-sites/openings/source-openings";
 
 import type { createRecommendationDraft } from "./recommended-sources-draft";
 import { type ComparedBoard } from "./recommended-sources-draft";

@@ -3,8 +3,8 @@ import {
   type AssistantMessagePart,
   type JobCommandOutput,
 } from "@nestor/contracts";
-import { createOpeningDraft, draftField } from "../../job-sites/opening-draft";
-import { openingKey } from "../../job-sites/source-openings";
+import { createOpeningDraft, draftField } from "../../job-sites/openings/opening-draft";
+import { openingKey } from "../../job-sites/openings/source-openings";
 import { restoredReview, watchReview, type ReviewAddress } from "../answers/card-review";
 
 export type RecommendedSourcesPart = Extract<

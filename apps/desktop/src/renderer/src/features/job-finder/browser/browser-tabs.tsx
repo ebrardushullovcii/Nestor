@@ -1,7 +1,7 @@
 import { LoaderCircle, Plus, X } from "lucide-react";
 import { type DesktopBrowserState } from "@nestor/contracts";
 
-import { SiteIcon } from "../job-sites/site-icon";
+import { SiteIcon } from "../job-sites/site-list/site-icon";
 
 import type { BrowserCommand, BrowserTab } from "./browser-peek-state";
 

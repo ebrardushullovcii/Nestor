@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useSitePage } from "../../job-sites/use-site-page";
+import { useSitePage } from "../../job-sites/details/use-site-page";
 import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
 import { PopoverButton } from "../../shared/tools/popover-button";
 import {

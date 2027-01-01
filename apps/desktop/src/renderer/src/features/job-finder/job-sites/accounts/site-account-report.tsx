@@ -1,6 +1,6 @@
 import type { JobSiteProfileReport } from "@nestor/contracts";
 
-import { siteDateTime } from "./site-date";
+import { siteDateTime } from "../details/site-date";
 
 /** What searches last recorded about signing in to the site. */
 

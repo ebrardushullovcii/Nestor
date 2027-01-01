@@ -1,6 +1,6 @@
-import { siteDateTime } from "./site-date";
+import { siteDateTime } from "../details/site-date";
 
-import { SiteStatusMark } from "./site-status-mark";
+import { SiteStatusMark } from "../details/site-status-mark";
 
 /** What searches last recorded about signing in to the site. */
 

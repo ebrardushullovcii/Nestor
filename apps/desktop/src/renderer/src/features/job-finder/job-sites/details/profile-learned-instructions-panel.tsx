@@ -2,7 +2,7 @@ import { useId } from "react";
 import { Button } from "@renderer/components/ui/button";
 import type { LearnedInstructionIntelligenceSummary } from "./source-intelligence-utils";
 import { ProfileIntelligenceSummaries } from "./profile-intelligence-summaries";
-import { ProfileTextarea } from "../shared/fields/profile-form-primitives";
+import { ProfileTextarea } from "../../shared/fields/profile-form-primitives";
 import {
   type LearnedInstructionSection,
   normalizeEditableInstructionInput,

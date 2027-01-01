@@ -1,8 +1,8 @@
 import { jobSiteLabel } from "@nestor/contracts";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { ExternalLink } from "lucide-react";
-import type { useOpeningActions } from "../../job-sites/source-openings";
-import { OpeningAction } from "../../job-sites/source-openings";
+import type { useOpeningActions } from "../../job-sites/openings/source-openings";
+import { OpeningAction } from "../../job-sites/openings/source-openings";
 import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 
 import type { Dispatch, SetStateAction } from "react";

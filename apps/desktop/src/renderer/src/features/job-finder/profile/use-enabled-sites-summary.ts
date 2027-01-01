@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { JobSite, JobSitePage } from "@nestor/contracts";
-import { siteSetupNeedsAttention } from "../job-sites/profile-site-account-card";
+import { siteSetupNeedsAttention } from "../job-sites/accounts/profile-site-account-card";
 import type { BulkSiteCheckTarget } from "./use-profile-workflow";
 
 export interface EnabledSitesSummary {

@@ -1,4 +1,4 @@
-import { useSitePage } from "../job-sites/use-site-page";
+import { useSitePage } from "../job-sites/details/use-site-page";
 
 import { useMemo } from "react";
 

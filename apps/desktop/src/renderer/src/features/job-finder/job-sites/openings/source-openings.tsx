@@ -1,5 +1,5 @@
 import { formatTime } from "@renderer/lib/format-date";
-import { siteDay } from "./site-date";
+import { siteDay } from "../details/site-date";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { JobCommandOutput } from "@nestor/contracts";

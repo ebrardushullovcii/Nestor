@@ -11,12 +11,12 @@ import {
   toggleSelection,
   useListKeys,
   type ListSelection,
-} from "../lists";
-import { useSiteDetail } from "./use-site-detail";
+} from "../../lists";
+import { useSiteDetail } from "../details/use-site-detail";
 
-import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 
-import { createCoalescedRead } from "../shared/coalesced-read";
+import { createCoalescedRead } from "../../shared/coalesced-read";
 import type { useProfileSiteList } from "./use-profile-site-list";
 
 const SITE_YIELD_GAP_MS = 1000;

@@ -3,12 +3,12 @@ import { useState } from "react";
 import type { JobSite, JobSiteListSort, JobSitePage } from "@nestor/contracts";
 
 import type { useToast } from "@renderer/components/ui/toast";
-import { NO_SELECTION, type ListSelection } from "../lists";
+import { NO_SELECTION, type ListSelection } from "../../lists";
 
 import {
   type SiteCheckTarget,
   type SiteDebugActions,
-} from "./site-debug-actions";
+} from "../details/site-debug-actions";
 
 import type { useProfileSiteList } from "./use-profile-site-list";
 import type { useProfileSiteSelection } from "./use-profile-site-selection";

@@ -3,7 +3,7 @@ import { ExternalLink } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 
-import { previewLabel, SourceOpenings } from "./source-openings";
+import { previewLabel, SourceOpenings } from "../openings/source-openings";
 
 import { type SourceLead as Lead } from "./source-lead-types";
 import type { useSourceLeads } from "./use-source-leads";

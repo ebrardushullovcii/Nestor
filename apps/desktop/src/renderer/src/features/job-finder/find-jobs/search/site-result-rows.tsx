@@ -2,7 +2,7 @@ import type { JobSearchSourceState } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Link } from "react-router-dom";
-import { SiteIcon } from "../../job-sites/site-icon";
+import { SiteIcon } from "../../job-sites/site-list/site-icon";
 import { plural } from "../../lists";
 import {
   describeFailure,

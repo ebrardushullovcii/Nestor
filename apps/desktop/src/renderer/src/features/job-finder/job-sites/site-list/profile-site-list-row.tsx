@@ -4,18 +4,18 @@ import { FitText } from "@renderer/components/ui/fit-text";
 
 import { HintTip } from "@renderer/components/ui/tooltip";
 
-import { ListRowFrame } from "../lists";
+import { ListRowFrame } from "../../lists";
 
-import { describeSiteVerification } from "./site-detail-header";
+import { describeSiteVerification } from "../details/site-detail-header";
 import { SiteIcon } from "./site-icon";
-import { SiteStatusMark } from "./site-status-mark";
+import { SiteStatusMark } from "../details/site-status-mark";
 import {
   describeSiteYieldSentHint,
   formatSiteYieldRowCandidates,
-} from "./profile-site-yield-card";
-import { describeSiteProfile, siteSignedOutAt } from "./site-account-status";
+} from "../details/profile-site-yield-card";
+import { describeSiteProfile, siteSignedOutAt } from "../accounts/site-account-status";
 
-import type { ListRowState } from "../lists";
+import type { ListRowState } from "../../lists";
 /** A source's health in plain human words. Avoids showing "Healthy" when
  * search guidance has not been verified yet so rows never contradict the
  * unverified-sites summary bar above them. When most sites failed together
