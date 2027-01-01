@@ -13,22 +13,6 @@ import {
   summarizeSalaryIntent,
 } from "./salary-command-presentation";
 
-/**
- * Answer-bank phrasing ("salary expectations answer") edits stored application
- * answer text, not the structured compensation preference. Routing it here lets
- * every downstream salary path defer to the answer-bank field handler.
- */
-export function requestMentionsSalaryAnswerBank(
-  normalizedRequest: string,
-): boolean {
-  return (
-    /\bsalary (?:expectations?|expectation)\s+answer\b/.test(
-      normalizedRequest,
-    ) ||
-    /\banswer (?:for|to)(?: my)? salary expectations?\b/.test(normalizedRequest)
-  );
-}
-
 function resolveCurrencyFields(
   input: ReviseCandidateProfileInput,
   command: Extract<SalaryCommand, { kind: "parsed" }>,
@@ -87,8 +71,7 @@ function clarification(question: string): SalaryCommandOutcome {
  */
 function extractSalaryClause(request: string): string {
   const clause = segmentCommandClauses(request, fieldDescriptors).find(
-    (candidate) =>
-      candidate.family === "salary" && candidate.isAcceptedCommand,
+    (candidate) => candidate.family === "salary" && candidate.isAcceptedCommand,
   );
 
   return clause?.text ?? request;

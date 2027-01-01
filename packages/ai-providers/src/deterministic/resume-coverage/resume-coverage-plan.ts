@@ -13,19 +13,11 @@ import {
   buildTargetFamilyTokens,
 } from "./resume-coverage-target";
 import {
-  type WorkHistoryRange,
   getRange,
   hasUsableWorkHistory,
   coversMeaningfulGap,
+  type ScoredExperience,
 } from "./resume-coverage-timeline";
-
-export interface ScoredExperience {
-  experience: CandidateProfile["experiences"][number];
-  originalIndex: number;
-  range: WorkHistoryRange;
-  careerFamilyFit: ResumeCareerFamilyFit;
-  hasGroundedTechnicalEvidence: boolean;
-}
 
 function buildGuidance(input: {
   classification: ResumeCoverageClassification;

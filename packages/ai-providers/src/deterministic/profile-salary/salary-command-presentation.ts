@@ -1,5 +1,4 @@
 import type { CompensationInterval } from "@nestor/contracts";
-import type { ParsedSalaryAmounts } from "./salary-command-parse";
 
 const intervalAdjectiveByInterval: Record<CompensationInterval, string> = {
   hour: "hourly",
@@ -41,4 +40,10 @@ export function summarizeSalaryIntent(
   return intent === "minimum"
     ? "Update minimum salary"
     : "Update expected salary";
+}
+
+export interface ParsedSalaryAmounts {
+  intent: "minimum" | "maximum" | "range";
+  minimum: number | null;
+  maximum: number | null;
 }

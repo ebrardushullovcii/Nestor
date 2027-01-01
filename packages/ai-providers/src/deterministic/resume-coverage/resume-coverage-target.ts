@@ -4,7 +4,7 @@ import type {
   JobSearchPreferences,
 } from "@nestor/contracts";
 
-import type { ScoredExperience } from "./resume-coverage-plan";
+import type { ScoredExperience } from "./resume-coverage-timeline";
 
 const STOP_WORDS = new Set([
   "and",

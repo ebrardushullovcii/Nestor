@@ -4,8 +4,10 @@ import type {
 } from "@nestor/contracts";
 import { normalizeFactText } from "../profile-copilot-helpers";
 
-import { buildAmbiguityQuestion } from "./salary-command-presentation";
-import { requestMentionsSalaryAnswerBank } from "./salary-command-outcome";
+import {
+  buildAmbiguityQuestion,
+  type ParsedSalaryAmounts,
+} from "./salary-command-presentation";
 
 /**
  * Amounts below this floor carry no reliable pay period on their own ("2k"
@@ -14,12 +16,6 @@ import { requestMentionsSalaryAnswerBank } from "./salary-command-outcome";
  * as plausible annual figures when no period is stated.
  */
 export const SALARY_PERIOD_AMBIGUITY_FLOOR = 10_000;
-
-export interface ParsedSalaryAmounts {
-  intent: "minimum" | "maximum" | "range";
-  minimum: number | null;
-  maximum: number | null;
-}
 
 export type SalaryCommand =
   | { kind: "not_salary" }
@@ -60,10 +56,7 @@ function parseAmountToken(
 function extractSalaryTokens(text: string): SalaryToken[] {
   return [...text.matchAll(/(?:US\$|[$€£])?\s*(\d[\d,.]*)\s*(k|m)?\b/gi)]
     .map((match) => {
-      const amount = parseAmountToken(
-        match[1] ?? "",
-        match[2]?.toLowerCase(),
-      );
+      const amount = parseAmountToken(match[1] ?? "", match[2]?.toLowerCase());
 
       return amount === null
         ? null
@@ -106,9 +99,7 @@ export function detectSalaryInterval(
   if (/\b(?:per\s+|a\s+|\/\s*)?(?:day|daily)\b/i.test(request)) {
     return "day";
   }
-  if (
-    /\b(?:per\s+|an\s+|\/\s*)?(?:hour|hourly|\/?hrs?)\b/i.test(request)
-  ) {
+  if (/\b(?:per\s+|an\s+|\/\s*)?(?:hour|hourly|\/?hrs?)\b/i.test(request)) {
     return "hour";
   }
 
@@ -159,7 +150,9 @@ function extractMinimumIntent(
   return { amount, start: match.index, end: match.index + match[0].length };
 }
 
-function parseSalaryAmounts(normalizedRequest: string): ParsedSalaryAmounts | null {
+function parseSalaryAmounts(
+  normalizedRequest: string,
+): ParsedSalaryAmounts | null {
   const conversationalRange = normalizedRequest.match(
     /\b(?:might\s+)?consider\s+(?:US\$|[$€£])?\s*([\d,.]+)\s*(k|m)?(?:\s+(?:per|a|each)\s+(?:hour|day|week|month|year))?\s*,?\s*(?:but\s+)?(?:really\s+)?(?:i\s+)?(?:want|target|expect)\s+(?:US\$|[$€£])?\s*([\d,.]+)\s*(k|m)?\b/,
   );
@@ -346,4 +339,20 @@ export function parseSalaryCommand(request: string): SalaryCommand {
     currencyStatus: currency ? "explicit" : "needs_clarification",
     interval,
   };
+}
+
+/**
+ * Answer-bank phrasing ("salary expectations answer") edits stored application
+ * answer text, not the structured compensation preference. Routing it here lets
+ * every downstream salary path defer to the answer-bank field handler.
+ */
+export function requestMentionsSalaryAnswerBank(
+  normalizedRequest: string,
+): boolean {
+  return (
+    /\bsalary (?:expectations?|expectation)\s+answer\b/.test(
+      normalizedRequest,
+    ) ||
+    /\banswer (?:for|to)(?: my)? salary expectations?\b/.test(normalizedRequest)
+  );
 }

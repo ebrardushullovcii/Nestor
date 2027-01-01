@@ -1,4 +1,4 @@
-import type { FieldDescriptor } from "./profile-field-patch-groups";
+import type { FieldDescriptor } from "./profile-field-values";
 
 /**
  * Command families owned by specialist builders (salary, displayed location,

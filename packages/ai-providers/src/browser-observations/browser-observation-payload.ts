@@ -9,7 +9,10 @@ import {
   type BrowserVisualQuestionContext,
 } from "@nestor/contracts";
 
-export function uniqueBy<T>(values: readonly T[], getKey: (value: T) => string): T[] {
+export function uniqueBy<T>(
+  values: readonly T[],
+  getKey: (value: T) => string,
+): T[] {
   const seen = new Set<string>();
   const unique: T[] = [];
 
@@ -36,7 +39,9 @@ export function visualObservationKey(value: BrowserVisualObservation): string {
   ].join("\u0000");
 }
 
-export function visualQuestionContextKey(value: BrowserVisualQuestionContext): string {
+export function visualQuestionContextKey(
+  value: BrowserVisualQuestionContext,
+): string {
   return [
     value.id,
     value.snapshotId,
@@ -244,4 +249,11 @@ export function normalizeVisualPayload(input: {
       "The browser visual provider returned output that did not satisfy the safe observation schema.",
     ],
   });
+}
+
+export interface BrowserVisualAnalysisProvider {
+  getStatus(): AgentProviderStatus;
+  analyzeBrowserVisualSnapshot(
+    input: BrowserVisualAnalysisInput,
+  ): Promise<BrowserVisualObservationSet>;
 }

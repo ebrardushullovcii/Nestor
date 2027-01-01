@@ -1,6 +1,7 @@
-import type { CandidateProfile } from "@nestor/contracts";
-
-import type { ScoredExperience } from "./resume-coverage-plan";
+import type {
+  CandidateProfile,
+  ResumeCareerFamilyFit,
+} from "@nestor/contracts";
 
 export interface WorkHistoryRange {
   startMonth: number | null;
@@ -152,4 +153,12 @@ export function coversMeaningfulGap(input: {
   }
 
   return false;
+}
+
+export interface ScoredExperience {
+  experience: CandidateProfile["experiences"][number];
+  originalIndex: number;
+  range: WorkHistoryRange;
+  careerFamilyFit: ResumeCareerFamilyFit;
+  hasGroundedTechnicalEvidence: boolean;
 }

@@ -1,8 +1,6 @@
 import type { ResumeImportJsonValue } from "@nestor/contracts";
 import { arrayLimitForPath } from "./payload-compaction-limits";
 
-import { compactValue } from "./model-payload-compaction";
-
 const MAX_OMITTED_EVIDENCE_ID_PREVIEW = 12;
 
 const MAX_OMITTED_EVIDENCE_ID_CHARS = 96;
@@ -231,6 +229,12 @@ export function compactGroundingEvidenceItems(
   path: readonly string[],
   level: number,
   context: CompactionAttemptContext,
+  compactValue: (
+    value: ResumeImportJsonValue,
+    path: readonly string[],
+    level: number,
+    context: CompactionAttemptContext,
+  ) => ResumeImportJsonValue,
 ): ResumeImportJsonValue[] {
   const limit = Math.min(arrayLimitForPath(path, level, items), items.length);
 

@@ -6,9 +6,10 @@ import {
   type BrowserVisualAnalysisInput,
   type BrowserVisualObservationSet,
 } from "@nestor/contracts";
-import { createObservationSetId } from "./browser-observation-payload";
-
-import type { BrowserVisualAnalysisProvider } from "./browser-observation-provider";
+import {
+  createObservationSetId,
+  type BrowserVisualAnalysisProvider,
+} from "./browser-observation-payload";
 
 function buildDeterministicObservationSet(input: {
   analysisInput: BrowserVisualAnalysisInput;

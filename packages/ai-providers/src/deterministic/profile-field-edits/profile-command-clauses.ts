@@ -1,5 +1,5 @@
 import { normalizeFactText } from "../profile-copilot-helpers";
-import type { FieldDescriptor } from "./profile-field-patch-groups";
+
 import {
   type DescriptorAliasSpan,
   type CommandClause,
@@ -7,6 +7,7 @@ import {
   trailingCommandVerbPattern,
   collectCommandLikeSpans,
 } from "./profile-command-spans";
+import type { FieldDescriptor } from "./profile-field-values";
 
 export function buildClausesFromSpans(
   rawRequest: string,

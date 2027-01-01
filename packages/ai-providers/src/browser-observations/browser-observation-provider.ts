@@ -2,9 +2,7 @@ import {
   AgentProviderStatusSchema,
   BrowserVisualAnalysisInputSchema,
   BrowserVisualObservationSetSchema,
-  type AgentProviderStatus,
   type BrowserVisualAnalysisInput,
-  type BrowserVisualObservationSet,
 } from "@nestor/contracts";
 import { z } from "zod";
 import {
@@ -35,6 +33,7 @@ import {
   visualObservationKey,
   visualQuestionContextKey,
   normalizeVisualPayload,
+  type BrowserVisualAnalysisProvider,
 } from "./browser-observation-payload";
 import { createDeterministicBrowserVisualAnalysisProvider } from "./browser-observation-fallback";
 
@@ -58,13 +57,6 @@ export const OpenAiCompatibleBrowserVisualProviderOptionsSchema = z.object({
 export type OpenAiCompatibleBrowserVisualProviderOptions = z.infer<
   typeof OpenAiCompatibleBrowserVisualProviderOptionsSchema
 >;
-
-export interface BrowserVisualAnalysisProvider {
-  getStatus(): AgentProviderStatus;
-  analyzeBrowserVisualSnapshot(
-    input: BrowserVisualAnalysisInput,
-  ): Promise<BrowserVisualObservationSet>;
-}
 
 type StringMap = Record<string, string | undefined>;
 
@@ -175,9 +167,7 @@ export function createOpenAiCompatibleBrowserVisualAnalysisProvider(
                       image_url: {
                         url: input.snapshot.dataUrl!,
                         detail:
-                          input.snapshot.mode === "full_page"
-                            ? "high"
-                            : "auto",
+                          input.snapshot.mode === "full_page" ? "high" : "auto",
                       },
                     },
                   ]
@@ -197,7 +187,6 @@ export function createOpenAiCompatibleBrowserVisualAnalysisProvider(
     });
 
     return extractModelJsonFromPayload(payload);
-
   }
 
   return {
@@ -353,7 +342,9 @@ export function createBrowserVisualAnalysisProviderFromEnvironment(
           env.NESTOR_AI_VISION_REASONING_EFFORT,
       ) ?? DEFAULT_VISION_MODEL_REASONING_EFFORT,
     label: "Browser visual analysis",
-    idleTimeoutMs: parseConfiguredPositiveInteger(env.NESTOR_AI_IDLE_TIMEOUT_MS),
+    idleTimeoutMs: parseConfiguredPositiveInteger(
+      env.NESTOR_AI_IDLE_TIMEOUT_MS,
+    ),
 
     streaming: parseConfiguredBoolean(env.NESTOR_AI_STREAMING),
     retryBaseDelayMs: parseConfiguredPositiveInteger(

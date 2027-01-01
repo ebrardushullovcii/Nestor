@@ -1,8 +1,6 @@
 import type { ExtractResumeImportStageInput } from "../resume-import";
-import {
-  compactOpenAiCompatibleUserPayload,
-  ResumeImportBudgetError,
-} from "../openai-compatible-request-compaction";
+import { compactOpenAiCompatibleUserPayload } from "../openai-compatible-request-compaction";
+import { ResumeImportBudgetError } from "../request-compaction/model-payload-compaction";
 
 /** Omitted saved fields mean empty/unknown; explicit false and zero remain facts. */
 export function compactSavedContext(value: unknown): unknown {

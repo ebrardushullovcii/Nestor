@@ -7,48 +7,17 @@ import {
   getMatchingResolutionStatus,
   normalizeFactText,
 } from "../profile-copilot-helpers";
-import { valuesMatch } from "./profile-field-values";
+import {
+  valuesMatch,
+  type PatchOperationName,
+  type FieldDescriptor,
+} from "./profile-field-values";
 
 import {
   clearVerbMaskPattern,
   collectCommandLikeSpans,
 } from "./profile-command-spans";
 import { buildClausesFromSpans } from "./profile-command-clauses";
-
-export type PatchApplyMode = ProfileCopilotPatchGroup["applyMode"];
-
-export type PatchOperationName =
-  | "replace_identity_fields"
-  | "replace_work_eligibility_fields"
-  | "replace_professional_summary_fields"
-  | "replace_narrative_fields"
-  | "replace_application_identity_fields"
-  | "replace_skill_group_fields"
-  | "replace_profile_list_fields"
-  | "replace_search_preferences_fields";
-
-export type ReviewDomain =
-  | "identity"
-  | "work_eligibility"
-  | "professional_summary"
-  | "narrative"
-  | "search_preferences"
-  | null;
-
-export interface FieldDescriptor<TValue> {
-  aliases: readonly string[];
-  applyMode: PatchApplyMode;
-  key: string;
-  matchesRequest?: (normalizedRequest: string) => boolean;
-  operation: PatchOperationName;
-  reviewDomain: ReviewDomain;
-  title: string;
-  parseValue: (
-    detail: string | null,
-    normalizedRequest: string,
-  ) => TValue | undefined;
-  readCurrentValue: (input: ReviseCandidateProfileInput) => TValue;
-}
 
 export function requestMentionsAlias(
   normalizedRequest: string,

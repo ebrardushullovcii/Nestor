@@ -14,10 +14,6 @@ import {
   compactGroundingEvidenceItems,
   withGroundingEvidenceCompactionMetadata,
 } from "./grounding-evidence-compaction";
-import {
-  FullFitEvidenceBudgetError,
-  ResumeImportBudgetError,
-} from "../openai-compatible-request-compaction";
 
 const DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS = 196_000;
 
@@ -48,7 +44,7 @@ function estimateSerializedLength(value: unknown): number {
   }
 }
 
-export function compactValue(
+function compactValue(
   value: ResumeImportJsonValue,
   path: readonly string[],
   level: number,
@@ -60,7 +56,13 @@ export function compactValue(
 
   if (Array.isArray(value)) {
     if (matchesPathSuffix(path, ["groundingEvidence", "items"])) {
-      return compactGroundingEvidenceItems(value, path, level, context);
+      return compactGroundingEvidenceItems(
+        value,
+        path,
+        level,
+        context,
+        compactValue,
+      );
     }
 
     const limited = value.slice(0, arrayLimitForPath(path, level, value));
@@ -228,3 +230,8 @@ export function compactOpenAiCompatibleUserPayload(input: {
     `OpenAI-compatible payload exceeds charBudget after compaction for ${input.operation}.`,
   );
 }
+
+/** A full read cannot omit supplied evidence to fit the model budget. */
+export class FullFitEvidenceBudgetError extends Error {}
+
+export class ResumeImportBudgetError extends Error {}

@@ -9,10 +9,11 @@ import type { BrowserVisualAnalysisInput, Tool } from "@nestor/contracts";
 import type { ChatWithToolsOptions } from "../shared";
 import { logFallbackError } from "../openai-compatible-shared";
 import type { ModelApiMode } from "../openai-compatible-transport";
-import { FullFitEvidenceBudgetError } from "../openai-compatible-request-compaction";
+
 import { isOpenCodeBaseUrl } from "../model-request-identity";
 
 import type { EnvironmentClientState } from "./environment-client-state";
+import { FullFitEvidenceBudgetError } from "../request-compaction/model-payload-compaction";
 
 /** Sampling support was verified on this route, not on arbitrary models. */
 export function isStableFitRoute(route: {
