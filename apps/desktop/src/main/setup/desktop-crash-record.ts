@@ -48,7 +48,16 @@ export function openDesktopCrashRecord(directory: string) {
   };
   try {
     mkdirSync(directory, { recursive: true });
-    if (existsSync(pending)) record({ kind: "previous-run-interrupted" });
+    if (existsSync(pending)) {
+      // What that run reported before it ended may be why it ended.
+      const last = readDesktopCrashRecord(directory);
+      const sameRun =
+        last && Date.parse(last.recordedAt) >= statSync(pending).mtimeMs;
+      record({
+        kind: "previous-run-interrupted",
+        ...(sameRun ? { lastError: last.kind } : {}),
+      });
+    }
     writeFileSync(pending, "", { mode: 0o600 });
   } catch {
     // Disk errors must not interfere with startup.

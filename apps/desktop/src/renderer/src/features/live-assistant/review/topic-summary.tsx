@@ -27,8 +27,8 @@ export function TopicSummary(props: {
         <Panel className="grid justify-items-start gap-3 px-5 py-4">
           <p className="max-w-[70ch] text-sm leading-6 text-foreground-soft">
             {props.record.lines.length
-              ? "Writing a summary sends the full transcript, your notes and private questions to your AI provider."
-              : "Writing a summary sends your private questions and notes to your AI provider."}
+              ? "What was discussed, topic by topic, and what comes next. Your AI provider reads the whole call."
+              : "There’s no transcript. Your AI can summarize your private questions and notes."}
           </p>
           <Button size="sm" onClick={write}>
             <Sparkles /> Write summary

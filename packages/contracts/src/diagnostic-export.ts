@@ -9,17 +9,21 @@ import {
 
 const CountSchema = z.number().int().nonnegative();
 
+const DesktopCrashKindSchema = z.enum([
+  "uncaughtException",
+  "unhandledRejection",
+  "renderer-gone",
+  "child-oom",
+  "main-exit",
+  "previous-run-interrupted",
+]);
+
 export const DesktopCrashRecordSchema = z
   .object({
     recordedAt: IsoDateTimeSchema,
-    kind: z.enum([
-      "uncaughtException",
-      "unhandledRejection",
-      "renderer-gone",
-      "child-oom",
-      "main-exit",
-      "previous-run-interrupted",
-    ]),
+    kind: DesktopCrashKindSchema,
+    /** What an interrupted run had last reported, if anything. */
+    lastError: DesktopCrashKindSchema.optional(),
     reason: z
       .enum([
         "abnormal-exit",
