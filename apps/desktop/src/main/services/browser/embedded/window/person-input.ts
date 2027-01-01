@@ -2,7 +2,6 @@ import { traceEvent } from "@nestor/core/run-trace";
 
 import type { BrowserState } from "../embedded-browser-state";
 import { describeOperations, emit } from "./published-state";
-import { clearIdleAutomationCloseTimer } from "../automation/idle-close";
 import { openTabForPerson } from "../tab-management/tab-handover";
 import { clearFocusReleaseTimer } from "./focus-emulation";
 import { schedulePreparedFormSyncForTab } from "../application-forms/prepared-form-saves";
@@ -74,7 +73,7 @@ export function handleUserInput(
 
 /** Called only after the native input ledger has excluded automation. */
 function notePersonInput(state: BrowserState, tabId: string): void {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   const applicationKeys = [...state.ownedTabs.entries()]
     .filter(([, tabs]) => tabs.has(tabId))
     .map(([key]) => key);
@@ -107,7 +106,7 @@ function takeTab(
   operationIds: readonly string[],
   message = STEPPED_IN_ABORT_MESSAGE,
 ): void {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   const stopping = [...state.operationClaims.entries()].filter(([, claim]) =>
     operationIds.includes(claim.id),
   );

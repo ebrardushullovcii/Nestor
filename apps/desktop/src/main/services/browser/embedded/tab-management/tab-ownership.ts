@@ -1,5 +1,4 @@
 import type { BrowserState } from "../embedded-browser-state";
-import { scheduleIdleAutomationClose } from "../automation/idle-close";
 import {
   isTabHeldByPerson,
   ownerHasSendEvidence,
@@ -191,7 +190,7 @@ export function releaseOwnedTabs(
     } else state.releasedOwnedTabs.add(id);
   }
   closeReleasedOwnedTabs(state);
-  scheduleIdleAutomationClose(state);
+  state.idleTeardown.schedule();
 }
 
 export function closeReleasedOwnedTabs(state: BrowserState): void {

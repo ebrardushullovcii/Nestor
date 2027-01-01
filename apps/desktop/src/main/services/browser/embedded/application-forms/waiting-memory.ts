@@ -13,7 +13,6 @@ import {
 } from "../waiting-memory/close-form";
 import type { WaitingFormMemory } from "@nestor/contracts";
 import type { BrowserState } from "../embedded-browser-state";
-import { scheduleIdleAutomationClose } from "../automation/idle-close";
 import { hasTabCapacity } from "../tab-management/tab-counts";
 
 export const MEMORY_SAMPLE_INTERVAL_MS = 1_000;
@@ -216,7 +215,7 @@ export async function runReduceWaitingFormMemory(
     state.memoryCleanup = null;
     state.memoryCleanupPending = false;
     state.memoryCleanupDeferExcess = false;
-    scheduleIdleAutomationClose(state);
+    state.idleTeardown.schedule();
   });
   await state.memoryCleanup;
   return getWaitingFormMemory(state);

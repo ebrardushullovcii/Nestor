@@ -11,7 +11,6 @@ import {
 import type { BrowserState } from "../embedded-browser-state";
 import { type BrowserPage } from "../embedded-browser-state";
 import { scheduleCoalescedEmit, emit } from "../window/published-state";
-import { clearIdleAutomationCloseTimer } from "../automation/idle-close";
 import { parkedFlowTabs } from "../tab-management/tab-facts";
 import { hasTabCapacity, reportTabLimit } from "../tab-management/tab-counts";
 import { getSession } from "../session";
@@ -67,7 +66,7 @@ export function createPage(
     reportTabLimit(state);
     throw new Error("The browser is full. Close an unused tab to continue.");
   }
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   const destination = normalizeBrowserNavigation(url);
   const view = new WebContentsView({
     ...popupOptions,

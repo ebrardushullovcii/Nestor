@@ -1,10 +1,6 @@
 import type { Browser } from "playwright";
 import { BrowserCdpBridge } from "../cdp-bridge/browser-cdp-bridge";
 import type { BrowserState } from "./embedded-browser-state";
-import {
-  clearIdleAutomationCloseTimer,
-  scheduleIdleAutomationClose,
-} from "./automation/idle-close";
 import { parkedFlowTabs } from "./tab-management/tab-facts";
 import { disconnectAutomation } from "./automation/stop-automation";
 import { getSession } from "./session";
@@ -24,7 +20,7 @@ export async function getOpenBrowser(
 }
 
 export async function connect(state: BrowserState): Promise<Browser> {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   while (state.closePromise && !state.activityPaused && !state.closedByPerson)
     await state.closePromise;
   return connectInternal(state, false);
@@ -36,21 +32,21 @@ export async function connect(state: BrowserState): Promise<Browser> {
  * an application.
  */
 export async function waitUntilReady(state: BrowserState): Promise<void> {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   while (state.closePromise && !state.activityPaused && !state.closedByPerson)
     await state.closePromise;
   const browser = await connectInternal(state, false);
   if (!browser.isConnected() || browser.contexts().length === 0) {
     throw new Error("The embedded browser is not ready for automation yet.");
   }
-  if (state.operations.size === 0) scheduleIdleAutomationClose(state);
+  if (state.operations.size === 0) state.idleTeardown.schedule();
 }
 
 async function connectInternal(
   state: BrowserState,
   observationOnly: boolean,
 ): Promise<Browser> {
-  if (!observationOnly) clearIdleAutomationCloseTimer(state);
+  if (!observationOnly) state.idleTeardown.clear();
   if ((!observationOnly && automationRefused(state)) || state.closing)
     throw new Error(
       "Browser activity is paused. Resume it from the browser toolbar.",
@@ -120,7 +116,7 @@ async function connectInternal(
   state.connection = creation;
   void creation.catch(() => {
     if (state.connection === creation) disconnectAutomation(state);
-    if (state.operations.size === 0) scheduleIdleAutomationClose(state);
+    if (state.operations.size === 0) state.idleTeardown.schedule();
   });
   return creation;
 }

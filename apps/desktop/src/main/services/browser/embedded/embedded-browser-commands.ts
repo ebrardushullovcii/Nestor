@@ -11,10 +11,6 @@ import {
 } from "./page-lifecycle/browser-navigation";
 import type { BrowserState } from "./embedded-browser-state";
 import { isPausedForPerson, getState, emit } from "./window/published-state";
-import {
-  clearIdleAutomationCloseTimer,
-  scheduleIdleAutomationClose,
-} from "./automation/idle-close";
 import { hasRetainedPages } from "./tab-management/tab-facts";
 import { closeTabForAutomation } from "./tab-management/tab-handover";
 import { requestAttention } from "./window/attention";
@@ -68,7 +64,7 @@ export async function command(
     return getState(state);
   }
   if (command.type === "open") {
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
     state.closed = false;
     setPresentation(state, "peek");
     if (command.url) {
@@ -81,7 +77,7 @@ export async function command(
       if (existingPage) selectPage(state, existingPage.id);
       else createPage(state, requestedUrl);
     }
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
   } else if (command.type === "minimize") {
     if (state.activeTabId)
       void flushPreparedFormsForTab(state, state.activeTabId);
@@ -96,12 +92,12 @@ export async function command(
       await close(state, "idle");
       return getState(state);
     }
-    scheduleIdleAutomationClose(state);
+    state.idleTeardown.schedule();
   } else if (command.type === "expand") {
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
     setPresentation(state, command.expanded ? "expanded" : "peek");
   } else if (command.type === "take_control") {
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
     if (state.activeTabId) takeTabByPerson(state, state.activeTabId, true);
   } else if (command.type === "resume") {
     await state.handoverPromise;
@@ -133,16 +129,16 @@ export async function command(
     const owners = handedBack.flatMap(([, tabOwners]) => tabOwners);
     if (owners.length > 0 && state.activityHooks?.handback)
       void state.activityHooks.handback(owners).catch(() => undefined);
-    scheduleIdleAutomationClose(state);
+    state.idleTeardown.schedule();
   } else if (command.type === "select_tab") {
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
     selectPage(state, command.tabId);
   } else if (command.type === "close_finished_tabs") closeFinishedTabs(state);
   else if (command.type === "new_tab") openPersonTab(state, "about:blank");
   else if (command.type === "close_tab") {
     await closeTab(state, command.tabId);
   } else {
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
     if (state.activeTabId) takeTabByPerson(state, state.activeTabId, false);
     const page = state.activeTabId
       ? state.pageMap.get(state.activeTabId)
@@ -197,7 +193,7 @@ export async function command(
 
 /** A tab the person opens is theirs: no run reuses, navigates or closes it. */
 function openPersonTab(state: BrowserState, url: string): void {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   const page = createPage(state, url, {
     beforeAnnounce: (id) => state.personTabs.add(id),
   });

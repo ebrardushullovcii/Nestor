@@ -1,10 +1,6 @@
 import type { BrowserState } from "../embedded-browser-state";
 import { type ActivityHooks } from "../embedded-browser-state";
 import { emit } from "../window/published-state";
-import {
-  clearIdleAutomationCloseTimer,
-  scheduleIdleAutomationClose,
-} from "./idle-close";
 import { abortOperations } from "./stop-automation";
 
 export function setActivityHooks(
@@ -17,13 +13,13 @@ export function setActivityHooks(
 export function syncActivityPaused(state: BrowserState, paused: boolean): void {
   state.activityPaused = paused;
   if (paused) {
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
     abortOperations(
       state,
       "Stopped because you paused Job Finder. Resume activity when you are ready.",
     );
   } else {
-    scheduleIdleAutomationClose(state);
+    state.idleTeardown.schedule();
   }
   emit(state);
 }
@@ -40,7 +36,7 @@ export function isClosedByPerson(state: BrowserState): boolean {
 export function clearPersonPause(state: BrowserState): void {
   if (!state.closedByPerson) return;
   state.closedByPerson = false;
-  scheduleIdleAutomationClose(state);
+  state.idleTeardown.schedule();
   emit(state);
 }
 

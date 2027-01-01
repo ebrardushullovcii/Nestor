@@ -1,7 +1,6 @@
 import { waitingFormsOverBudget } from "../application-forms/waiting-form-memory";
 import type { BrowserState } from "../embedded-browser-state";
 import { emit } from "../window/published-state";
-import { clearIdleAutomationCloseTimer } from "../automation/idle-close";
 import { MAX_TOTAL_TABS, openTabCount, hasTabCapacity } from "./tab-counts";
 import {
   activeWaitingHeadroom,
@@ -35,7 +34,7 @@ export function markPreparedForm(
 ): boolean {
   const tabs = state.ownedTabs.get(owner);
   if (!tabs?.size) return false;
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   state.preparedForms.set(owner, nextPreparedFormOrder(state));
   state.preparedFormMarkedAt.set(owner, Date.now());
   if (options.questionOnly) state.questionOnlyForms.add(owner);

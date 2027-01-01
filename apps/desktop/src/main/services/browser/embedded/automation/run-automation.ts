@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserState } from "../embedded-browser-state";
 import { scheduleCoalescedEmit, emit } from "../window/published-state";
-import {
-  clearIdleAutomationCloseTimer,
-  scheduleIdleAutomationClose,
-} from "./idle-close";
 import { MAX_TOTAL_TABS, openTabCount } from "../tab-management/tab-counts";
 import { flushFocusRelease } from "../window/focus-emulation";
 import { syncTabLifecycle } from "../tab-management/tab-sleep";
@@ -66,7 +62,7 @@ export async function runAutomation<T>(
 ): Promise<T> {
   // An idle cleanup that started first owns the session until it finishes
   // closing its connections. New work can connect as soon as it is done.
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   while (state.closePromise && !state.activityPaused && !state.closedByPerson)
     await state.closePromise;
   if (automationRefused(state))
@@ -81,7 +77,7 @@ export async function runAutomation<T>(
     ? AbortSignal.any([signal, controller.signal])
     : controller.signal;
   state.operations.set(controller, label);
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   if (state.memoryCleanupIdleTimer !== null) {
     clearTimeout(state.memoryCleanupIdleTimer);
     state.memoryCleanupIdleTimer = null;
@@ -220,7 +216,7 @@ export async function runAutomation<T>(
         void flushFocusRelease(state, id).catch(() => undefined);
       }
       void state.bridge?.syncFocusEmulation().catch(() => undefined);
-      scheduleIdleAutomationClose(state);
+      state.idleTeardown.schedule();
     }
     if (state.operations.size === 0 || state.presentation !== "minimized") {
       emit(state);

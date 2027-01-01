@@ -1,6 +1,5 @@
 import type { BrowserState } from "../embedded-browser-state";
 import { emit } from "../window/published-state";
-import { scheduleIdleAutomationClose } from "../automation/idle-close";
 import { isApplicationTab, parkedFlowTabs } from "../tab-management/tab-facts";
 import { clearFocusReleaseTimer } from "../window/focus-emulation";
 import { flushPreparedFormsForTab } from "../application-forms/prepared-form-saves";
@@ -181,7 +180,7 @@ export function closePage(
     /* Contents may already have been destroyed natively. */
   }
   if (options?.scheduleIdleClose !== false) {
-    scheduleIdleAutomationClose(state);
+    state.idleTeardown.schedule();
   }
 }
 

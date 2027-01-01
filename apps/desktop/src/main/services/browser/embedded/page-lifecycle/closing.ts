@@ -1,7 +1,6 @@
 import type { BrowserWindow } from "electron";
 import type { BrowserState } from "../embedded-browser-state";
 import { isPausedForPerson, emit } from "../window/published-state";
-import { clearIdleAutomationCloseTimer } from "../automation/idle-close";
 import { hasRetainedPages } from "../tab-management/tab-facts";
 import {
   disconnectAutomation,
@@ -110,7 +109,7 @@ export async function close(
   state.closing = true;
   state.automationPageStagger.cancelPending();
   clearMemoryCleanupContinuation(state);
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   state.memoryCleanupPending = false;
   state.memoryCleanupWaitingForCapacity = false;
   state.releasePending = false;

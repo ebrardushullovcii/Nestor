@@ -1,7 +1,6 @@
 import type { BrowserState } from "../embedded-browser-state";
 import { type BrowserPage } from "../embedded-browser-state";
 import { scheduleCoalescedEmit, emit } from "../window/published-state";
-import { scheduleIdleAutomationClose } from "../automation/idle-close";
 import { hasTabCapacity } from "../tab-management/tab-counts";
 import { clearFocusReleaseTimer } from "../window/focus-emulation";
 import { clearPreparedFormSyncTimer } from "../application-forms/prepared-form-saves";
@@ -101,7 +100,7 @@ export function forgetPage(state: BrowserState, page: BrowserPage): void {
       deferExcessWhileActive: true,
     }).catch(() => undefined);
   }
-  scheduleIdleAutomationClose(state);
+  state.idleTeardown.schedule();
   const presentationChanged = hadVisibleTab && isBackstageOnlyState(state);
   if (wasActive && hadVisibleTab && !isBackstageOnlyState(state)) {
     layout(state);

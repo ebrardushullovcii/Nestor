@@ -1,10 +1,6 @@
 import type { DesktopBrowserAttention } from "@nestor/contracts";
 import type { BrowserState } from "../embedded-browser-state";
 import { emit } from "./published-state";
-import {
-  clearIdleAutomationCloseTimer,
-  scheduleIdleAutomationClose,
-} from "../automation/idle-close";
 
 export function setApplicationHandoff(
   state: BrowserState,
@@ -12,7 +8,7 @@ export function setApplicationHandoff(
   attention: DesktopBrowserAttention | null,
 ): void {
   if (attention && state.pageMap.has(tabId)) {
-    clearIdleAutomationCloseTimer(state);
+    state.idleTeardown.clear();
     state.applicationHandoffs.set(tabId, attention);
     state.tabAttentions.delete(tabId);
     if (state.attentionTabId === tabId) {
@@ -22,7 +18,7 @@ export function setApplicationHandoff(
   } else {
     state.applicationHandoffs.delete(tabId);
     state.tabAttentions.delete(tabId);
-    scheduleIdleAutomationClose(state);
+    state.idleTeardown.schedule();
   }
   emit(state);
 }
@@ -32,7 +28,7 @@ export function requestAttention(
   attention: DesktopBrowserAttention,
   tabId: string | null = state.activeTabId,
 ): void {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   if (tabId && state.parkedTabs.has(tabId)) {
     state.parkedTabs.set(tabId, attention);
   } else if (tabId) {

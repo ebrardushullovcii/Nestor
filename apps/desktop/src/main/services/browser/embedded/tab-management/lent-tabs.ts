@@ -1,6 +1,5 @@
 import type { BrowserState } from "../embedded-browser-state";
 import { emit } from "../window/published-state";
-import { clearIdleAutomationCloseTimer } from "../automation/idle-close";
 import { openTabForPerson, closeTabForAutomation } from "./tab-handover";
 
 /**
@@ -12,7 +11,7 @@ export async function lendTab(
   state: BrowserState,
   tabId: string,
 ): Promise<void> {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   const page = state.pageMap.get(tabId);
   if (!page || page.contents.isDestroyed())
     throw new Error("That browser tab is closed.");

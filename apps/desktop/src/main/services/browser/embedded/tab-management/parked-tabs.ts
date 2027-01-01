@@ -1,7 +1,6 @@
 import type { DesktopBrowserAttention } from "@nestor/contracts";
 import type { BrowserState } from "../embedded-browser-state";
 import { emit } from "../window/published-state";
-import { clearIdleAutomationCloseTimer } from "../automation/idle-close";
 import {
   ownerHasSendEvidence,
   getApplicationTabIds,
@@ -26,7 +25,7 @@ export function parkTab(
   tabId: string,
   attention: DesktopBrowserAttention,
 ): void {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   if (!state.pageMap.has(tabId)) {
     requestAttention(state, attention, tabId);
     return;
@@ -50,7 +49,7 @@ export function reopenParkedTab(
   tabId: string | null,
   attention: DesktopBrowserAttention,
 ): string {
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   if (
     tabId &&
     (!attention.handoff?.source ||
@@ -134,7 +133,7 @@ export async function claimApplicationHandoff(
 /** Shows one tab to the person (a parked tab opened from Needs you). */
 export function showTab(state: BrowserState, tabId: string): boolean {
   if (!state.pageMap.has(tabId)) return false;
-  clearIdleAutomationCloseTimer(state);
+  state.idleTeardown.clear();
   state.closed = false;
   setPresentation(state, "peek");
   selectPage(state, tabId);
