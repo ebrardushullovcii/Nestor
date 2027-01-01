@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { type DesktopBrowserState } from "@nestor/contracts";
 
-import { ActionMenu, type MenuAction } from "../shared/action-menu";
+import { ActionMenu, type MenuAction } from "../shared/tools/action-menu";
 
 import type {
   BrowserCommand,

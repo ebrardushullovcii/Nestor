@@ -18,7 +18,7 @@ import {
 import { cn } from "@renderer/lib/cn";
 
 import { applyEditorPatch } from "./apply-editor-patch";
-import type { ResumePreviewTarget } from "../../shared/resume-preview";
+import type { ResumePreviewTarget } from "../../shared/resume/resume-preview";
 
 /**
  * A request to open one field, from a click on the preview. `key` is new for

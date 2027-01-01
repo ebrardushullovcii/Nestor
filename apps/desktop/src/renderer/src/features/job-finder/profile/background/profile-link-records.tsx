@@ -5,11 +5,11 @@ import type { ProfileBackgroundArrays } from "../basics/profile-field-array-type
 import {
   ProfileInput,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { ProfileRecordCard } from "./profile-record-card";
 import { Controller } from "react-hook-form";
 import { candidateLinkKindValues } from "@nestor/contracts";
-import { FormSelect } from "../../shared/form-select";
+import { FormSelect } from "../../shared/fields/form-select";
 import {
   joinRecordSubtitle,
   formatLinkKindLabel,

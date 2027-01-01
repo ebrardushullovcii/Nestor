@@ -14,7 +14,7 @@ import {
 } from "../lists";
 import { useSiteDetail } from "./use-site-detail";
 
-import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
 
 import { createCoalescedRead } from "../shared/coalesced-read";
 import type { useProfileSiteList } from "./use-profile-site-list";

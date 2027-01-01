@@ -2,8 +2,8 @@ import { useEffect } from "react";
 import {
   describeScreen,
   screenForPathname,
-} from "../shared/assistant-context-capture";
-import { useAssistant } from "../shared/assistant-provider";
+} from "../shared/tools/assistant-context-capture";
+import { useAssistant } from "../shared/tools/assistant-provider";
 import { useAssistantConversation } from "./use-assistant-conversation";
 
 import { STARTERS } from "./assistant-starters";

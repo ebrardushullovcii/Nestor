@@ -1,4 +1,4 @@
-import { ActionMenu, type MenuAction } from "../../shared/action-menu";
+import { ActionMenu, type MenuAction } from "../../shared/tools/action-menu";
 
 export function ProfileRemoveMenu({
   label,

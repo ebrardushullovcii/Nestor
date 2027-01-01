@@ -3,7 +3,7 @@ import { Checkbox } from "@renderer/components/ui/checkbox";
 import { ExternalLink } from "lucide-react";
 import type { useOpeningActions } from "../job-sites/source-openings";
 import { OpeningAction } from "../job-sites/source-openings";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 
 import type { Dispatch, SetStateAction } from "react";
 import { type RecommendationChoice } from "./recommended-source-choices";

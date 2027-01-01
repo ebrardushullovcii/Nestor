@@ -5,12 +5,12 @@ import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
-import { describeRedactions } from "../shared/handoff-text";
+import { describeRedactions } from "../shared/notices/handoff-text";
 import { cn } from "@renderer/lib/cn";
 import type { BadgeTone } from "../shared/job-finder-types";
 import { readActivityFeedNow } from "./use-activity-feed";
-import { useDeviceOffline } from "../shared/use-device-offline";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { useDeviceOffline } from "../shared/notices/use-device-offline";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import {
   describeMove,
   describeMovedOn,

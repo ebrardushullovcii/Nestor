@@ -4,11 +4,11 @@ import { type ProfileSetupStep } from "@nestor/contracts";
 
 import { useToast } from "@renderer/components/ui/toast";
 
-import { useAssistantContextSource } from "../shared/assistant-provider";
+import { useAssistantContextSource } from "../shared/tools/assistant-provider";
 import {
   flattenDirtyFields,
   profileFieldForEditorPath,
-} from "../shared/assistant-context-capture";
+} from "../shared/tools/assistant-context-capture";
 
 import { formatProfileSetupStepLabel } from "../profile/setup/profile-setup-steps";
 

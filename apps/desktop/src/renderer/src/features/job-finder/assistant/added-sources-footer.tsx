@@ -1,8 +1,8 @@
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { ExternalLink, Search } from "lucide-react";
-import { TECHNICAL_DETAILS_LABEL } from "../shared/describe-failure";
-import { sourceReviewHref } from "../shared/job-finder-route-hrefs";
+import { TECHNICAL_DETAILS_LABEL } from "../shared/notices/describe-failure";
+import { sourceReviewHref } from "../shared/navigation/job-finder-route-hrefs";
 import type { AssistantPartActions } from "./assistant-part-actions";
 import type { AddedSourcesPart, useAddedSources } from "./use-added-sources";
 

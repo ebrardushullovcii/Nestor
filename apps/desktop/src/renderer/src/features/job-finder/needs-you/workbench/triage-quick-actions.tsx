@@ -3,7 +3,7 @@ import {
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
 import { cn } from "@renderer/lib/cn";
-import { AskAssistantButton } from "../../shared/ask-assistant-button";
+import { AskAssistantButton } from "../../shared/tools/ask-assistant-button";
 
 export function TriageQuickActions({
   quickGroups,

@@ -1,6 +1,6 @@
 import { type JobRow } from "@nestor/contracts";
 import { useCallback, useEffect, useRef } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import type { useAutoOpenedJob } from "./use-find-active-job";
 import type { useSourceView } from "./use-find-preferences";
 import type { useFindResults } from "./use-find-results";

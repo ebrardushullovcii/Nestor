@@ -1,7 +1,7 @@
 import { siteComparisonKey } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Search } from "lucide-react";
-import { searchSelectedSites } from "../shared/search-selected-sites";
+import { searchSelectedSites } from "../shared/navigation/search-selected-sites";
 import type { AssistantPartActions } from "./assistant-part-actions";
 
 import type { Dispatch, SetStateAction } from "react";

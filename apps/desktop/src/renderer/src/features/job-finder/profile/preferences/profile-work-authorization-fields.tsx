@@ -10,7 +10,7 @@ import {
   ProfileInput,
   ProfileTextarea,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import {
   PROFILE_WORK_CONSTRAINT_COPY,
   workAuthorizationInOwnWordsExample,

@@ -10,7 +10,7 @@ import { joinListInput, parseListInput } from "../../shared/job-finder-utils";
 import {
   ProfileInput,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import {
   parseProfileLocationDraft,
   ProfileListEditor,

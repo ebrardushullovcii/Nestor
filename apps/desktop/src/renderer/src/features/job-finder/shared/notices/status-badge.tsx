@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Send } from "lucide-react";
 import { Badge } from "@renderer/components/ui/badge";
 import { cn } from "@renderer/lib/cn";
-import type { BadgeTone } from "./job-finder-types";
+import type { BadgeTone } from "../job-finder-types";
 
 const READY_TO_SEND = "Ready to send";
 

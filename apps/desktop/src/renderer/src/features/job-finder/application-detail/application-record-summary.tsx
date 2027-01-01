@@ -13,7 +13,7 @@ import {
   type describeApplyReason,
   type describeStructuredFailure,
   plainApplyReason,
-} from "../shared/apply-failure";
+} from "../shared/notices/apply-failure";
 
 import { EvidenceReview } from "./record/evidence-review";
 import { RecordJumps } from "./record/record-jumps";

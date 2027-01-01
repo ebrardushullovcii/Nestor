@@ -10,8 +10,8 @@ import type {
 } from "@nestor/contracts";
 import { describeApplicationStatus } from "@nestor/contracts";
 
-import { plainBrowserFailureText } from "./describe-failure";
-import type { BadgeTone } from "./job-finder-types";
+import { plainBrowserFailureText } from "../notices/describe-failure";
+import type { BadgeTone } from "../job-finder-types";
 
 export const LEVELS: readonly ResumeLevel[] = [
   "original",

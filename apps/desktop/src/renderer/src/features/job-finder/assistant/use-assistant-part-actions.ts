@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { useAssistant } from "../shared/assistant-provider";
+import type { useAssistant } from "../shared/tools/assistant-provider";
 import { type AssistantPartActions } from "./assistant-part-actions";
 import type { RecommendationDrafts } from "./recommended-sources-draft";
 import type { useAssistantConversation } from "./use-assistant-conversation";

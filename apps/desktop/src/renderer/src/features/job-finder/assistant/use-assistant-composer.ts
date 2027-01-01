@@ -8,7 +8,7 @@ import {
   type DragEvent,
   type RefObject,
 } from "react";
-import type { useAssistant } from "../shared/assistant-provider";
+import type { useAssistant } from "../shared/tools/assistant-provider";
 import type { useAssistantConversation } from "./use-assistant-conversation";
 
 import type { useComposerDraft } from "./use-composer-draft";

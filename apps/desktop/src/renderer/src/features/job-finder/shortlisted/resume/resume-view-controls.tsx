@@ -13,7 +13,7 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { PopoverButton } from "../../shared/popover-button";
+import { PopoverButton } from "../../shared/tools/popover-button";
 import { FilterOption } from "../../lists/list-tools";
 import { cn } from "@renderer/lib/cn";
 import { ResumeHistoryTools } from "./resume-history-tools";
@@ -21,7 +21,7 @@ import {
   LEVEL_CHOICE_HINT,
   LEVEL_LABEL,
   LEVELS,
-} from "../../shared/resume-format";
+} from "../../shared/resume/resume-format";
 
 interface ResumeViewControlsProps {
   job: JobDetail;

@@ -2,7 +2,7 @@ import type { DailyPreparationReason, DailyRunReport } from "@nestor/contracts";
 import { ArrowUpRight } from "lucide-react";
 
 import { Button } from "@renderer/components/ui/button";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
+import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
 
 const reasons = {
   place: ["Location restriction", "Location restrictions"],

@@ -3,7 +3,7 @@ import { type useDetailSheet, plural, besideList } from "../lists";
 
 import { ListEmpty } from "../lists/list-empty";
 import { useStageCounts } from "../lists/use-stage-counts";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { useLaunchReads } from "../shared/launch-reads";
 import { ApplicationDetail } from "../application-detail/application-detail";
 import type { useApplicationsList } from "./use-applications-list";

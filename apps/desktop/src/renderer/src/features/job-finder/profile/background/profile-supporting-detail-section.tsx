@@ -2,7 +2,7 @@ import type { UseFormReturn } from "react-hook-form";
 import { Button } from "@renderer/components/ui/button";
 import type { ProfileEditorValues } from "../editing/profile-editor";
 import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
-import { EmptyState } from "../../shared/empty-state";
+import { EmptyState } from "../../shared/notices/empty-state";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";
 import { ProfileProjectRecords } from "./profile-project-records";

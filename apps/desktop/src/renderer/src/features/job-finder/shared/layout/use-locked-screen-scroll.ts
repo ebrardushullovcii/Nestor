@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { getJobFinderScrollBehavior } from "./job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../navigation/job-finder-scroll-behavior";
 import { scrollLockedContentByKey } from "./locked-keyboard-scroll";
 import {
   getLockedHeaderSettleScrollTop,

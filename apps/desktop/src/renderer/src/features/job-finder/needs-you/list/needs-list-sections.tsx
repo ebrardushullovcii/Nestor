@@ -2,8 +2,8 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { ChevronRight } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
-import type { useWorkThrough } from "../../shared/work-through";
-import { workThrough } from "../../shared/work-through";
+import type { useWorkThrough } from "../../shared/notices/work-through";
+import { workThrough } from "../../shared/notices/work-through";
 
 import type { ApplicationRow } from "@nestor/contracts";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";

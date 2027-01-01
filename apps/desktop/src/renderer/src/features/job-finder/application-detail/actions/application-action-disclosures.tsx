@@ -1,5 +1,5 @@
 import { Check, CircleStop, RotateCcw, Sparkles, X } from "lucide-react";
-import type { MenuAction } from "../../shared/action-menu";
+import type { MenuAction } from "../../shared/tools/action-menu";
 import type { ApplyActionBusy } from "./application-action-types";
 
 export function applicationMenuActions(options: {

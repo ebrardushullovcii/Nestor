@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
-import { openUrlInJobFinderBrowser } from "../../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 import { describeError } from "../use-application";
 
 /**

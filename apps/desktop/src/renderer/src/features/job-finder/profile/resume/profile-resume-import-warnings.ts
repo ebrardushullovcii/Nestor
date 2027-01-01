@@ -1,8 +1,8 @@
 import { isResumeImportRunInProgress } from "@nestor/contracts";
 import type { ResumeImportFieldCandidateSummary } from "@nestor/contracts";
 import { getResumeImportStageFallbackSummary } from "./resume-import-quality-note";
-import { resumeReadRefusedMessage } from "../../shared/ai-account-import-message";
-import type { useAiAccountRefusals } from "../../shared/use-ai-account-needs";
+import { resumeReadRefusedMessage } from "../../shared/notices/ai-account-import-message";
+import type { useAiAccountRefusals } from "../../shared/notices/use-ai-account-needs";
 import type { ProfileResumePanelProps } from "./profile-resume-panel-types";
 
 /**

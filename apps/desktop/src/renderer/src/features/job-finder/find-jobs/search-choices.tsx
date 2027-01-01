@@ -7,7 +7,7 @@ import { Button } from "@renderer/components/ui/button";
 import { CircleStop, Plus, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { useNavigate } from "react-router-dom";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import {
   adoptSearchSettings,
   createInitialSearchDraft,

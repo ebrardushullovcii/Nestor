@@ -2,7 +2,7 @@ import { APPLICATION_STATUS_WORDS } from "@nestor/contracts";
 
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
-import { COULD_NOT_APPLY_LABEL, RowStatusMark } from "../../shared/calm-status";
+import { COULD_NOT_APPLY_LABEL, RowStatusMark } from "../../shared/notices/calm-status";
 import type { BadgeTone } from "../../shared/job-finder-types";
 import type { describeStatus } from "./tracker-format";
 

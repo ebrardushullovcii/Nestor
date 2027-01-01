@@ -1,7 +1,7 @@
-import { isTyping } from "../shared/is-typing";
+import { isTyping } from "../shared/navigation/is-typing";
 import { useContext, useEffect, useRef } from "react";
 
-import { KeptRouteVisibilityContext } from "../shared/kept-route-visibility";
+import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
 
 import { prepareListRowTransition } from "./list-row-transition";
 

@@ -11,7 +11,7 @@ import {
   toggleSelection,
   useListKeys,
 } from "../lists";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import { FIND_JOBS_FILTER_SELECTOR } from "./find-jobs-list";
 import { TRIAGE_ACTIONS, type TriageAction } from "./triage-actions";
 import type { useAssistantFindContext } from "./use-find-assistant";

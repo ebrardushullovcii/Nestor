@@ -1,6 +1,6 @@
 import { cn } from "@renderer/lib/cn";
 import { useContext, useEffect, useMemo, useRef } from "react";
-import { KeptRouteVisibilityContext } from "../shared/kept-route-visibility";
+import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
 import type { ListPaneProps } from "./list-pane-props";
 import { ListReadError } from "./list-read-error";
 import { ListModeContext } from "./list-row-press";

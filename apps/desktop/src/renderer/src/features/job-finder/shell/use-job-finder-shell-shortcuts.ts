@@ -5,8 +5,8 @@ import {
   isEditableShortcutTarget,
   isImeComposingEvent,
   isInteractiveShortcutTarget,
-} from "../shared/job-finder-shortcuts";
-import { useHasOpenJobFinderOverlays } from "../shared/job-finder-overlay-ownership";
+} from "../shared/navigation/job-finder-shortcuts";
+import { useHasOpenJobFinderOverlays } from "../shared/navigation/job-finder-overlay-ownership";
 import { focusVisibleListSearch } from "./list-search-focus";
 
 interface UseJobFinderShellShortcutsInput {

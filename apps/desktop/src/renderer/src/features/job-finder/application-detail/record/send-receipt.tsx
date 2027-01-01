@@ -1,6 +1,6 @@
 import type { ApplicationDetails } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { StatusBadge } from "../../shared/status-badge";
+import { StatusBadge } from "../../shared/notices/status-badge";
 import {
   evidenceDestination,
   evidenceSource,

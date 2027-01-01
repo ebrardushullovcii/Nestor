@@ -2,7 +2,7 @@ import {
   describeFailure,
   plainBrowserFailureText,
   plainRecordedJobFinderText,
-} from "../shared/describe-failure";
+} from "../shared/notices/describe-failure";
 import type { BadgeTone } from "../shared/job-finder-types";
 import type { ActivityStatus } from "./activity-item-type";
 export function tone(status: ActivityStatus): BadgeTone {

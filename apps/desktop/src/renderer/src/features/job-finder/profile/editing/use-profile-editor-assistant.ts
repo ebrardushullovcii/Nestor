@@ -1,11 +1,11 @@
 import type { ProfileSetupState } from "@nestor/contracts";
 import { buildProfileSectionStarterQuestion } from "./profile-copilot-prompts";
 import type { ProfileSection } from "../profile-screen-progress";
-import { useAssistantContextSource } from "../../shared/assistant-provider";
+import { useAssistantContextSource } from "../../shared/tools/assistant-provider";
 import {
   flattenDirtyFields,
   profileFieldForEditorPath,
-} from "../../shared/assistant-context-capture";
+} from "../../shared/tools/assistant-context-capture";
 import type { ProfileForm, PreferencesForm } from "./profile-form-types";
 
 export function useProfileEditorAssistant(

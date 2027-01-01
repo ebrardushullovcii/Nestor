@@ -3,7 +3,7 @@ import type {
   ApplicationDetails,
 } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { CopyButton } from "../../shared/copy-button";
+import { CopyButton } from "../../shared/tools/copy-button";
 import { evidenceDestination } from "./receipt-basis";
 import { formatWhen } from "../timeline/tracker-format";
 import { pageHost } from "./record-description";

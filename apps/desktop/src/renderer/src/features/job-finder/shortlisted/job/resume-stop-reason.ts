@@ -1,4 +1,4 @@
-import { applyFailureLine } from "../../shared/apply-failure";
+import { applyFailureLine } from "../../shared/notices/apply-failure";
 import type { StopReason, StopState } from "./application-stop-reason";
 
 function toStopState(state: string): StopState | null {

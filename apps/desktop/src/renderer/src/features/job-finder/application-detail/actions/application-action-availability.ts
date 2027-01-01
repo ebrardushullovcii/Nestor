@@ -5,7 +5,7 @@ import {
   type ApplicationDetails,
   type ApplicationWorkState,
 } from "@nestor/contracts";
-import { aiAccessStep } from "../../shared/ai-access-wait";
+import { aiAccessStep } from "../../shared/notices/ai-access-wait";
 
 import {
   type useWaitingTask,

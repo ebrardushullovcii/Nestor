@@ -6,7 +6,7 @@ import {
 } from "@renderer/components/ui/segmented-control";
 import { SlidersHorizontal } from "lucide-react";
 import { FilterGroup } from "../lists";
-import { PopoverButton } from "../shared/popover-button";
+import { PopoverButton } from "../shared/tools/popover-button";
 import { ManageSitesLink } from "./manage-sites-link";
 import type { SearchPanelProps, useSearchChoices } from "./search-choices";
 import { SitePicker, useSearchSitePicker } from "./site-picker";

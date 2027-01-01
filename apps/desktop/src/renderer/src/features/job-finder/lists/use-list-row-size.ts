@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import type { ListRefs } from "./list-pane-props";
 import { isInHiddenKeptRoute } from "./list-route-visibility";
 

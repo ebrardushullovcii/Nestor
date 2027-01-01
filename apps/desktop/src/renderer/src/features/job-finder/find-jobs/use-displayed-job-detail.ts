@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { useJobDetail } from "../lists";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import type { JobDetailPaneProps } from "./job-detail-props";
 
 /** As long as an application's pane is held while it is read. */

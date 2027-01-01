@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ProfileSetupStep } from "@nestor/contracts";
 
-import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
 import {
   focusProfileRecord,
   openProfileDisclosures,

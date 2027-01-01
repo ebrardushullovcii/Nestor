@@ -4,7 +4,7 @@ import type {
   ProfileEditorValues,
   SearchPreferencesEditorValues,
 } from "../editing/profile-editor";
-import { JOB_FINDER_SETTINGS_RESUME_LEVEL_HREF } from "../../shared/job-finder-route-hrefs";
+import { JOB_FINDER_SETTINGS_RESUME_LEVEL_HREF } from "../../shared/navigation/job-finder-route-hrefs";
 import { ProfilePreferencesEligibilitySection } from "./profile-preferences-eligibility-section";
 import { ProfilePreferencesTargetingSection } from "./profile-preferences-sections";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";

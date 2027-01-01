@@ -1,5 +1,5 @@
 import type { JobDetail, ResumeDraft } from "@nestor/contracts";
-import type { shortlistedBadge } from "../../shared/resume-format";
+import type { shortlistedBadge } from "../../shared/resume/resume-format";
 import type { ResumePaneProps } from "./resume-pane-model";
 import { type StoredResume } from "@nestor/contracts";
 import { RotateCcw } from "lucide-react";

@@ -1,5 +1,5 @@
 import type { NeedsYouTask, NeedsYouTriageItem } from "@nestor/contracts";
-import { plainText } from "../../shared/handoff-text";
+import { plainText } from "../../shared/notices/handoff-text";
 import {
   companiesLine,
   eligibilityScopeLine,

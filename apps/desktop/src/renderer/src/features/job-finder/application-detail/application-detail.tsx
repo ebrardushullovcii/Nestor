@@ -6,8 +6,8 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Briefcase, ExternalLink, FileText, History } from "lucide-react";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
+import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
 import { useApplyActions } from "./actions/apply-actions";
 import { TrackerBadge } from "./timeline/tracker-badge";
 import { DetailFold, DetailFolds } from "./detail-fold";
@@ -17,7 +17,7 @@ import { useApplicationDraft } from "./timeline/application-event-draft";
 import { useApplicationTrackerActions } from "./timeline/use-application-tracker-actions";
 import { useId } from "react";
 import { useNavigate } from "react-router-dom";
-import { useDeviceOffline } from "../shared/use-device-offline";
+import { useDeviceOffline } from "../shared/notices/use-device-offline";
 import {
   DetailSheetBack,
   ListReadError,

@@ -8,7 +8,7 @@ import {
 } from "@nestor/contracts";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { readListView } from "../lists/use-list-continuity";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { type PostingDateChoice } from "./find-scope-controls";
 import { type RescoreSelection } from "./rescore-saved-jobs";
 import type { useFindRoute } from "./use-find-route";

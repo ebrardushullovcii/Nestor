@@ -3,7 +3,7 @@ import {
   type DailyRunState,
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
-import { stoppedSearch } from "../shared/paused-search";
+import { stoppedSearch } from "../shared/notices/paused-search";
 import { runningLine } from "./search-running-progress";
 import type { SearchStatusProps } from "./search-status-props";
 

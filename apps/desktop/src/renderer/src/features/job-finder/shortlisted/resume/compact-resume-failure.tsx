@@ -2,14 +2,14 @@ import type { ReactNode } from "react";
 import { type StoredResume } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
-import { plainBrowserFailureText } from "../../shared/describe-failure";
+import { plainBrowserFailureText } from "../../shared/notices/describe-failure";
 import type { CompactNoteItem } from "../changes/compact-note";
 import {
   describeResumeFailure,
   EXCLUSION_KIND_LABEL,
   LEVEL_LABEL,
   POSTING_LABEL,
-} from "../../shared/resume-format";
+} from "../../shared/resume/resume-format";
 import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
 
 interface BuildCompactFailureNoticeInput {

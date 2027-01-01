@@ -1,7 +1,7 @@
 import type { JobCommandInput, RescoreSavedScope } from "@nestor/contracts";
 import { type Ref } from "react";
 
-import type { MenuAction } from "../shared/action-menu";
+import type { MenuAction } from "../shared/tools/action-menu";
 
 export type Selection = JobCommandInput<"rescore_selected_preview">;
 export type RescoreOpenRequest = Selection | { scope: RescoreSavedScope };

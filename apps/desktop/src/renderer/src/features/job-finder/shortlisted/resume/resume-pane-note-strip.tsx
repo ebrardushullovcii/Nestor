@@ -11,7 +11,7 @@ import { type ResumeViewMode, type StoredResume } from "@nestor/contracts";
 import type { StopReason } from "../job/application-stop-reason";
 import { CompactNotes } from "../changes/compact-note";
 import { buildResumeNoticeItems } from "./resume-pane-notices";
-import { JOB_FINDER_SETTINGS_AI_HREF } from "../../shared/job-finder-route-hrefs";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "../../shared/navigation/job-finder-route-hrefs";
 
 interface ResumePaneNoteStripProps {
   job: JobDetail;

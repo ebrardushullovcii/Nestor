@@ -1,6 +1,6 @@
 import { type JobRow } from "@nestor/contracts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { KeptRouteVisibilityContext } from "../shared/kept-route-visibility";
+import { KeptRouteVisibilityContext } from "../shared/layout/kept-route-visibility";
 import type { useSourceView } from "./use-find-preferences";
 
 /** How long the open row stays out of view before "Show in list" appears. */

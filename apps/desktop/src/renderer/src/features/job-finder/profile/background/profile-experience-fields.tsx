@@ -2,8 +2,8 @@ import { Controller } from "react-hook-form";
 import { workModeValues } from "@nestor/contracts";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
-import { CheckboxField } from "../../shared/checkbox-field";
-import { FormSelect } from "../../shared/form-select";
+import { CheckboxField } from "../../shared/fields/checkbox-field";
+import { FormSelect } from "../../shared/fields/form-select";
 import {
   formatStatusLabel,
   joinListInput,
@@ -14,7 +14,7 @@ import {
   ProfileInput,
   ProfileMonthInput,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { ProfileOptionalSection } from "./profile-optional-section";
 import { ProfileListEditor } from "./profile-list-editor";
 import { EMPLOYMENT_TYPE_VALUES } from "../preferences/profile-employment-types";

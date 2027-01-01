@@ -7,7 +7,7 @@ import {
 } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PAGE_HEIGHT, PAGE_WIDTH, ResumePaper } from "../../shared/resume-preview";
+import { PAGE_HEIGHT, PAGE_WIDTH, ResumePaper } from "../../shared/resume/resume-preview";
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 

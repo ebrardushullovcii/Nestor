@@ -9,7 +9,7 @@ import { type StoredResume } from "@nestor/contracts";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { ResumeJobMenu } from "../job/resume-job-menu";
 import { DetailSheetBack } from "../../lists";
-import type { shortlistedBadge } from "../../shared/resume-format";
+import type { shortlistedBadge } from "../../shared/resume/resume-format";
 import { ShortlistStatusMark } from "../job/shortlist-status-mark";
 import { ShortlistJobDetailsButton } from "../job/shortlist-job-details";
 

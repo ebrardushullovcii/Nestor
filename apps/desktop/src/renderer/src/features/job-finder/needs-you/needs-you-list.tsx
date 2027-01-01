@@ -1,5 +1,5 @@
 import { LIST_DETAIL_REGION_ID, ListDetailLayout } from "../lists";
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { NeedsListDetail } from "./list/needs-list-detail";
 import type { NeedsViewProps } from "./needs-view-props";
 import type { useTriage } from "./workbench/use-triage";

@@ -14,8 +14,8 @@ import { Button } from "@renderer/components/ui/button";
 import { ProfileSetupImportErrorAlert } from "../profile/setup/profile-setup-import-error-alert";
 import { getResumeImportStageFallbackNotes } from "../profile/resume/profile-resume-panel";
 import { getResumeImportStageFallbackSummary } from "../profile/resume/resume-import-quality-note";
-import { resumeReadRefusedMessage } from "../shared/ai-account-import-message";
-import { useAiAccountRefusals } from "../shared/use-ai-account-needs";
+import { resumeReadRefusedMessage } from "../shared/notices/ai-account-import-message";
+import { useAiAccountRefusals } from "../shared/notices/use-ai-account-needs";
 
 const NOTICE_DISMISSED_STORAGE_KEY_PREFIX =
   "nestor.profile-setup-import-notice-dismissed-v1:";

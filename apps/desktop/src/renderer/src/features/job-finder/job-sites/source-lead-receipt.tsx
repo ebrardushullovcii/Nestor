@@ -2,7 +2,7 @@ import { Search } from "lucide-react";
 
 import { Button } from "@renderer/components/ui/button";
 
-import { AskAssistantButton } from "../shared/ask-assistant-button";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
 
 import {
   siteCount,

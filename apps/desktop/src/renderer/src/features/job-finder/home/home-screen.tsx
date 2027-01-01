@@ -6,16 +6,16 @@ import { useNavigate } from "react-router-dom";
 import { takeLaunchList } from "../lists/use-list-continuity";
 import { ReplyCheckNotice } from "../replies/reply-check-notice";
 import { useReplyCheck } from "../replies/use-reply-check";
-import { markFirstScreenShown } from "../shared/after-first-screen";
+import { markFirstScreenShown } from "../shared/layout/after-first-screen";
 import {
   answeredInLastThirtyDays,
   sentInLastThirtyDays,
 } from "../shared/home-sent";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { useLaunchReads } from "../shared/launch-reads";
-import { PageHeader } from "../shared/page-header";
-import { useAiAccountNeeds } from "../shared/use-ai-account-needs";
-import { useSearchStatus } from "../shared/use-search-status";
+import { PageHeader } from "../shared/layout/page-header";
+import { useAiAccountNeeds } from "../shared/notices/use-ai-account-needs";
+import { useSearchStatus } from "../shared/notices/use-search-status";
 import { useHomeSummary } from "./use-home-summary";
 
 import { HomeDashboard } from "./home-dashboard";

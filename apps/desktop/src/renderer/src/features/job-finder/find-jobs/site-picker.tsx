@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSitePage } from "../job-sites/use-site-page";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
-import { PopoverButton } from "../shared/popover-button";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
+import { PopoverButton } from "../shared/tools/popover-button";
 import {
   SitePickerContents,
   type SitePickerProps,

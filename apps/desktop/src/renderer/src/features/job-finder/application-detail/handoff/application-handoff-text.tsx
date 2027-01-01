@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { describeRedactions } from "../../shared/handoff-text";
+import { describeRedactions } from "../../shared/notices/handoff-text";
 import { useToast } from "@renderer/components/ui/toast";
-import { openUrlInJobFinderBrowser } from "../../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 import { cn } from "@renderer/lib/cn";
 import { splitAnswerSheetItems, splitAnswerSheetRow } from "../record/answer-sheet";
 

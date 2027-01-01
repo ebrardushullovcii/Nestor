@@ -1,7 +1,7 @@
 import { Button } from "@renderer/components/ui/button";
 import { Popover } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/cn";
-import { isImeComposingEvent } from "./job-finder-shortcuts";
+import { isImeComposingEvent } from "../navigation/job-finder-shortcuts";
 import {
   StatusAction,
   StatusDot,

@@ -1,6 +1,6 @@
 import { type TrackerReplySource } from "@nestor/contracts";
 import { useState } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import { type ChangeScope } from "../replies/reply-tracking";
 import { useBoardCheckNoticeRow } from "./board-check-notice";
 import { useReplyCheckNoticeRows } from "../replies/reply-check-notice";

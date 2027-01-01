@@ -3,9 +3,9 @@ import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
-import { useEffectWhileKeptRouteShown } from "./kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../layout/kept-route-visibility";
 import { describeFailure } from "./describe-failure";
-import { applicationNeedRoute } from "./triage-format";
+import { applicationNeedRoute } from "../triage-format";
 
 /** Resolve at the click, including a step which changed during the run. */
 export function OpenApplicationNeed({

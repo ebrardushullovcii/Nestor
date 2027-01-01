@@ -5,7 +5,7 @@ import type {
 } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 import { useCallback, useImperativeHandle, useRef, useState } from "react";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
 import type {
   RescoreOpenRequest,
   RescoreSavedJobsProps,

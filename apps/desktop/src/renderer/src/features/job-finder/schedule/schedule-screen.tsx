@@ -1,5 +1,5 @@
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
-import { PageHeader } from "../shared/page-header";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { PageHeader } from "../shared/layout/page-header";
 import { ScheduleEventDialog } from "./schedule-event-dialog";
 import { ScheduleScreenBody } from "./schedule-screen-body";
 import { ScheduleTabs, ScheduleToolbar } from "./schedule-toolbar";

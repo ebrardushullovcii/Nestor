@@ -10,8 +10,8 @@ import type { ToastInput } from "@renderer/components/ui/toast";
 import { applicationPageUrl } from "@nestor/contracts";
 import { ExternalLink, RotateCcw } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { openUrlInJobFinderBrowser } from "../../shared/open-outside-links";
-import { OpenApplicationNeed } from "../../shared/open-application-need";
+import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
+import { OpenApplicationNeed } from "../../shared/notices/open-application-need";
 import { openPreparedApplication } from "../../application-detail/actions/open-application";
 import { describeError } from "../resume/resume-command-error";
 

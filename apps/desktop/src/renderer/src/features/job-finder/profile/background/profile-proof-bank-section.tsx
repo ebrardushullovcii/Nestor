@@ -7,11 +7,11 @@ import type {
   ProofBankExperienceOption,
 } from "../editing/profile-editor";
 import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
-import { EmptyState } from "../../shared/empty-state";
+import { EmptyState } from "../../shared/notices/empty-state";
 import {
   ProfileInput,
   ProfileTextarea,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { ProfileRecordCard } from "./profile-record-card";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";

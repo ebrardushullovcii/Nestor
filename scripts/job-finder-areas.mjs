@@ -35,6 +35,7 @@ export const JOB_FINDER_AREAS = {
  * the rest in these smaller folders, by what the person is doing.
  */
 export const JOB_FINDER_AREA_PARTS = {
+  "shared": ["fields","notices","layout","resume","navigation","tools"],
   "application-detail": ["actions","record","timeline","handoff"],
   shortlisted: [
     "list",

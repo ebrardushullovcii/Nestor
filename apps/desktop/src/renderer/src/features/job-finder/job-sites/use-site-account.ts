@@ -2,10 +2,10 @@ import { useState } from "react";
 
 import type { JobSiteProfileState } from "@nestor/contracts";
 
-import { useAiConnectionState } from "../shared/ai-connection-status";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { useAiConnectionState } from "../shared/notices/ai-connection-status";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 
-import { refreshNeedsYouCounts } from "../shared/use-needs-you-count";
+import { refreshNeedsYouCounts } from "../shared/notices/use-needs-you-count";
 
 /** What searches last recorded about signing in to the site. */
 

@@ -3,8 +3,8 @@ import { cn } from "@renderer/lib/cn";
 import { formatDateTime } from "@renderer/lib/format-date";
 import { Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
-import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
+import { isImeComposingEvent } from "../shared/navigation/job-finder-shortcuts";
 
 /** "Dec 18, 4:02 PM · 6 messages", or "Empty" for a chat never used. */
 function describeConversationMeta(conversation: AssistantConversation): string {

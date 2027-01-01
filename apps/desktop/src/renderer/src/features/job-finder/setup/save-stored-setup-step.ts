@@ -6,9 +6,9 @@ import type {
   ResumeApplicationMode,
 } from "@nestor/contracts";
 import type { useToast } from "@renderer/components/ui/toast";
-import { describeFailure } from "../shared/describe-failure";
+import { describeFailure } from "../shared/notices/describe-failure";
 
-import { requestFirstSearch } from "../shared/first-search";
+import { requestFirstSearch } from "../shared/navigation/first-search";
 
 import { profileEdits } from "../profile/editing/profile-edits";
 import {

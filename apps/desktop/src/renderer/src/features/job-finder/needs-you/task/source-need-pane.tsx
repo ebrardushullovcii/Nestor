@@ -5,7 +5,7 @@ import {
   workThrough,
   type SiteCheck,
   type WorkItem,
-} from "../../shared/work-through";
+} from "../../shared/notices/work-through";
 
 /**
  * A job site search could not read until the person finishes a sign-in or

@@ -7,15 +7,15 @@ import type {
 import type { PaneSnapshot } from "./resume-pane-model";
 import type { useProfileResumeDefaults } from "./use-profile-resume-defaults";
 import type { StoredResume, ResumeLevel } from "@nestor/contracts";
-import { applyFailureLine } from "../../shared/apply-failure";
+import { applyFailureLine } from "../../shared/notices/apply-failure";
 import type { StopReason } from "../job/application-stop-reason";
-import { aiAccessStep } from "../../shared/ai-access-wait";
+import { aiAccessStep } from "../../shared/notices/ai-access-wait";
 import { resumeFailureNoticeKey } from "./resume-failure-notice";
 import {
   applyFailed,
   shortlistedBadge,
   LEVEL_LABEL,
-} from "../../shared/resume-format";
+} from "../../shared/resume/resume-format";
 
 export function describePaneApplication({
   effectiveApplication,

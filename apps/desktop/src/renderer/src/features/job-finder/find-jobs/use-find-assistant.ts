@@ -1,9 +1,9 @@
 import { type TriageStage } from "@nestor/contracts";
 import { useRef } from "react";
 import { useAssistantListView } from "../lists/use-assistant-list-view";
-import { useAssistantContextSource } from "../shared/assistant-provider";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useAssistantContextSource } from "../shared/tools/assistant-provider";
+import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import type {
   useFindFloor,
   useFindPreferences,

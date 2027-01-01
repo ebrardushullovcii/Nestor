@@ -1,5 +1,5 @@
 import type { BadgeTone } from "../../shared/job-finder-types";
-import { COULD_NOT_APPLY_LABEL, RowStatusMark } from "../../shared/calm-status";
+import { COULD_NOT_APPLY_LABEL, RowStatusMark } from "../../shared/notices/calm-status";
 
 const dotClass: Record<BadgeTone, string> = {
   active: "bg-(--info-text)",

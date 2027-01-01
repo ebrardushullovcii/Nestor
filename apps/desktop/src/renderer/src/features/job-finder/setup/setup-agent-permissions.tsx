@@ -9,7 +9,7 @@ import {
   GoogleSignInBrowserAction,
   browserPermissionChoices,
 } from "../settings/settings-ai-behavior-section";
-import { ToggleField } from "../shared/toggle-field";
+import { ToggleField } from "../shared/fields/toggle-field";
 
 /**
  * What the agent may do on its own, shown once during setup. A new profile

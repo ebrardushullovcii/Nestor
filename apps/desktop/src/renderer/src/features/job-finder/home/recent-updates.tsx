@@ -6,7 +6,7 @@ import { X } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { PANEL, PANEL_TITLE } from "./home-panel";
 import { formatDateTime } from "@renderer/lib/format-date";
 

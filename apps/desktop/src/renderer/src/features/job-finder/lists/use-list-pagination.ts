@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import type { ListPaneProps } from "./list-pane-props";
 
 export function useListPagination<Row extends { id: number }>(

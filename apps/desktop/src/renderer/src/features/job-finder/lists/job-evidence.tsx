@@ -2,8 +2,8 @@ import type { JobDetail } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { AskAssistantButton } from "../shared/ask-assistant-button";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
+import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
 import { STAGE_LABEL } from "./job-format";
 
 function FactList(props: { title: string; items: readonly string[] }) {

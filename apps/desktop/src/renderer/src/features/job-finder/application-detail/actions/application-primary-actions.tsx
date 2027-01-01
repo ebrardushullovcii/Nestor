@@ -1,4 +1,4 @@
-import type { aiAccessStep } from "../../shared/ai-access-wait";
+import type { aiAccessStep } from "../../shared/notices/ai-access-wait";
 import { type ApplicationDetails, type NeedsYouTask } from "@nestor/contracts";
 import {
   ArrowRight,
@@ -12,11 +12,11 @@ import {
 } from "lucide-react";
 import type { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
-import { openUrlInJobFinderBrowser } from "../../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 import {
   JOB_FINDER_SETTINGS_AI_HREF,
   savedJobHref,
-} from "../../shared/job-finder-route-hrefs";
+} from "../../shared/navigation/job-finder-route-hrefs";
 import type { ApplyActionBusy } from "./application-action-types";
 import type { useWaitingTask } from "./application-action-status";
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import { useNavigate } from "react-router-dom";
 import type { DesktopBrowserState } from "@nestor/contracts";
 import { ListReadError } from "../lists";

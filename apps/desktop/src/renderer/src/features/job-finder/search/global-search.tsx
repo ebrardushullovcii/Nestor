@@ -11,11 +11,11 @@ import {
   JOB_FINDER_GLOBAL_SEARCH_LABEL,
   type JobFinderGlobalSearchEntry,
 } from "./search-entries";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
 import {
   eventMatchesJobFinderShortcut,
   isImeComposingEvent,
-} from "../shared/job-finder-shortcuts";
+} from "../shared/navigation/job-finder-shortcuts";
 import { JobFinderGlobalSearch } from "./search-field";
 import type { JobFinderGlobalSearchMore } from "./use-saved-job-search";
 import "./global-search.css";

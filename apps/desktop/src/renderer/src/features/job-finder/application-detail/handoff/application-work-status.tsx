@@ -7,7 +7,7 @@ import type { applicationDetailState } from "../application-detail-state";
 
 import { cn } from "@renderer/lib/cn";
 import { MODEL_WAIT_WORDS } from "../timeline/tracker-format";
-import { applyFailureLine, plainApplyReason } from "../../shared/apply-failure";
+import { applyFailureLine, plainApplyReason } from "../../shared/notices/apply-failure";
 import {
   UnconfirmedSendNote,
   PendingReceiptCheck,

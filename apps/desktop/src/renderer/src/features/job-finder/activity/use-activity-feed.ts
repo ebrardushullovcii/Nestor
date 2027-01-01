@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { ActivityFeed } from "@nestor/contracts";
 
-import { afterFirstScreen } from "../shared/after-first-screen";
+import { afterFirstScreen } from "../shared/layout/after-first-screen";
 
 /**
  * Activity's rows from the job store, read once the first screen is shown

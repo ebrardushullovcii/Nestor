@@ -13,7 +13,7 @@ import { listRowTransitions, moveRowFocus } from "./list-row-transition";
 import { WHEEL_SUPPRESS_MS } from "./list-window-metrics";
 import type { useListWindow } from "./use-list-window";
 
-import type { KeptRouteVisibility } from "../shared/kept-route-visibility";
+import type { KeptRouteVisibility } from "../shared/layout/kept-route-visibility";
 type WindowState<Row extends { id: number }> = ReturnType<
   typeof useListWindow<Row>
 >;

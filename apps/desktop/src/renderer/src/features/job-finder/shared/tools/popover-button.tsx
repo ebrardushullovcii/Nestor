@@ -13,8 +13,8 @@ import { Button } from "@renderer/components/ui/button";
 import { Popover } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/cn";
 import { useMenuDismiss } from "./action-menu";
-import { useBoundedFloatingSurface } from "./bounded-floating-surface";
-import { useEffectWhileKeptRouteShown } from "./kept-route-visibility";
+import { useBoundedFloatingSurface } from "../layout/bounded-floating-surface";
+import { useEffectWhileKeptRouteShown } from "../layout/kept-route-visibility";
 
 /**
  * A button that opens a small panel of choices under it: a list's Filters, a

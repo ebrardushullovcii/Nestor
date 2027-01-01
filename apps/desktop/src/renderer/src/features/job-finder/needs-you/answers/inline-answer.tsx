@@ -2,7 +2,7 @@ import { type NeedsYouTask } from "@nestor/contracts";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
 import { forwardRef, useId } from "react";
-import { plainText } from "../../shared/handoff-text";
+import { plainText } from "../../shared/notices/handoff-text";
 import { renderMultipleChoices } from "./inline-multiple-choices";
 import { renderSingleChoice } from "./inline-single-choice";
 

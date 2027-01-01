@@ -3,7 +3,7 @@ import { useToast } from "@renderer/components/ui/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openPreparedApplication } from "../application-detail/actions/open-application";
 import { onApplicationChanges } from "../shared/application-changes";
-import { describeFailure } from "../shared/describe-failure";
+import { describeFailure } from "../shared/notices/describe-failure";
 import type { AnswerRecipient } from "./progress/answer-progress";
 import { failureToast } from "./needs-action-error";
 

@@ -7,7 +7,7 @@ import type {
   JobSearchPreferences,
   CommitProfileEditsInput,
 } from "@nestor/contracts";
-import { getJobFinderErrorDetail } from "../shared/describe-failure";
+import { getJobFinderErrorDetail } from "../shared/notices/describe-failure";
 
 interface ProfileCacheEntry {
   overview: ProfileOverview;

@@ -4,9 +4,9 @@ import { type DesktopBrowserState } from "@nestor/contracts";
 import {
   JOB_FINDER_BROWSER_LABEL,
   OPEN_JOB_FINDER_BROWSER_ACTION,
-} from "../shared/job-finder-browser-handoff-copy";
+} from "../shared/navigation/job-finder-browser-handoff-copy";
 
-import { HEADER_ATTENTION_BADGE_STYLE } from "../shared/header-tool-count";
+import { HEADER_ATTENTION_BADGE_STYLE } from "../shared/tools/header-tool-count";
 
 import type { BrowserCommand, BrowserStatus } from "./browser-peek-state";
 

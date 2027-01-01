@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import { CountFigure, ListRowFrame } from "../../lists";
 import type { ListRowState } from "../../lists";
-import { handoffText } from "../../shared/handoff-text";
+import { handoffText } from "../../shared/notices/handoff-text";
 import type { Item, SiteRow } from "./needs-list-items";
 import { KIND, siteName, waitingLabel } from "./needs-list-items";
 import { GroupHeader } from "./needs-list-sections";

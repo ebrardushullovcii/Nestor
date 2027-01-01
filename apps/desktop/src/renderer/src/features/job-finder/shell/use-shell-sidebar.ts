@@ -1,6 +1,6 @@
 import { animateIn } from "@renderer/lib/motion";
 
-import type { useAssistant } from "../shared/assistant-provider";
+import type { useAssistant } from "../shared/tools/assistant-provider";
 import { useAssistantSideMenuCollapse } from "../assistant/use-assistant-side-menu-collapse";
 import { useLayoutEffect, useRef } from "react";
 

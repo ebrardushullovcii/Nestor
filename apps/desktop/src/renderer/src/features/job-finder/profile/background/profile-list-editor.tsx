@@ -7,7 +7,7 @@ import { cn } from "@renderer/lib/cn";
 import {
   ProfileFieldHint,
   profileInputClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 
 interface ProfileListEditorProps {
   className?: string;

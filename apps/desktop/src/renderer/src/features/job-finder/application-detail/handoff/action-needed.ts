@@ -2,7 +2,7 @@ import {
   isEligibilityConflictConfirmKey,
   type NeedsYouTask,
 } from "@nestor/contracts";
-import { CONFIRM_STEP_DONE_ACTION } from "../../shared/job-finder-browser-handoff-copy";
+import { CONFIRM_STEP_DONE_ACTION } from "../../shared/navigation/job-finder-browser-handoff-copy";
 import { cleanFormLabel } from "../record/answer-sheet";
 import { hostOf } from "./action-needed-links";
 

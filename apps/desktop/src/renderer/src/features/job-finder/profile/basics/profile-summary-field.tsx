@@ -4,7 +4,7 @@ import type { ProfileEditorValues } from "../editing/profile-editor";
 import {
   ProfileAutoGrowTextarea,
   ProfileFieldHint,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { PROFILE_BASICS_SUMMARY_HINT } from "./profile-basics-copy";
 import { BasicsGroup } from "./profile-basics-group";
 

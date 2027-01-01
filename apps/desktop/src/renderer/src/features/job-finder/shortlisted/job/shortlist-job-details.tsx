@@ -5,7 +5,7 @@ import { useCallback, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { useJobFinderOverlayOwnership } from "../../shared/job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../../shared/navigation/job-finder-overlay-ownership";
 import { cleanDescription } from "../../lists";
 import {
   JobEligibilityNotice,
@@ -17,7 +17,7 @@ import {
 import {
   EXCLUSION_KIND_LABEL,
   POSTING_LABEL,
-} from "../../shared/resume-format";
+} from "../../shared/resume/resume-format";
 
 const EMPLOYMENT_TYPE_LABELS: Readonly<Record<string, string>> = {
   fulltime: "Full-time",

@@ -16,7 +16,7 @@ import {
   type RefObject,
 } from "react";
 import { useLocation } from "react-router-dom";
-import { useHasOpenJobFinderModal } from "../shared/job-finder-overlay-ownership";
+import { useHasOpenJobFinderModal } from "../shared/navigation/job-finder-overlay-ownership";
 
 import {
   SettingsDirtySectionsProvider,

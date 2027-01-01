@@ -2,7 +2,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
 import { renderDailyApplications } from "./daily-history-applications";
 import { renderDailyHistorySummary } from "./daily-history-summary";
 import { useDailyHistory } from "./use-daily-history";

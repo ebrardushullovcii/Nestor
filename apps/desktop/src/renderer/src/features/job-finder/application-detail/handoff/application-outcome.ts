@@ -2,7 +2,7 @@ import {
   describeApplicationStatus,
   type ApplicationRow,
 } from "@nestor/contracts";
-import { applyFailureLine } from "../../shared/apply-failure";
+import { applyFailureLine } from "../../shared/notices/apply-failure";
 
 export type ApplicationNotice = {
   text: string;

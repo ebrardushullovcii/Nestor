@@ -2,8 +2,8 @@ import type { JSX } from "react";
 import { Fragment } from "react";
 import { ListRowFrame } from "../../lists";
 import type { ListRowState } from "../../lists";
-import type { useWorkThrough } from "../../shared/work-through";
-import { siteCheck } from "../../shared/work-through";
+import type { useWorkThrough } from "../../shared/notices/work-through";
+import { siteCheck } from "../../shared/notices/work-through";
 import type { SiteRow } from "./needs-list-items";
 
 export function NeedsSiteListRow({

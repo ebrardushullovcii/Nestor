@@ -5,8 +5,8 @@ import type {
   useOpeningActions,
   useSourcePreviews,
 } from "../job-sites/source-openings";
-import type { useAssistant } from "../shared/assistant-provider";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import type { useAssistant } from "../shared/tools/assistant-provider";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import { ReviewStorageWarning } from "./card-review";
 
 import type { createRecommendationDraft } from "./recommended-sources-draft";

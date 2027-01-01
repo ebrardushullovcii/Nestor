@@ -1,6 +1,6 @@
 import { needsYouWorkload, type NeedsYouCounts } from "@nestor/contracts";
 import { useSyncExternalStore } from "react";
-import { onApplicationChanges } from "./application-changes";
+import { onApplicationChanges } from "../application-changes";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
 
 export function countOpenNeedsYouTasks(counts: NeedsYouCounts): number {

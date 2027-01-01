@@ -3,7 +3,7 @@ import type {
   ApplicationReviewAnswer,
 } from "@nestor/contracts";
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { CopyButton } from "../../shared/copy-button";
+import { CopyButton } from "../../shared/tools/copy-button";
 import { allAnswersText, AnswerRow, Step } from "./browser-finish-details";
 
 export function BrowserAnswerSheet({

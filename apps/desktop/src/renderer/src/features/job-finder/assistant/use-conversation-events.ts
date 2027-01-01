@@ -1,7 +1,7 @@
 import type { AssistantNavigationDisplay } from "@nestor/contracts";
 import type { RefObject } from "react";
 import { useEffect } from "react";
-import { afterFirstScreen } from "../shared/after-first-screen";
+import { afterFirstScreen } from "../shared/layout/after-first-screen";
 import type { ConversationAccess } from "./assistant-conversation-state";
 import {
   applyAssistantEvent,

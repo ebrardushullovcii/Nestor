@@ -1,6 +1,6 @@
 import { ListPane, ListSearch } from "../../lists";
-import { describeFailure } from "../../shared/describe-failure";
-import { refreshNeedsYouCounts } from "../../shared/use-needs-you-count";
+import { describeFailure } from "../../shared/notices/describe-failure";
+import { refreshNeedsYouCounts } from "../../shared/notices/use-needs-you-count";
 import { EmployerAnswersSection } from "../profile-answers/employer-answers";
 import { NeedsListBulkActions } from "./needs-list-bulk-actions";
 import { NeedsListEmpty } from "./needs-list-empty";

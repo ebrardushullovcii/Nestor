@@ -12,7 +12,7 @@ import {
   getNeedsYouSuggestionPath,
   getProfileImportSuggestionDestination,
 } from "./resume/profile-import-suggestion-navigation";
-import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
 import type { ProfileSection } from "./profile-screen-progress";
 
 function parseProfileSection(value: string | null): ProfileSection | null {

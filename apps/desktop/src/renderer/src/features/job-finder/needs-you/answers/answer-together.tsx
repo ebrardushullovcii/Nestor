@@ -1,7 +1,7 @@
 import { type WaitingQuestion } from "@nestor/contracts";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { useEffect, useRef, useState } from "react";
-import { useJobFinderOverlayOwnership } from "../../shared/job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../../shared/navigation/job-finder-overlay-ownership";
 import type { AnswerRecipient } from "../progress/answer-progress";
 import { AnswerTogetherFooter } from "./answer-together-footer";
 import { AnswerTogetherQuestions } from "./answer-together-questions";

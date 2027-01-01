@@ -4,7 +4,7 @@ import type { JobFinderGlobalSearchEntry } from "./search-entries";
 import {
   JOB_FINDER_ROUTE_PATHS,
   savedJobHref,
-} from "../shared/job-finder-route-hrefs";
+} from "../shared/navigation/job-finder-route-hrefs";
 
 /**
  * Every screen, so "set" then Enter opens Settings. The extra words are what

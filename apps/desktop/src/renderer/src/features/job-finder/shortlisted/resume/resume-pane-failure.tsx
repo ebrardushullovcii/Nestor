@@ -7,7 +7,7 @@ import type { ResumePaneProps } from "./resume-pane-model";
 import type { NavigateFunction } from "react-router-dom";
 import { type StoredResume } from "@nestor/contracts";
 import { ResumeFailureNotice } from "./resume-failure-notice";
-import { JOB_FINDER_SETTINGS_AI_HREF } from "../../shared/job-finder-route-hrefs";
+import { JOB_FINDER_SETTINGS_AI_HREF } from "../../shared/navigation/job-finder-route-hrefs";
 
 interface ResumePaneFailureProps {
   draft: ResumeDraft | null;

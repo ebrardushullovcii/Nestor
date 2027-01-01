@@ -1,6 +1,6 @@
 import { JOB_FIT_BANDS, type SavedJobReview } from "@nestor/contracts";
 import { plural, type useJobList } from "../lists";
-import { AskAssistantButton } from "../shared/ask-assistant-button";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
 import type { useFindRoute } from "./use-find-route";
 
 export function renderFindSummaryActions(input: {

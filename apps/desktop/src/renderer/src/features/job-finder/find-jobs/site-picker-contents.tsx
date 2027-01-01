@@ -6,7 +6,7 @@ import { cn } from "@renderer/lib/cn";
 import { useNavigate } from "react-router-dom";
 import { SiteIcon } from "../job-sites/site-icon";
 import type { useSitePage } from "../job-sites/use-site-page";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 import { siteDisplayName } from "./site-display-name";
 
 export interface SitePickerProps {

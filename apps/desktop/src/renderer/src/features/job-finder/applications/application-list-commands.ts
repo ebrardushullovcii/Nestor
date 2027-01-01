@@ -5,7 +5,7 @@ import type { useToast } from "@renderer/components/ui/toast";
 import { plural } from "../lists";
 import type { useTrackerChangeToast } from "../application-detail/application-detail";
 import { describeError } from "../application-detail/use-application";
-import { savedFileToast } from "../shared/saved-file-toast";
+import { savedFileToast } from "../shared/notices/saved-file-toast";
 import type { FilterState } from "./application-list-filter";
 import type { Prefs } from "./application-view-preferences";
 

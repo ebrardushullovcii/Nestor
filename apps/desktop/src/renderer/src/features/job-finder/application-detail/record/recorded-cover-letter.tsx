@@ -9,8 +9,8 @@ import { Download } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { useToast } from "@renderer/components/ui/toast";
-import { CopyButton } from "../../shared/copy-button";
-import { formatReviewGrounding } from "../../shared/handoff-text";
+import { CopyButton } from "../../shared/tools/copy-button";
+import { formatReviewGrounding } from "../../shared/notices/handoff-text";
 import {
   buildCoverLetterPdfBytes,
   coverLetterPdfFileName,

@@ -3,8 +3,8 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { Loader2, MailCheck, Search } from "lucide-react";
 import type { useReplyCheck } from "../replies/use-reply-check";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
-import { PageHeader } from "../shared/page-header";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { PageHeader } from "../shared/layout/page-header";
 
 import { describeApply } from "./home-apply-status";
 

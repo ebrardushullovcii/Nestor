@@ -3,7 +3,7 @@ import type {
   AssistantEntityRef,
 } from "@nestor/contracts";
 import { useLayoutEffect, useRef, useState } from "react";
-import { type AssistantPrefill } from "../shared/assistant-provider";
+import { type AssistantPrefill } from "../shared/tools/assistant-provider";
 
 interface ComposerDraft {
   text: string;

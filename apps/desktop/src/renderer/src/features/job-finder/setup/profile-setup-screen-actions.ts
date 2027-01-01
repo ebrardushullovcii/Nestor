@@ -13,7 +13,7 @@ import type {
   SearchPreferencesEditorValues,
 } from "../profile/editing/profile-editor";
 import { buildSearchPreferencesPayload } from "../profile/editing/profile-editor";
-import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
 
 import {
   PROFILE_SETUP_VALIDATION_ALERT_ID,

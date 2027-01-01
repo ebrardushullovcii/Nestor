@@ -10,7 +10,7 @@ import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
 
 import { cn } from "@renderer/lib/cn";
-import { ActionMenu } from "../shared/action-menu";
+import { ActionMenu } from "../shared/tools/action-menu";
 import { CompanionUpdateCallout } from "./settings-external-browser-update-callout";
 
 type Tone = "positive" | "warning" | "neutral" | "danger";

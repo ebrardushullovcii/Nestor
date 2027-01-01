@@ -3,7 +3,7 @@ import { type JobFinderGlobalSearchEntry } from "./search-entries";
 import {
   JOB_FINDER_ROUTE_PATHS,
   JOB_FINDER_SETTINGS_AI_HREF,
-} from "../shared/job-finder-route-hrefs";
+} from "../shared/navigation/job-finder-route-hrefs";
 import { entryKey } from "./search-entries";
 const RECENT_KEY = "nestor.workspace-search.recent.v1";
 

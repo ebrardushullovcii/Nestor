@@ -14,9 +14,9 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { Popover } from "@renderer/components/ui/popover";
 import { cn } from "@renderer/lib/cn";
-import { useBoundedFloatingSurface } from "./bounded-floating-surface";
-import { useJobFinderOverlayOwnership } from "./job-finder-overlay-ownership";
-import { isImeComposingEvent } from "./job-finder-shortcuts";
+import { useBoundedFloatingSurface } from "../layout/bounded-floating-surface";
+import { useJobFinderOverlayOwnership } from "../navigation/job-finder-overlay-ownership";
+import { isImeComposingEvent } from "../navigation/job-finder-shortcuts";
 
 export interface MenuAction {
   label: string;

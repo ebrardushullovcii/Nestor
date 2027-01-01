@@ -2,7 +2,7 @@ import { ListReadError } from "../lists/list-read-error";
 
 import { useNavigate } from "react-router-dom";
 
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 
 import { buildCopilotStarterQuestion } from "../profile/editing/profile-copilot-prompts";
 

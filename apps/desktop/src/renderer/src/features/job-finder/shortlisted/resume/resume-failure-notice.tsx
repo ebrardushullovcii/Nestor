@@ -6,8 +6,8 @@ import { Disclosure } from "@renderer/components/ui/disclosure";
 import {
   plainBrowserFailureText,
   TECHNICAL_DETAILS_LABEL,
-} from "../../shared/describe-failure";
-import { describeResumeFailure, LEVEL_LABEL } from "../../shared/resume-format";
+} from "../../shared/notices/describe-failure";
+import { describeResumeFailure, LEVEL_LABEL } from "../../shared/resume/resume-format";
 import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
 
 /**

@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 /**
  * Applications is a locked screen: its list and its details scroll inside

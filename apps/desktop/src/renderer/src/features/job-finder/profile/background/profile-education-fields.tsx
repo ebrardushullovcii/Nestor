@@ -6,7 +6,7 @@ import {
   ProfileInput,
   ProfileMonthInput,
   ProfileTextarea,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 
 export function ProfileEducationFields({
   buildEducationFieldId,

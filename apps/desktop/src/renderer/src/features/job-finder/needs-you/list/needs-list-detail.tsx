@@ -9,8 +9,8 @@ import {
   EmptyPane,
   LIST_DETAIL_REGION_ID,
 } from "../../lists";
-import type { useWorkThrough } from "../../shared/work-through";
-import { siteCheck } from "../../shared/work-through";
+import type { useWorkThrough } from "../../shared/notices/work-through";
+import { siteCheck } from "../../shared/notices/work-through";
 import { CreateAnswerPane } from "../profile-answers/create-answer-pane";
 import type { Item, SiteRow } from "./needs-list-items";
 import { toWorkItem } from "./needs-list-items";

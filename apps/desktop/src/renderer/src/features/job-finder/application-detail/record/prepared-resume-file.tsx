@@ -5,8 +5,8 @@ import type {
 import { ExternalLink, FileText, FolderOpen } from "lucide-react";
 import { Badge } from "@renderer/components/ui/badge";
 import { Button } from "@renderer/components/ui/button";
-import { StatusBadge } from "../../shared/status-badge";
-import { LEVEL_HINT, LEVEL_LABEL } from "../../shared/resume-format";
+import { StatusBadge } from "../../shared/notices/status-badge";
+import { LEVEL_HINT, LEVEL_LABEL } from "../../shared/resume/resume-format";
 import { cn } from "@renderer/lib/cn";
 import { formatWhen } from "../timeline/tracker-format";
 import {

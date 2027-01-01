@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { ArrowUpRight } from "lucide-react";
-import { OpenApplicationNeed } from "../shared/open-application-need";
+import { OpenApplicationNeed } from "../shared/notices/open-application-need";
 import type { useDailyHistory } from "./use-daily-history";
 import { pageSize } from "./use-daily-history";
 

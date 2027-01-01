@@ -7,8 +7,8 @@ import {
   useState,
 } from "react";
 import { useBoundedFloatingSurface } from "./bounded-floating-surface";
-import { useJobFinderOverlayOwnership } from "./job-finder-overlay-ownership";
-import { isImeComposingEvent } from "./job-finder-shortcuts";
+import { useJobFinderOverlayOwnership } from "../navigation/job-finder-overlay-ownership";
+import { isImeComposingEvent } from "../navigation/job-finder-shortcuts";
 
 const POPOVER_PREFERRED_WIDTH_PX = 360;
 const POPOVER_DESIRED_HEIGHT_PX = 320;

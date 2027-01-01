@@ -1,6 +1,6 @@
 import type { useSavedApplicationViews } from "./use-applications-filters";
-import { PageHeader } from "../shared/page-header";
-import { NoticeStack } from "../shared/notice-stack";
+import { PageHeader } from "../shared/layout/page-header";
+import { NoticeStack } from "../shared/notices/notice-stack";
 
 import { ListShortcuts } from "./use-applications-list-keys";
 

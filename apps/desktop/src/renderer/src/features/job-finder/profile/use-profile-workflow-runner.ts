@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import type { ProfileWorkflowResult } from "@nestor/contracts";
-import { describeFailure } from "../shared/describe-failure";
+import { describeFailure } from "../shared/notices/describe-failure";
 import type { WorkflowReader } from "./use-profile-workflow-reader";
 
 export type PendingKey =

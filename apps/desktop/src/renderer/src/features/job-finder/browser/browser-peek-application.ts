@@ -6,7 +6,7 @@ import {
   unavailable,
   type ApplicationNotice as Notice,
 } from "../application-detail/handoff/application-outcome";
-import { describeFailure } from "../shared/describe-failure";
+import { describeFailure } from "../shared/notices/describe-failure";
 
 type Check = {
   tabId: string;

@@ -10,7 +10,7 @@ import { ProfileOptionalSection } from "./profile-optional-section";
 import {
   ProfileFieldHint,
   ProfileTextarea,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { ProfileListEditor } from "./profile-list-editor";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import { buildProfileCoreFieldId } from "../editing/profile-core-field-id";

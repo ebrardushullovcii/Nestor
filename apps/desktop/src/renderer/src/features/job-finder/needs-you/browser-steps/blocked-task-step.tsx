@@ -1,5 +1,5 @@
 import type { NeedsYouDetails, NeedsYouTask } from "@nestor/contracts";
-import { handoffText } from "../../shared/handoff-text";
+import { handoffText } from "../../shared/notices/handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
 import type { useWaitingApplication } from "../list/use-waiting-application";
 

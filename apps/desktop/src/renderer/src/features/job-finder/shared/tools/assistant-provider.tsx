@@ -14,7 +14,7 @@ import {
 } from "react";
 import { useLocation } from "react-router-dom";
 import { type AssistantContextPatch } from "./assistant-context-capture";
-import { useEffectWhileKeptRouteShown } from "./kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../layout/kept-route-visibility";
 import {
   useAssistantContextCapture,
   useAssistantContextSources,

@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   describeFailure,
   type FailureDescription,
-} from "../shared/describe-failure";
-import { searchSelectedSites } from "../shared/search-selected-sites";
+} from "../shared/notices/describe-failure";
+import { searchSelectedSites } from "../shared/navigation/search-selected-sites";
 import type { AssistantPartActions } from "./assistant-part-actions";
 
 export type AddedSourcesPart = Extract<

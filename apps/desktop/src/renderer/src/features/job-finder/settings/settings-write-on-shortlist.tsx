@@ -5,7 +5,7 @@ import {
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 
-import { ToggleField } from "../shared/toggle-field";
+import { ToggleField } from "../shared/fields/toggle-field";
 
 /**
  * When a job's resume gets written: a switch that saves when flipped, like

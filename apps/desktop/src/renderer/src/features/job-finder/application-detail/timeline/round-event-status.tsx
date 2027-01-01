@@ -1,5 +1,5 @@
 import { type TrackerEvent, type TrackerEventStatus } from "@nestor/contracts";
-import { StatusBadge } from "../../shared/status-badge";
+import { StatusBadge } from "../../shared/notices/status-badge";
 import type { BadgeTone } from "../../shared/job-finder-types";
 
 export type TrackedRoundKind = "assessment" | "interview";

@@ -1,4 +1,4 @@
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { useProfileScreenForms } from "./profile-screen-hooks";
 import type { ProfileScreenProps } from "./profile-screen-props";
 import {

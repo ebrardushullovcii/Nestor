@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@renderer/components/ui/button";
-import { ProfileTextarea } from "../shared/profile-form-primitives";
+import { ProfileTextarea } from "../shared/fields/profile-form-primitives";
 
 /** Bulk input is a site write, independent of the profile form. */
 export function AddSites(props: {

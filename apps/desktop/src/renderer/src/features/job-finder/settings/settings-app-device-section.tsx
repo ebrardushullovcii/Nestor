@@ -8,7 +8,7 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { isMacPlatform } from "@renderer/components/workspace/platform";
-import { ToggleField } from "../shared/toggle-field";
+import { ToggleField } from "../shared/fields/toggle-field";
 import {
   applyAppearancePreference,
   getSystemPrefersDark,

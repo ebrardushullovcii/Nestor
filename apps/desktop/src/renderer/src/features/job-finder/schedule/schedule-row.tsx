@@ -17,7 +17,7 @@ import {
   rowCue,
   timeCell,
 } from "../application-detail/timeline/schedule-model";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import { PrepareInterviewButton } from "./prepare-interview-button";
 import { ScheduleRowMenu } from "./schedule-row-menu";
 

@@ -12,7 +12,7 @@ import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 
-import { NoticeStack, type NoticeRow } from "../shared/notice-stack";
+import { NoticeStack, type NoticeRow } from "../shared/notices/notice-stack";
 import { ReplyTracking } from "./reply-tracking";
 
 type ReplyCheckNoticeProps = {

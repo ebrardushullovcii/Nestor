@@ -5,7 +5,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
-import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
+import { isImeComposingEvent } from "../shared/navigation/job-finder-shortcuts";
 
 import type { useComposerDraft } from "./use-composer-draft";
 

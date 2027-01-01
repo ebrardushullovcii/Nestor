@@ -1,6 +1,6 @@
 import { type JobSearchStatus } from "@nestor/contracts";
 import { describeDay, plural } from "../lists";
-import { stoppedSearch } from "../shared/paused-search";
+import { stoppedSearch } from "../shared/notices/paused-search";
 import { formatFindJobsTime } from "./find-jobs-time";
 import type { searchRecovery } from "./search-recovery";
 import type { SearchStatusProps } from "./search-status-props";

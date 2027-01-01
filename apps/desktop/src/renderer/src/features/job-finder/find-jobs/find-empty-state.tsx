@@ -5,8 +5,8 @@ import type {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { useMemo } from "react";
-import { AskAssistantButton } from "../shared/ask-assistant-button";
-import { pausedSearch, type PausedSearch } from "../shared/paused-search";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
+import { pausedSearch, type PausedSearch } from "../shared/notices/paused-search";
 import { describeEmptyJobs } from "./describe-empty-jobs";
 import { emptyFitReason, useEmptyFitSummary } from "./empty-fit";
 import type {

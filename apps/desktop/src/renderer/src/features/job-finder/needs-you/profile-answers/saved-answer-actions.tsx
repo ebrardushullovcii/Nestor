@@ -1,7 +1,7 @@
 import type { SavedFormAnswer } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import type { Dispatch, SetStateAction } from "react";
-import { ActionMenu, type MenuAction } from "../../shared/action-menu";
+import { ActionMenu, type MenuAction } from "../../shared/tools/action-menu";
 import { fallbackProblem } from "../answers/option-fallback-field";
 import { describeError } from "../task/task-answer-copy";
 

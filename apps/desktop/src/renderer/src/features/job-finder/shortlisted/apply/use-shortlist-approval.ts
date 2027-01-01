@@ -24,7 +24,7 @@ import type { RefObject } from "react";
 import { showsAnotherJob } from "./shortlist-action-target";
 import { useCallback } from "react";
 import { NO_SELECTION } from "../../lists";
-import { applyFailed } from "../../shared/resume-format";
+import { applyFailed } from "../../shared/resume/resume-format";
 import { describeError } from "../resume/resume-command-error";
 
 interface ShortlistApprovalInput {

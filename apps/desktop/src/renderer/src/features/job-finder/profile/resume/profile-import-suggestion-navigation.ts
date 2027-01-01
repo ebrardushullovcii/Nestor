@@ -9,7 +9,7 @@ import {
   openProfileDisclosures,
   profileRecordCardId,
 } from "../background/profile-record-focus";
-import { getJobFinderScrollBehavior } from "../../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 
 interface ProfileImportSuggestionDestination {
   actionLabel: string;

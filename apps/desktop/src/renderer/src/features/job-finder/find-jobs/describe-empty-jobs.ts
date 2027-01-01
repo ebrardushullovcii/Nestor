@@ -5,7 +5,7 @@ import {
   type TriageStage,
 } from "@nestor/contracts";
 import { STAGE_LABEL } from "../lists";
-import type { PausedSearch } from "../shared/paused-search";
+import type { PausedSearch } from "../shared/notices/paused-search";
 import type { emptyFitReason } from "./empty-fit";
 import { describeFloor } from "./find-jobs-list";
 import type { useFindRoute } from "./use-find-route";

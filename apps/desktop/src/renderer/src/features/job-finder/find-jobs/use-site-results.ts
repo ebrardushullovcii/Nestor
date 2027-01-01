@@ -5,8 +5,8 @@ import type {
 } from "@nestor/contracts";
 import { type PopoverPlacement } from "@renderer/components/ui/popover";
 import { useEffect, useRef, useState } from "react";
-import { describeFailure } from "../shared/describe-failure";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { describeFailure } from "../shared/notices/describe-failure";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import { useKeepReading } from "./use-keep-reading";
 
 const EMPTY: JobSearchSourcePage = { rows: [], nextCursor: null, total: 0 };

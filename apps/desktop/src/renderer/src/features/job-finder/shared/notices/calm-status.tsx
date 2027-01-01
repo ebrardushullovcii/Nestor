@@ -2,7 +2,7 @@ import { APPLICATION_STATUS_WORDS } from "@nestor/contracts";
 
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
-import type { BadgeTone } from "./job-finder-types";
+import type { BadgeTone } from "../job-finder-types";
 import { StatusBadge } from "./status-badge";
 
 const NEEDS_APPROVAL_LABEL = "Needs approval";

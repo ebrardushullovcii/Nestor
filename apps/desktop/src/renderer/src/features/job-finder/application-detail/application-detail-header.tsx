@@ -6,7 +6,7 @@ import type {
 import type { useApplicationTrackerActions } from "./timeline/use-application-tracker-actions";
 
 import { Archive } from "lucide-react";
-import { ActionMenu, type MenuAction } from "../shared/action-menu";
+import { ActionMenu, type MenuAction } from "../shared/tools/action-menu";
 import { isQuietAppliedRow } from "./timeline/tracker-format";
 import { type EventOutcomeTarget } from "./timeline/event-outcome";
 import type { ApplicationDetailProps } from "./application-detail-props";

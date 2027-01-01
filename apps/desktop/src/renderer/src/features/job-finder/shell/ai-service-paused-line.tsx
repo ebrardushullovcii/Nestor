@@ -1,4 +1,4 @@
-import { useAiAccountRefusals } from "../shared/use-ai-account-needs";
+import { useAiAccountRefusals } from "../shared/notices/use-ai-account-needs";
 
 /**
  * Nestor's bundled AI key is refused: nothing for the person to do. Work

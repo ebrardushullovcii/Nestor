@@ -13,7 +13,7 @@ import { FieldLabel } from "@renderer/components/ui/field";
 import { joinListInput, parseListInput } from "../shared/job-finder-utils";
 import type { BooleanSelectValue } from "../shared/job-finder-types";
 import type { ProfileEditorValues } from "../profile/editing/profile-editor";
-import { ProfileTextarea } from "../shared/profile-form-primitives";
+import { ProfileTextarea } from "../shared/fields/profile-form-primitives";
 
 import { ProfileListEditor } from "../profile/background/profile-list-editor";
 import {

@@ -7,9 +7,9 @@ import type {
 import {
   ProfileInput,
   profileSelectTriggerClassName,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { Controller } from "react-hook-form";
-import { FormSelect } from "../../shared/form-select";
+import { FormSelect } from "../../shared/fields/form-select";
 import type { ProofBankProjectOption } from "./profile-proof-provenance";
 import { describeActiveProofProvenance } from "./profile-proof-provenance";
 

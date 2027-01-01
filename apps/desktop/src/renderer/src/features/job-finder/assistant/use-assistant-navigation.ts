@@ -1,7 +1,7 @@
 import { ASSISTANT_NAVIGATION_STATE } from "@nestor/contracts";
 import { useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { useAssistant } from "../shared/assistant-provider";
+import type { useAssistant } from "../shared/tools/assistant-provider";
 import { waitForDisplayedDestination } from "./navigation-display";
 
 export function useAssistantNavigation(

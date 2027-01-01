@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@renderer/components/ui/button";
 
 import { createOpeningDraft, useDraftField } from "./opening-draft";
-import { savedJobHref } from "../shared/job-finder-route-hrefs";
+import { savedJobHref } from "../shared/navigation/job-finder-route-hrefs";
 
 export function openingKey(board: string, url: string) {
   return JSON.stringify([board, url]);

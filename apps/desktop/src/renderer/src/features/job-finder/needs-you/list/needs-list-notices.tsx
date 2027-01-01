@@ -1,5 +1,5 @@
 import type { NavigateFunction } from "react-router-dom";
-import type { useAiAccountNeeds } from "../../shared/use-ai-account-needs";
+import type { useAiAccountNeeds } from "../../shared/notices/use-ai-account-needs";
 import { AiAccountNeedItem } from "../task/ai-account-need";
 import { SiteProfileStepsNotice } from "../profile-answers/site-profile-steps";
 import { UncertainSendsCard } from "../sends/uncertain-sends-card";

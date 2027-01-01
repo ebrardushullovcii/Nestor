@@ -5,7 +5,7 @@ import type {
 import { changesApplicationStatus } from "@nestor/contracts";
 import { useLayoutEffect, useState } from "react";
 import { useStoreList } from "../../lists";
-import { beginNeedsYouPage } from "../../shared/use-needs-you-count";
+import { beginNeedsYouPage } from "../../shared/notices/use-needs-you-count";
 import type { Item } from "../list/needs-list-items";
 import { EMPTY_COUNTS } from "../list/needs-list-items";
 

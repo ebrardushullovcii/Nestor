@@ -8,7 +8,7 @@ import type {
   AssistantTurn,
 } from "@nestor/contracts";
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { describeFailure } from "../shared/describe-failure";
+import { describeFailure } from "../shared/notices/describe-failure";
 
 /**
  * The sidebar's view of the main-owned conversation. It reads the

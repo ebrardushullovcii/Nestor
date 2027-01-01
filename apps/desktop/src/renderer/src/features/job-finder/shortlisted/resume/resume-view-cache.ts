@@ -5,7 +5,7 @@ import type {
   ResumePreviewResult,
   StoredResume,
 } from "@nestor/contracts";
-import { useEffectWhileKeptRouteShown } from "../../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
 import type { StopReason } from "../job/application-stop-reason";
 import type { ResumeTemplates } from "./resume-view-state";
 import { loadStopReason } from "../job/resume-stop-reason";

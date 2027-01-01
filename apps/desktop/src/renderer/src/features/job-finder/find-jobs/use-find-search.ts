@@ -4,8 +4,8 @@ import {
   type JobSearchSettings,
 } from "@nestor/contracts";
 import { useCallback, useRef, useState } from "react";
-import { takeFirstSearchRequest } from "../shared/first-search";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { takeFirstSearchRequest } from "../shared/navigation/first-search";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import { describeFindError } from "./use-find-assistant";
 import type {
   useFindFloor,

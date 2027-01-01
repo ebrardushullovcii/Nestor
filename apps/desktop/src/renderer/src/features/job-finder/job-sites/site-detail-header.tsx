@@ -5,8 +5,8 @@ import { Button } from "@renderer/components/ui/button";
 
 import { HintTip } from "@renderer/components/ui/tooltip";
 
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
-import { ActionMenu, type MenuAction } from "../shared/action-menu";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
+import { ActionMenu, type MenuAction } from "../shared/tools/action-menu";
 import { SiteStatusMark } from "./site-status-mark";
 
 /**

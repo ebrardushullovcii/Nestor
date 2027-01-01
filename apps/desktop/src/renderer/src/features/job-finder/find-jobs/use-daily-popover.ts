@@ -1,6 +1,6 @@
 import { type PopoverPlacement } from "@renderer/components/ui/popover";
 import { useEffect, useId, useRef, useState } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 const POPOVER_WIDTH = 352;
 export function useDailyPopover() {

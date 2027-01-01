@@ -8,10 +8,10 @@ import { HintTip } from "@renderer/components/ui/tooltip";
 
 import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
-import { useJobFinderOverlayOwnership } from "../../shared/job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../../shared/navigation/job-finder-overlay-ownership";
 import { JobPosting } from "../job-posting";
-import { StatusBadge } from "../../shared/status-badge";
-import { LEVEL_LABEL } from "../../shared/resume-format";
+import { StatusBadge } from "../../shared/notices/status-badge";
+import { LEVEL_LABEL } from "../../shared/resume/resume-format";
 import { receiptBasis } from "./receipt-basis";
 import { formatWhen } from "../timeline/tracker-format";
 import { isSharedProfileResume } from "./resume-attachment-evidence";

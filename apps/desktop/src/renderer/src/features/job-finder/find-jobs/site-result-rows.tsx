@@ -7,8 +7,8 @@ import { plural } from "../lists";
 import {
   describeFailure,
   TECHNICAL_DETAILS_LABEL,
-} from "../shared/describe-failure";
-import { sourceReviewHref } from "../shared/job-finder-route-hrefs";
+} from "../shared/notices/describe-failure";
+import { sourceReviewHref } from "../shared/navigation/job-finder-route-hrefs";
 import { siteDisplayName } from "./site-display-name";
 import type {
   useSiteResultPages,

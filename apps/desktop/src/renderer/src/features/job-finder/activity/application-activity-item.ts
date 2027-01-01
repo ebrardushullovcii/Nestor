@@ -4,7 +4,7 @@ import { dayNameInSentence } from "@renderer/lib/day-names";
 import { formatTime } from "@renderer/lib/format-date";
 import { MODEL_WAIT_WORDS } from "../application-detail/timeline/tracker-format";
 
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 
 import type { BadgeTone } from "../shared/job-finder-types";
 import type { ActivityItem, ActivityStatus } from "./activity-item-type";

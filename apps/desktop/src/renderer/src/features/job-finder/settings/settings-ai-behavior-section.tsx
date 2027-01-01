@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { SETTINGS_AI_JOB_SEARCH_ANCHOR_ID } from "../shared/job-finder-route-hrefs";
+import { SETTINGS_AI_JOB_SEARCH_ANCHOR_ID } from "../shared/navigation/job-finder-route-hrefs";
 import {
   AiBehaviorPreferenceSchema,
   JOB_FINDER_SETTINGS_SECTIONS,
@@ -10,8 +10,8 @@ import {
   type UpdateAiBehaviorInput,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { ChoiceCards, type ChoiceCardOption } from "../shared/choice-cards";
-import { ToggleField } from "../shared/toggle-field";
+import { ChoiceCards, type ChoiceCardOption } from "../shared/fields/choice-cards";
+import { ToggleField } from "../shared/fields/toggle-field";
 import { useAiBehaviorSliceSave } from "./settings-ai-behavior-draft";
 import { SettingsSectionHeading } from "./settings-section-heading";
 import { SettingsSectionSaveControl } from "./settings-section-save-control";

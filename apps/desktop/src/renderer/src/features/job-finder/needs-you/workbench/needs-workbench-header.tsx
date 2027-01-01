@@ -1,6 +1,6 @@
 import { NeedsWorkbenchProgress } from "./needs-workbench-progress";
 import type { NeedsYouTriage } from "@nestor/contracts";
-import { PageHeader } from "../../shared/page-header";
+import { PageHeader } from "../../shared/layout/page-header";
 import type { NeedsWorkbenchProps } from "../needs-view-props";
 import { NeedsYouTabs, SavedAnswersLink } from "../needs-view-tabs";
 import type { workbenchWorkload } from "./workbench-counts";

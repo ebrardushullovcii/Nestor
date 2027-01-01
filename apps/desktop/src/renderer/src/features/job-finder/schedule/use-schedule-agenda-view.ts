@@ -12,7 +12,7 @@ import {
   type ScheduleScope,
   type ScheduleTypeFilter,
 } from "../application-detail/timeline/schedule-model";
-import { getJobFinderScrollBehavior } from "../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
 import { type MiniMonthProps } from "./schedule-mini-month";
 import type { useSchedule } from "./use-schedule";
 

@@ -8,11 +8,11 @@ import { CircleDot, FileText, FolderOpen, SquareCheck } from "lucide-react";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { formProgress } from "../../application-detail/record/form-progress";
-import { CopyButton } from "../../shared/copy-button";
+import { CopyButton } from "../../shared/tools/copy-button";
 import {
   formatReviewGrounding,
   formatReviewLabel,
-} from "../../shared/handoff-text";
+} from "../../shared/notices/handoff-text";
 
 /** Controls where the person picks an option rather than typing. */
 const CHOICE_CONTROLS = new Set(["select", "combobox", "radio", "checkbox"]);

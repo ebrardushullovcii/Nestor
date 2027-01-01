@@ -5,7 +5,7 @@ import { Disclosure } from "@renderer/components/ui/disclosure";
 import type { Ref } from "react";
 import { useImperativeHandle, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { plainText } from "../../shared/handoff-text";
+import { plainText } from "../../shared/notices/handoff-text";
 import {
   briefText,
   distinctRoleLabels,

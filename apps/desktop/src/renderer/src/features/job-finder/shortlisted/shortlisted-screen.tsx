@@ -2,7 +2,7 @@ import type { Tab } from "./list/use-shortlist-tab";
 import type { ReactNode } from "react";
 import { useMemo } from "react";
 import { useToast } from "@renderer/components/ui/toast";
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { ListDetailLayout } from "../lists";
 import { jobsText } from "./apply/shortlist-jobs-text";
 import { shortlistApplySummary } from "./apply/shortlist-apply-summary";

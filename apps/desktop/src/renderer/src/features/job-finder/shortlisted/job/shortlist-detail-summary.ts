@@ -2,7 +2,7 @@ import type { useResume } from "../resume/use-resume";
 import type { ShortlistedRow } from "@nestor/contracts";
 import type { useReadingLayout } from "../resume/use-reading-layout";
 import type { useShortlistTab } from "../list/use-shortlist-tab";
-import { canApplyToJob } from "../../shared/resume-format";
+import { canApplyToJob } from "../../shared/resume/resume-format";
 
 interface ShortlistDetailSummaryInput {
   view: ReturnType<typeof useResume>;

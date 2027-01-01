@@ -10,7 +10,7 @@ import { isInHiddenKeptRoute } from "./list-route-visibility";
 import { OVERSCAN, ROW_HEIGHT } from "./list-window-metrics";
 import { useListRowSize, useMeasureUniformRows } from "./use-list-row-size";
 
-import type { KeptRouteVisibility } from "../shared/kept-route-visibility";
+import type { KeptRouteVisibility } from "../shared/layout/kept-route-visibility";
 type ListWindowOptions<Row extends { id: number }> = ListRefs & {
   props: ListPaneProps<Row>;
   rows: readonly Row[];

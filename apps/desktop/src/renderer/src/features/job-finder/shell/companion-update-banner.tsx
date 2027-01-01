@@ -7,8 +7,8 @@ import type {
   ExternalBrowserFamily,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { afterFirstScreen } from "../shared/after-first-screen";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
+import { afterFirstScreen } from "../shared/layout/after-first-screen";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
 
 const DISMISSED_STORAGE_KEY = "nestor.companion-update-banner-dismissed-v1";
 

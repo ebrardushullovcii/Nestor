@@ -4,7 +4,7 @@ import {
   type UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
 import { useState } from "react";
-import { ToggleField } from "../shared/toggle-field";
+import { ToggleField } from "../shared/fields/toggle-field";
 
 /** Mac only. Both choices are shared with Live Assistant. */
 export function SettingsMenuBarIcon(props: {

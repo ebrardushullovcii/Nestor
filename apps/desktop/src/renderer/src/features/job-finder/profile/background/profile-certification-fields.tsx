@@ -5,7 +5,7 @@ import type { ProfileBackgroundArrays } from "../basics/profile-field-array-type
 import {
   ProfileInput,
   ProfileMonthInput,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 
 export function ProfileCertificationFields({
   buildCertificationFieldId,

@@ -14,7 +14,7 @@ import {
   describeStructuredFailure,
   type ApplyReasonCopy,
   type StructuredOutcomeCopy,
-} from "../shared/apply-failure";
+} from "../shared/notices/apply-failure";
 import { isRecordedEmployerForm } from "./job-posting";
 import { isTrackedRoundKind } from "./timeline/event-outcome";
 import { describeRecord } from "./record/record-description";

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { captchaFormUrl } from "../../application-detail/handoff/action-needed";
 import { useListDetailRegionId } from "../../lists";
 import { HOLD_MS } from "../../lists/use-store-list";
-import { useWorkThrough } from "../../shared/work-through";
+import { useWorkThrough } from "../../shared/notices/work-through";
 import { createTaskAnswerAction, taskAnswerScope } from "./task-answer";
 import { describeError } from "./task-answer-copy";
 import { useTaskDraftSaving, useTaskPaneDraft } from "./use-task-pane-draft";

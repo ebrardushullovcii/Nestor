@@ -10,8 +10,8 @@ import {
   toggleSelection,
   useListKeys,
 } from "../../lists";
-import type { useWorkThrough } from "../../shared/work-through";
-import { currentWorkItem, workThrough } from "../../shared/work-through";
+import type { useWorkThrough } from "../../shared/notices/work-through";
+import { currentWorkItem, workThrough } from "../../shared/notices/work-through";
 import type { AnswerFollowUp } from "../progress/answer-progress";
 import type { AnswerReceipt } from "../progress/answer-receipt";
 import type { Item, SiteRow } from "./needs-list-items";

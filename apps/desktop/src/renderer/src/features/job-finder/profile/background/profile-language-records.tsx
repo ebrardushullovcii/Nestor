@@ -5,10 +5,10 @@ import type { ProfileBackgroundArrays } from "../basics/profile-field-array-type
 import {
   ProfileInput,
   ProfileTextarea,
-} from "../../shared/profile-form-primitives";
+} from "../../shared/fields/profile-form-primitives";
 import { ProfileRecordCard } from "./profile-record-card";
 import { Controller } from "react-hook-form";
-import { CheckboxField } from "../../shared/checkbox-field";
+import { CheckboxField } from "../../shared/fields/checkbox-field";
 import { joinRecordSubtitle } from "./profile-record-display";
 import {
   SupportingDetailGroup,

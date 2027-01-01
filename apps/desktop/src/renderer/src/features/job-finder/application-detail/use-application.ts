@@ -1,6 +1,6 @@
 import type { TrackedApplication } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import { affectsTracker } from "./timeline/tracker-change-events";
 
 /** One application in full, kept current as it or its history changes. */

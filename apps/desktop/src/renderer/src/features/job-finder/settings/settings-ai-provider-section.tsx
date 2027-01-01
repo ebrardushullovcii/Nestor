@@ -1,6 +1,6 @@
 import { getAiProviderPreset } from "@nestor/contracts";
 
-import { StatusBadge } from "../shared/status-badge";
+import { StatusBadge } from "../shared/notices/status-badge";
 
 import { SettingsSectionHeading } from "./settings-section-heading";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";

@@ -1,4 +1,4 @@
-import type { SiteSearchActions } from "../shared/search-selected-sites";
+import type { SiteSearchActions } from "../shared/navigation/search-selected-sites";
 import { type RecommendationDrafts } from "./recommended-sources-draft";
 
 /**

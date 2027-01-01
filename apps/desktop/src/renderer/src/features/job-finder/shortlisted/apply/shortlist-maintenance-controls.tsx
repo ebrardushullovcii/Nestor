@@ -1,4 +1,4 @@
-import { ActionMenu, type MenuAction } from "../../shared/action-menu";
+import { ActionMenu, type MenuAction } from "../../shared/tools/action-menu";
 import type { RetryGroup, RecheckScope } from "./shortlist-retry";
 import type { Tab, useShortlistTab } from "../list/use-shortlist-tab";
 import type {

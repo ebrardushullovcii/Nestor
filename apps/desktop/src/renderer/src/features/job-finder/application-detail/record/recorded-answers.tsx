@@ -5,11 +5,11 @@ import type {
 } from "@nestor/contracts";
 import { Search } from "lucide-react";
 import { Input } from "@renderer/components/ui/input";
-import { CopyButton, CopyIconButton } from "../../shared/copy-button";
+import { CopyButton, CopyIconButton } from "../../shared/tools/copy-button";
 import {
   formatReviewGrounding,
   formatReviewLabel,
-} from "../../shared/handoff-text";
+} from "../../shared/notices/handoff-text";
 import { cn } from "@renderer/lib/cn";
 import { Subheading } from "./record-heading";
 

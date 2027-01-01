@@ -1,4 +1,4 @@
-import { getJobFinderScrollBehavior } from "../../shared/job-finder-scroll-behavior";
+import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 
 const recordPrefixes: Partial<Record<string, string>> = {
   experience: "experience-record",

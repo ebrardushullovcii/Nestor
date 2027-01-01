@@ -8,7 +8,7 @@ import {
 } from "./job-finder-kept-routes";
 import { WorkspaceSettings } from "@renderer/components/workspace/workspace-settings";
 import { useLaunchReads } from "@renderer/features/job-finder/shared/launch-reads";
-import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/shared/layout/kept-route-visibility";
 import {
   markGuidedSetupAutoOpenSpent,
   shouldAutoOpenGuidedSetup,

@@ -2,7 +2,7 @@ import {
   legacyResumePostingResult,
   type DailyRunReport,
 } from "@nestor/contracts";
-import { AskAssistantButton } from "../shared/ask-assistant-button";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
 import { DailyPreparationDetails } from "./daily-preparation-details";
 import { formatFindJobsTime } from "./find-jobs-time";
 import type { useDailyHistory } from "./use-daily-history";

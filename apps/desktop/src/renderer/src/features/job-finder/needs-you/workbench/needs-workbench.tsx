@@ -1,6 +1,6 @@
 import { Button } from "@renderer/components/ui/button";
 import { CountFigure } from "../../lists";
-import { handoffText } from "../../shared/handoff-text";
+import { handoffText } from "../../shared/notices/handoff-text";
 import type { NeedsViewProps } from "../needs-view-props";
 import { NeedsYouWorkbenchScreen } from "../needs-you-workbench-screen";
 import { SubmissionLink } from "../browser-steps/submission-link";

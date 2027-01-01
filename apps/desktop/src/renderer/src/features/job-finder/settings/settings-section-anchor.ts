@@ -7,7 +7,7 @@ import {
 import {
   SETTINGS_AI_JOB_SEARCH_ANCHOR_ID,
   SETTINGS_RESUME_LEVEL_ANCHOR_ID,
-} from "../shared/job-finder-route-hrefs";
+} from "../shared/navigation/job-finder-route-hrefs";
 import { SETTINGS_SPEED_ANCHOR } from "./settings-speed-control";
 
 export type SettingsPaneId = ReturnType<typeof settingsSectionElementId>;

@@ -1,11 +1,11 @@
 import { useToast } from "@renderer/components/ui/toast";
 import { useEffect } from "react";
-import { useAiAccountNeeds } from "../../shared/use-ai-account-needs";
+import { useAiAccountNeeds } from "../../shared/notices/use-ai-account-needs";
 import {
   refreshNeedsYouCounts,
   useNeedsYouCounts,
   useSiteProfileSteps,
-} from "../../shared/use-needs-you-count";
+} from "../../shared/notices/use-needs-you-count";
 import {
   splitEmployerAnswers,
   useEmployerAnswers,

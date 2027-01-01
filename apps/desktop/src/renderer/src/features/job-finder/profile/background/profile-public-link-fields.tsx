@@ -3,7 +3,7 @@ import type { UseFormReturn } from "react-hook-form";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { getProfileLinkValidationMessage } from "../editing/profile-editor";
 import type { ProfileEditorValues } from "../editing/profile-editor";
-import { ProfileInput } from "../../shared/profile-form-primitives";
+import { ProfileInput } from "../../shared/fields/profile-form-primitives";
 import { BasicsGroup } from "../basics/profile-basics-group";
 
 function ProfileLinkField(props: {

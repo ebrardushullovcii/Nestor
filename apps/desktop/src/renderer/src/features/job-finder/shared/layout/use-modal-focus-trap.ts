@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { useJobFinderOverlayOwnership } from "./job-finder-overlay-ownership";
+import { useJobFinderOverlayOwnership } from "../navigation/job-finder-overlay-ownership";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",

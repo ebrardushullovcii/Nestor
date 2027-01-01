@@ -7,7 +7,7 @@ import type {
 import type { useResume } from "./use-resume";
 import type { PaneSnapshot, ResumePaneProps } from "./resume-pane-model";
 import type { ResumeBaseProfile } from "../changes/resume-diff-types";
-import type { shortlistedBadge } from "../../shared/resume-format";
+import type { shortlistedBadge } from "../../shared/resume/resume-format";
 import type { useOriginalResumeFile } from "./original-resume";
 import { ResumeEditablePaper } from "../editor/resume-editable-paper";
 import { ResumeOnDemandPaper } from "./resume-on-demand-paper";
@@ -18,7 +18,7 @@ import { type ResumeEditorFocusRequest } from "../editor/resume-editor";
 import {
   ResumePaperSkeleton,
   type ResumePreviewTarget,
-} from "../../shared/resume-preview";
+} from "../../shared/resume/resume-preview";
 import { OriginalResumeFile } from "./original-resume";
 
 interface ResumePaneContentProps {

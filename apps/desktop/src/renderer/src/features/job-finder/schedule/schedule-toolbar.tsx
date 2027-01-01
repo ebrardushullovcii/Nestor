@@ -1,7 +1,7 @@
 import type { ScheduleUndatedItem } from "@nestor/contracts";
 
 import { ListSearch, ListSort, ListTools } from "../lists";
-import { PageTabs } from "../shared/page-tabs";
+import { PageTabs } from "../shared/layout/page-tabs";
 import { AddButton } from "./schedule-agenda";
 import {
   CalendarPopoverButton,

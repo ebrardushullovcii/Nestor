@@ -2,7 +2,7 @@ import type { UseFormRegister } from "react-hook-form";
 import type { UseFormReturn } from "react-hook-form";
 import { FieldLabel } from "@renderer/components/ui/field";
 import type { ProfileEditorValues } from "../editing/profile-editor";
-import { ProfileInput } from "../../shared/profile-form-primitives";
+import { ProfileInput } from "../../shared/fields/profile-form-primitives";
 import { PreferredApplicationLinksField } from "./preferred-application-links-field";
 import type { ProfileBackgroundArrays } from "../basics/profile-field-array-types";
 

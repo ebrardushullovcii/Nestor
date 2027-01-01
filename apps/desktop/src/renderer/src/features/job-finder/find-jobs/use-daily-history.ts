@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { useEffect, useState } from "react";
 import { onApplicationChanges } from "../shared/application-changes";
-import { describeFailure } from "../shared/describe-failure";
+import { describeFailure } from "../shared/notices/describe-failure";
 
 export const pageSize = 20;
 type Query = {

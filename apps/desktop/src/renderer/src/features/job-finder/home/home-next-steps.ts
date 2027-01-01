@@ -6,8 +6,8 @@ import {
   type ProfileSetupStatus,
 } from "@nestor/contracts";
 import { plural } from "../lists";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
-import { pausedSearch, stoppedSearch } from "../shared/paused-search";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { pausedSearch, stoppedSearch } from "../shared/notices/paused-search";
 import {
   applicationsViewHref,
   NEEDS_YOU_PATH,

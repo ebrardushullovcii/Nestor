@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { ExternalLink } from "lucide-react";
 import { memo } from "react";
 import { describeWhere } from "../lists";
-import { FactLine, type Fact } from "../shared/fact-line";
+import { FactLine, type Fact } from "../shared/notices/fact-line";
 import type { describeJobDetail } from "./describe-job-detail";
 import type { JobDetailPaneProps } from "./job-detail-props";
 import type { TriageAction } from "./triage-actions";

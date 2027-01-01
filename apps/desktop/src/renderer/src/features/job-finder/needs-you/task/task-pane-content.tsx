@@ -1,8 +1,8 @@
 import { TextLink } from "@renderer/components/ui/text-link";
 import { Link } from "react-router-dom";
-import { handoffText } from "../../shared/handoff-text";
+import { handoffText } from "../../shared/notices/handoff-text";
 import { itemDetailsRoute } from "../../shared/triage-format";
-import { siteCheck } from "../../shared/work-through";
+import { siteCheck } from "../../shared/notices/work-through";
 import { SourceNeedPane } from "./source-need-pane";
 import { siteHost } from "./task-answer-copy";
 

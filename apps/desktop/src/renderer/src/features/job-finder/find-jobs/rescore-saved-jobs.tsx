@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { RefreshCw } from "lucide-react";
 import { plural } from "../lists";
-import { ActionMenu, type MenuAction } from "../shared/action-menu";
+import { ActionMenu, type MenuAction } from "../shared/tools/action-menu";
 import { rescoreConfirmation } from "./rescore-confirmation";
 import { renderRescorePreview } from "./rescore-preview-content";
 import type { RescoreSavedJobsProps } from "./rescore-preview-props";

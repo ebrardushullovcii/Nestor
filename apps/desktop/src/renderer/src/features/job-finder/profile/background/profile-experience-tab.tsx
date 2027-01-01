@@ -1,5 +1,5 @@
 import { Button } from "@renderer/components/ui/button";
-import { EmptyState } from "../../shared/empty-state";
+import { EmptyState } from "../../shared/notices/empty-state";
 import { ProfileSectionHeader } from "../../shared/profile-section-header";
 import { useProfileAppendedRecordOpenSignal } from "../editing/use-profile-appended-record-open-signal";
 import {

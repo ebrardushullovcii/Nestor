@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 import { useEffect, useRef } from "react";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/job-finder-route-hrefs";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 
 type ListName = "discovery" | "reviewQueue";
 const key = (name: ListName) => `nestor.list.${name}.v1`;

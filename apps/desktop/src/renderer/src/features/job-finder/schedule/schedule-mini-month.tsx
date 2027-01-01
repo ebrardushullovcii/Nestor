@@ -10,9 +10,9 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@renderer/components/ui/button";
 import { Popover } from "@renderer/components/ui/popover";
-import { useBoundedFloatingSurface } from "../shared/bounded-floating-surface";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
-import { isImeComposingEvent } from "../shared/job-finder-shortcuts";
+import { useBoundedFloatingSurface } from "../shared/layout/bounded-floating-surface";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
+import { isImeComposingEvent } from "../shared/navigation/job-finder-shortcuts";
 import { cn } from "@renderer/lib/cn";
 
 import {

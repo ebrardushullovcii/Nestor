@@ -1,5 +1,5 @@
 import { type TrackerRow } from "@nestor/contracts";
-import { FactLine, type Fact } from "../shared/fact-line";
+import { FactLine, type Fact } from "../shared/notices/fact-line";
 
 export function ApplicationTitle({
   job,

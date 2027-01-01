@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import {
   AI_PROVIDER_STATE_CHANGED_EVENT,
   useAiConnectionState,
-} from "../shared/ai-connection-status";
+} from "../shared/notices/ai-connection-status";
 
 import type { AssistantConversationState } from "./assistant-conversation-state";
 

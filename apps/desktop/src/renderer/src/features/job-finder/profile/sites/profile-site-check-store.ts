@@ -3,7 +3,7 @@ import type {
   ProfileWorkflowResult,
   SourceInstructionArtifact,
 } from "@nestor/contracts";
-import { describeFailure } from "../../shared/describe-failure";
+import { describeFailure } from "../../shared/notices/describe-failure";
 import { cacheWorkflowState } from "../use-profile-workflow-reader";
 
 export interface BulkSiteCheckTarget {

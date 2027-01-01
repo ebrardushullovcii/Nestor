@@ -10,7 +10,7 @@ import { JobFinderUnsavedChangesDialog } from "./job-finder-unsaved-changes-dial
 import {
   hasOpenJobFinderOverlays,
   subscribeToJobFinderOverlays,
-} from "@renderer/features/job-finder/shared/job-finder-overlay-ownership";
+} from "@renderer/features/job-finder/shared/navigation/job-finder-overlay-ownership";
 
 /**
  * Renderer side of the app-owned window-close handshake.

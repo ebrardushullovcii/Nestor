@@ -1,5 +1,5 @@
 import type { CandidateAsset, CandidateAssetKind } from "@nestor/contracts";
-import { getJobFinderErrorDetail } from "../../shared/describe-failure";
+import { getJobFinderErrorDetail } from "../../shared/notices/describe-failure";
 import { formatKind } from "./profile-file-kinds";
 import type { ProfileFilesState } from "./use-profile-files";
 

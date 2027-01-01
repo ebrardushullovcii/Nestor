@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useNavigate } from "react-router-dom";
 
-import { describeFailure } from "../shared/describe-failure";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
+import { describeFailure } from "../shared/notices/describe-failure";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
 
 import { useOpeningActions, useSourcePreviews } from "./source-openings";
 

@@ -5,11 +5,11 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import type { useAssistant } from "../shared/assistant-provider";
+import type { useAssistant } from "../shared/tools/assistant-provider";
 import {
   ASSISTANT_SIDEBAR_MAX_WIDTH,
   ASSISTANT_SIDEBAR_MIN_WIDTH,
-} from "../shared/assistant-provider";
+} from "../shared/tools/assistant-provider";
 
 import type { ReactNode } from "react";
 import type { useComposerAttachments } from "./use-assistant-composer";

@@ -1,13 +1,13 @@
 import type { RefObject } from "react";
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { useEffectWhileKeptRouteShown } from "../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../shared/layout/kept-route-visibility";
 import type { ListRefs } from "./list-pane-props";
 import { isInHiddenKeptRoute } from "./list-route-visibility";
 import { OVERSCAN } from "./list-window-metrics";
 import type { useListWindow } from "./use-list-window";
 
 import type { VirtualItem } from "@tanstack/react-virtual";
-import type { KeptRouteVisibility } from "../shared/kept-route-visibility";
+import type { KeptRouteVisibility } from "../shared/layout/kept-route-visibility";
 export function useWindowTabStop(
   listRef: ListRefs["listRef"],
   viewport: Pick<

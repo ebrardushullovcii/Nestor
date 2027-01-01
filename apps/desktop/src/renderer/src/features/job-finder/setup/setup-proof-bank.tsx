@@ -8,7 +8,7 @@ import type { ProfileBackgroundArrays } from "../profile/basics/profile-field-ar
 import {
   ProfileInput,
   ProfileTextarea,
-} from "../shared/profile-form-primitives";
+} from "../shared/fields/profile-form-primitives";
 
 import { ProfileRecordCard } from "../profile/background/profile-record-card";
 import {

@@ -5,8 +5,8 @@ import {
   useOpeningActions,
   useSourcePreviews,
 } from "../job-sites/source-openings";
-import { useAssistant } from "../shared/assistant-provider";
-import { describeFailure } from "../shared/describe-failure";
+import { useAssistant } from "../shared/tools/assistant-provider";
+import { describeFailure } from "../shared/notices/describe-failure";
 import type { AssistantPartActions } from "./assistant-part-actions";
 import { ReviewStorageWarning, type ReviewAddress } from "./card-review";
 

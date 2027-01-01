@@ -7,13 +7,13 @@ import {
   HEADER_TOOL_CLASS,
   HEADER_TOOL_ICON_CLASS,
   HEADER_TOOL_LABEL_CLASS,
-} from "../shared/header-tool";
+} from "../shared/tools/header-tool";
 import {
   formatJobFinderShortcutCombo,
   getJobFinderAriaKeyshortcuts,
   type JobFinderPlatform,
-} from "../shared/job-finder-shortcuts";
-import { useAssistant } from "../shared/assistant-provider";
+} from "../shared/navigation/job-finder-shortcuts";
+import { useAssistant } from "../shared/tools/assistant-provider";
 
 /**
  * The button beside the browser launcher that shows or hides the assistant.

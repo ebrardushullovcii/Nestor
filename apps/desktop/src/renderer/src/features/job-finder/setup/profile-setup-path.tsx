@@ -3,7 +3,7 @@ import {
   type ProfileSetupStep,
 } from "@nestor/contracts";
 
-import { flattenDirtyFields } from "../shared/assistant-context-capture";
+import { flattenDirtyFields } from "../shared/tools/assistant-context-capture";
 
 import { ProfileSetupPathCard } from "../profile/setup/profile-setup-screen-sections";
 

@@ -6,8 +6,8 @@ import {
   type ResumeDraft,
   type ResumeViewMode,
 } from "@nestor/contracts";
-import { useEffectWhileKeptRouteShown } from "../../shared/kept-route-visibility";
-import type { ResumePreviewTarget } from "../../shared/resume-preview";
+import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
+import type { ResumePreviewTarget } from "../../shared/resume/resume-preview";
 import type { ResumeEditorFocusRequest } from "../editor/resume-editor";
 
 export function useResumeMode() {

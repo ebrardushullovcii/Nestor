@@ -4,7 +4,7 @@ import {
 } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast, type ToastInput } from "@renderer/components/ui/toast";
-import { useEffectWhileKeptRouteShown } from "../../shared/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
 import { describeError } from "../use-application";
 import type { ApplyActionBusy } from "./application-action-types";
 

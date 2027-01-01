@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Input } from "@renderer/components/ui/input";
 import { Popover } from "@renderer/components/ui/popover";
 import { ChevronDown, ListChecks } from "lucide-react";
-import { AskAssistantButton } from "../shared/ask-assistant-button";
+import { AskAssistantButton } from "../shared/tools/ask-assistant-button";
 import {
   renderSiteResultOverview,
   renderSiteResultPagination,

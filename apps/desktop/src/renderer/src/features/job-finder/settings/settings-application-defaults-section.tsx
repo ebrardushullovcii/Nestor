@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import {
   JOB_FINDER_ROUTE_PATHS,
   SETTINGS_RESUME_LEVEL_ANCHOR_ID,
-} from "../shared/job-finder-route-hrefs";
+} from "../shared/navigation/job-finder-route-hrefs";
 import type {
   JobFinderSettings,
   ResumeApproach,
@@ -12,7 +12,7 @@ import type {
   UpdateApplicationDefaultsInput,
   UpdateWorkspaceBehaviorInput,
 } from "@nestor/contracts";
-import { FormSelect } from "../shared/form-select";
+import { FormSelect } from "../shared/fields/form-select";
 import { ResumeThemePicker } from "./resume-theme-picker";
 import { useRegisterSettingsDirtySection } from "./settings-dirty-sections";
 import { SettingsSectionHeading } from "./settings-section-heading";

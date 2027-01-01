@@ -3,8 +3,8 @@ import { isWebPageUrl, type JobDetail } from "@nestor/contracts";
 import { ExternalLink } from "lucide-react";
 
 import { Disclosure } from "@renderer/components/ui/disclosure";
-import { CopyButton } from "../shared/copy-button";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { CopyButton } from "../shared/tools/copy-button";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import {
   Fit,
   cleanDescription,

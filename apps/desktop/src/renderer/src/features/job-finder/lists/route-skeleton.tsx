@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { cn } from "@renderer/lib/cn";
 import { ListRowSkeleton } from "./list-row-skeleton";
 
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
-import { PageHeader } from "../shared/page-header";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { PageHeader } from "../shared/layout/page-header";
 import { LIST_DETAIL_COLUMNS_CLASS } from "./list-detail-columns";
 
 /**

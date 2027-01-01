@@ -1,9 +1,9 @@
-import type { shortlistedBadge } from "../../shared/resume-format";
+import type { shortlistedBadge } from "../../shared/resume/resume-format";
 import type { ResumePaneProps } from "../resume/resume-pane-model";
 import type { ShortlistedApplication } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { ShortlistStatusMark } from "../job/shortlist-status-mark";
-import { LEVEL_LABEL } from "../../shared/resume-format";
+import { LEVEL_LABEL } from "../../shared/resume/resume-format";
 
 interface ResumeReviewApprovalProps {
   reviewing: boolean;

@@ -9,7 +9,7 @@ import {
   PostingDates,
   RelatedPostings,
 } from "../lists/job-evidence";
-import { openUrlInJobFinderBrowser } from "../shared/open-outside-links";
+import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
 import type { describeJobDetail } from "./describe-job-detail";
 import type { JobDetailPaneProps } from "./job-detail-props";
 import { SavedFitHistory } from "./saved-fit-history";

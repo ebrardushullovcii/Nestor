@@ -1,4 +1,4 @@
-import { ResumePaperSkeleton } from "../../shared/resume-preview";
+import { ResumePaperSkeleton } from "../../shared/resume/resume-preview";
 import {
   DetailSheetBack,
   EmptyPane,

@@ -10,7 +10,7 @@ import type { useResume } from "../resume/use-resume";
 import type { useDetailSheet } from "../../lists";
 import type { Dispatch, SetStateAction } from "react";
 import { besideList } from "../../lists";
-import { endedLabelOf, canApplyToJob } from "../../shared/resume-format";
+import { endedLabelOf, canApplyToJob } from "../../shared/resume/resume-format";
 import { ResumePane } from "../resume/resume-pane";
 
 interface ShortlistDetailProps {

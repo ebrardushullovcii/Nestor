@@ -10,7 +10,7 @@ import { ApplicationsListToolbar } from "./applications-list-toolbar";
 import { useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useToast } from "@renderer/components/ui/toast";
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import {
   useSetArchived,
   useSetStatus,

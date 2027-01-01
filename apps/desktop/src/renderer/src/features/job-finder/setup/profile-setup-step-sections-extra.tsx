@@ -14,7 +14,7 @@ import type { ProfileBackgroundArrays } from "../profile/basics/profile-field-ar
 import {
   ProfileAutoGrowTextarea,
   ProfileInput,
-} from "../shared/profile-form-primitives";
+} from "../shared/fields/profile-form-primitives";
 import { ProfileOptionalSection } from "../profile/background/profile-optional-section";
 
 import { PreferredApplicationLinksField } from "../profile/preferences/preferred-application-links-field";

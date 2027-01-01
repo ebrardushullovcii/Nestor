@@ -6,7 +6,7 @@ import {
   currentWorkItem,
   useWorkThrough,
   type WorkItem,
-} from "../../shared/work-through";
+} from "../../shared/notices/work-through";
 import type { AnswerReceipt } from "../progress/answer-receipt";
 import type { Item } from "./needs-list-items";
 import type { useNeedsTaskPage } from "../task/use-needs-task-page";

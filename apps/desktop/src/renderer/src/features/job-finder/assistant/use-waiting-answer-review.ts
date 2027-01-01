@@ -4,8 +4,8 @@ import {
   type WaitingQuestion,
 } from "@nestor/contracts";
 import { useEffect, useRef, useState } from "react";
-import { describeFailure } from "../shared/describe-failure";
-import { useJobFinderOverlayOwnership } from "../shared/job-finder-overlay-ownership";
+import { describeFailure } from "../shared/notices/describe-failure";
+import { useJobFinderOverlayOwnership } from "../shared/navigation/job-finder-overlay-ownership";
 
 import type { useAnswerReview } from "./use-answer-review";
 import { type SuggestedAnswersPart } from "./use-answer-review";

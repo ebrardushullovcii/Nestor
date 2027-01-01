@@ -1,4 +1,4 @@
-import { announceAiProviderStateChanged } from "../shared/ai-connection-status";
+import { announceAiProviderStateChanged } from "../shared/notices/ai-connection-status";
 
 import { seedDraftFromState } from "./ai-provider-draft";
 import type { AiBridge, useAiProviderDraft } from "./use-ai-provider-draft";

@@ -7,7 +7,7 @@ import type { Tab } from "../list/use-shortlist-tab";
 import type { ShortlistBusyAction } from "../shortlist-screen-model";
 import { Button } from "@renderer/components/ui/button";
 import { plural } from "../../lists";
-import { selectedApplyTitle } from "../../shared/resume-format";
+import { selectedApplyTitle } from "../../shared/resume/resume-format";
 import { ShortlistedBulkConfirmActions } from "./shortlisted-bulk-actions";
 
 interface ShortlistBatchActionsProps {

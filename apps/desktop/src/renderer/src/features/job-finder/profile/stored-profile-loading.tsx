@@ -1,6 +1,6 @@
 import { FormSectionsSkeleton } from "../lists/route-skeleton";
-import { LockedScreenLayout } from "../shared/locked-screen-layout";
-import { PageHeaderStack } from "../shared/page-header";
+import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
+import { PageHeaderStack } from "../shared/layout/page-header";
 import { ListReadError } from "../lists";
 import type { ProfileWorkflow } from "./use-profile-workflow";
 import type { StoredProfile } from "./stored-profile-types";
