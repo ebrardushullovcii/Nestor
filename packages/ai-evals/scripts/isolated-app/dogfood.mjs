@@ -1969,8 +1969,8 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       gates.push(
         ...(await timePhase("gateE", async () => {
           const writeError =
-            !isRealData && seedInfo?.changesSecondJobId
-              ? await writeResumeForAudit(page, seedInfo.changesSecondJobId).then(
+            !isRealData && seedInfo?.resumeAuditJobId
+              ? await writeResumeForAudit(page, seedInfo.resumeAuditJobId).then(
                   () => null,
                   (error) => String(error?.message ?? error).slice(0, 300),
                 )

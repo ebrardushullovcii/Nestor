@@ -29,7 +29,13 @@ import {
 
 const SAMPLE_MS = 2000;
 const TURN_LIMIT_MS = 20 * 60_000;
-const SCREENS = ["Find jobs", "Home", "Shortlisted", "Needs you", "Applications"];
+const SCREENS = [
+  "Find jobs",
+  "Home",
+  "Shortlisted",
+  "Needs you",
+  "Applications",
+];
 // Distinct replica application forms before the addresses repeat.
 const APPLY_POOL = 220;
 const APPLY_PER_TURN = 10;
@@ -119,7 +125,10 @@ export async function measureSoak({
     await page.waitForTimeout(20_000);
     const pid = app.process().pid;
     const reading = async () => {
-      const [tree, sample] = [await processTreeMemory(pid), await sampleApp(app)];
+      const [tree, sample] = [
+        await processTreeMemory(pid),
+        await sampleApp(app),
+      ];
       return {
         at: Date.now(),
         mb: tree.privateWorkingSetMB,
@@ -203,6 +212,7 @@ export async function measureSoak({
       // Work just done; the garbage collector gets a moment before the figure.
       await page.waitForTimeout(15_000);
       const during = samples.filter((s) => s.at >= turnAt);
+      const stalls = (await readMainStalls(app)).filter((s) => s.at >= turnAt);
       const turn = {
         turn: turns.length + 1,
         kind,
@@ -212,6 +222,8 @@ export async function measureSoak({
         typicalMB: median(during.map((s) => s.mb)),
         afterMB: during.at(-1)?.mb ?? null,
         pagesMost: Math.max(...during.map((s) => s.pages)),
+        stalls: stalls.length,
+        longestStallMs: Math.max(0, ...stalls.map((s) => s.ms)),
         heap: await heapUsage(app, page),
         problems,
         state,
@@ -225,8 +237,9 @@ export async function measureSoak({
     sampling = false;
     await sampler;
     const idleAfter = await reading();
-    heaps.end = await snapshot("end");
+    // Read before the last snapshot, which stops the app for seconds itself.
     const stalls = await readMainStalls(app);
+    heaps.end = await snapshot("end");
     const peak = samples.reduce((top, s) => (s.mb > top.mb ? s : top));
     return {
       minutes: workedMinutes,
@@ -256,7 +269,7 @@ export async function measureSoak({
 }
 
 const soakLine = (t) =>
-  `  ${t.turn} ${t.kind} ${t.seconds} s${t.finished ? "" : " (did not finish)"} | peak ${t.peakMB} MB, typical ${t.typicalMB}, after ${t.afterMB} | main heap ${t.heap.mainHeapMB}, window heap ${t.heap.rendererHeapMB} | most pages ${t.pagesMost} | daily ${t.state?.daily}; search ${t.state?.search}; apply ${t.state?.apply}; fit ${JSON.stringify(t.state?.fit)}${t.problems.length ? ` | problems: ${t.problems.join("; ")}` : ""}`;
+  `  ${t.turn} ${t.kind} ${t.seconds} s${t.finished ? "" : " (did not finish)"} | peak ${t.peakMB} MB, typical ${t.typicalMB}, after ${t.afterMB} | main heap ${t.heap.mainHeapMB}, window heap ${t.heap.rendererHeapMB} | most pages ${t.pagesMost} | stalls ${t.stalls}, longest ${t.longestStallMs} ms | daily ${t.state?.daily}; search ${t.state?.search}; apply ${t.state?.apply}; fit ${JSON.stringify(t.state?.fit)}${t.problems.length ? ` | problems: ${t.problems.join("; ")}` : ""}`;
 
 export const printSoak = (r) =>
   [

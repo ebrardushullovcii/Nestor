@@ -495,6 +495,8 @@ export interface DogfoodSeedResult {
   kitchenSinkEmployer: string | null;
   kitchenSinkCoverLetterText: string | null;
   changesSecondJobId: number;
+  /** A shortlisted job the live AI can write for: no practice page contradicts it. */
+  resumeAuditJobId: number | null;
   staleQueuedJobId: number;
   auroraSiblingJobId: number;
   applyingJobId: number;
@@ -640,6 +642,7 @@ export async function seedDogfoodWorkspace(input: {
         kitchenSinkEmployer: null,
         kitchenSinkCoverLetterText: null,
         changesSecondJobId: 0,
+        resumeAuditJobId: null,
         staleQueuedJobId: 0,
         auroraSiblingJobId: 0,
         applyingJobId: 0,
@@ -3349,6 +3352,10 @@ export async function seedDogfoodWorkspace(input: {
       kitchenSinkEmployer: KITCHEN_SINK_EMPLOYER,
       kitchenSinkCoverLetterText: KITCHEN_SINK_COVER_LETTER_TEXT,
       changesSecondJobId,
+      // Every fifth job applies on a practice form for some other vacancy.
+      resumeAuditJobId:
+        extraShortlistedIds.find((id) => (allIds.indexOf(id) + 1) % 5 !== 0) ??
+        null,
       staleQueuedJobId,
       auroraSiblingJobId: auroraSiblingJobId!,
       applyingJobId: applyingJobId!,

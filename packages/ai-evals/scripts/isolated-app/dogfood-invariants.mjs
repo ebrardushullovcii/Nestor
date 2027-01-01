@@ -6637,10 +6637,12 @@ export function evaluateBoardDragOutcome({ drag = null, isSyntheticSeed = true }
 
 /**
  * Drags one card onto a folded, empty stage of the Applications board with
- * the mouse, then puts it back with Undo. The list is filtered to that one role first,
- * so every other stage is empty and folded.
+ * the mouse, then puts it back with Undo. A stage folds only when no
+ * application at all is in it, so on made-up data the offers move to
+ * Interview for the length of the drag.
  */
-async function dragCardToEmptyStage(page) {
+async function dragCardToEmptyStage(page, { isSyntheticSeed }) {
+  const target = "offer";
   const card = await page.evaluate(async () => {
     const list = (input) => window.nestor.tracker.run("list_applications", input);
     const { rows } = await list({
@@ -6667,10 +6669,23 @@ async function dragCardToEmptyStage(page) {
         (await window.nestor.tracker.run("get_application", { jobId: id }))?.row.status ?? null,
       card.id,
     );
+  const emptied = await page.evaluate(
+    async ({ target, isSyntheticSeed }) => {
+      const tracker = window.nestor.tracker;
+      const { rows } = await tracker.run("list_applications", { statuses: [target], limit: 100 });
+      if (!rows.length) return { undoId: null };
+      if (!isSyntheticSeed) return null;
+      return tracker.run("set_status", {
+        selection: { ids: rows.map((row) => row.id) },
+        status: "interview",
+      });
+    },
+    { target, isSyntheticSeed },
+  );
+  if (!emptied) return { reason: `the ${target} stage is not empty` };
   await view(/^Board$/i).click({ timeout: 5_000 });
   await waitForUiSettled(page, { frames: 2 });
   await filter.fill(card.title);
-  const target = card.status === "interview" ? "offer" : "interview";
   const cardOnBoard = page.locator(`[data-board-card-id="${card.id}"]:visible`).first();
   const folded = page
     .locator(`[data-board-empty-stages] [data-board-stage="${target}"]:visible`)
@@ -6699,6 +6714,11 @@ async function dragCardToEmptyStage(page) {
     const restored = (await savedStatus()) === card.status;
     return { cardId: card.id, source: card.status, target, shownIn, savedAs, restored, ms };
   } finally {
+    if (emptied.undoId)
+      await page.evaluate(
+        (undoId) => window.nestor.tracker.run("undo_tracker_change", { undoId }),
+        emptied.undoId,
+      );
     await filter.fill("").catch(() => {});
     await view(/^List$/i).click({ timeout: 5_000 }).catch(() => {});
     await waitForUiSettled(page, { frames: 2 }).catch(() => {});
@@ -12555,7 +12575,7 @@ export async function runGateB_ControlCrawler({
     await navTo(page, "Applications");
     await waitForUiSettled(page, { frames: 2 });
     await ensureApplicationsAllFilter(page);
-    const drag = await dragCardToEmptyStage(page);
+    const drag = await dragCardToEmptyStage(page, { isSyntheticSeed });
     const outcome = evaluateBoardDragOutcome({ drag, isSyntheticSeed });
     results.push(
       makeGateResult("gate_b_board_drag_to_empty_stage", {
@@ -18951,7 +18971,13 @@ export async function runGateC_GeometryVisual({
             const hasActiveCards =
               /\bCheck uncertain sends\s+\d+/i.test(bodyText) ||
               /\bReady to send\s+\d+/i.test(bodyText);
+            // Work under way adds questions between two reads, so the badge is
+            // read again at the very moment the tab is.
+            const badge = document
+              .querySelector('[data-testid="header-needs-you-badge"]')
+              ?.getAttribute("data-count");
             return {
+              headerBadge: /^\d+$/.test(badge ?? "") ? Number(badge) : null,
               workbenchCount: m ? Number(m[1].replaceAll(",", "")) : null,
               hasActiveCards,
               bodyText: bodyText.slice(0, 4000),
@@ -18959,6 +18985,8 @@ export async function runGateC_GeometryVisual({
           })
           .catch(() => ({ workbenchCount: null, hasActiveCards: false, bodyText: "" }));
         crossScreenSnapshot.needsYouWorkbenchCount = nyProbe.workbenchCount;
+        if (nyProbe.headerBadge !== null)
+          crossScreenSnapshot.headerNeedsYouBadge = nyProbe.headerBadge;
         const nyCopyIssues = evaluateNeedsYouCopyHonesty(nyProbe);
         crossScreenSnapshot.needsYouCopyIssues = nyCopyIssues;
         for (const issue of nyCopyIssues) parityFailures.push(issue.kind);
