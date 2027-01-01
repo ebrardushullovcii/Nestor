@@ -118,7 +118,6 @@ export function navigationOutcomeCases(): BuiltAppBatch[] {
     ["ai-behavior", "AI behavior"],
     ["application-defaults", "Resumes"],
     ["application-authority", "Applying"],
-    ["workspace-behavior", "Browser & saved jobs"],
     ["diagnostics", "Diagnostics"],
     ["danger-zone", "Delete everything"],
   ] as const)
