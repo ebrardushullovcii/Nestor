@@ -6,14 +6,14 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { formatSiteQuotaPauseReason } from "../queue/pacing-and-quota";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
 import { finishTechnicalApplicationFailure } from "./application-technical-failure";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { buildRetainedPagePolicy } from "../page-handoffs/application-retained-page-policy";
-import type { executeApplicationForm } from "./application-form-execution";
+import type { executeApplicationForm } from "../run/application-form-execution";
 import type { saveFinalApplicationWork } from "./application-final-storage";
-import type { createFormProgress } from "./application-attempt-state";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type FinishFailedApplicationResultInput = {
   shouldRetainFailedApplicationPage: NonNullable<

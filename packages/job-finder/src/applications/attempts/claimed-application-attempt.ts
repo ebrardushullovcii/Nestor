@@ -11,7 +11,7 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { expectedApplicationSiteTarget } from "../queue/site-queue-scheduling";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { recordedSend } from "../send-records/application-send-recovery";
 import { AggressiveApprovalInvalidatedError } from "../preparation/application-resume-approval";
 import type {

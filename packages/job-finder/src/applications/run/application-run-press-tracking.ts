@@ -6,9 +6,9 @@ import type {
   ApplicationRow,
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { createApplicationWorkers } from "../queue/application-workers";
-import type { createSendState } from "./application-attempt-state";
+import type { createSendState } from "../attempts/application-attempt-state";
 
 export function trackApplicationPresses(state: {
   sendState: ReturnType<typeof createSendState>;

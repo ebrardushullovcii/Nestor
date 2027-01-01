@@ -3,7 +3,7 @@ import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationRow, JobDetail } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { accessEntryUrl } from "./application-handoff-entry";
 import { findPriorApplicationPage } from "./application-page-search";
 import { resumeApplicationAccessPage } from "./application-page-return";
@@ -13,7 +13,7 @@ import { findOlderApplicationPageAfterTransfer } from "./application-older-page"
 import { recoverPriorApplicationPage } from "./application-page-recovery";
 import { recordApplicationPageTransfer } from "./application-page-transfer-result";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
-import type { loadApplicationRunSettings } from "../run/application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 
 type ContinueApplicationPageInput = {
   previous: NonNullable<

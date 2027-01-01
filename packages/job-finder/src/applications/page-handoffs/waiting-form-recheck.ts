@@ -1,7 +1,7 @@
 import type { AiAccessWatch } from "../../shared/ai-access-watch";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { decideFactsRecheck } from "../preparation/facts-recheck";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { createLifecycleState } from "../queue/application-workers";
 import { APPLICATION_FACTS_QUIET_MS } from "../preparation/application-facts-cutoff";
 

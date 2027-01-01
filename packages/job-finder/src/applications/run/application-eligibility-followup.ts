@@ -6,12 +6,12 @@ import {
   type ApplicationRow,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { ApplicationServiceDeps } from "./application-service-deps";
-import type { sanitizeApplicationResult } from "./application-result-evidence";
-import type { readApplicationAdmission } from "./application-admission";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
+import type { sanitizeApplicationResult } from "../results/application-result-evidence";
+import type { readApplicationAdmission } from "../admission/application-admission";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { readApplicationRunAttachments } from "../preparation/application-run-attachments";
-import type { readApplicationFinalResult } from "./application-final-result";
+import type { readApplicationFinalResult } from "../results/application-final-result";
 
 type RecordApplicationEligibilityFollowupInput = {
   prepared: NonNullable<

@@ -14,7 +14,7 @@ import {
   mergeDeferredApplicationIds,
   resolveSiteQueueExclusions,
 } from "./site-queue-scheduling";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type {
   createApplicationWorkers,
   createLifecycleState,

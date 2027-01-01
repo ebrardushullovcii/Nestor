@@ -12,7 +12,7 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { randomUUID } from "node:crypto";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 type CreateApplicationPersonSendInput = {
   applications: ApplicationStore;

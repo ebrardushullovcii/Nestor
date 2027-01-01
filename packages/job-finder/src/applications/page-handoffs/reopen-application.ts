@@ -10,7 +10,7 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { openSavedApplicationForm } from "../run/open-saved-application-form";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { accessEntryUrl } from "./application-handoff-entry";
 import { REOPENED_IN_PAIRED_BROWSER } from "../run/application-form-instructions";
 

@@ -1,13 +1,13 @@
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
-import { createApplicationAttemptRun } from "../run/application-attempt-run";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
+import { createApplicationAttemptRun } from "../attempts/application-attempt-run";
 import { createApplicationReadySend } from "../send-records/application-ready-send";
 import { createApplicationPersonSend } from "../send-records/application-person-send";
 import { createWaitingApplicationWatch } from "../page-handoffs/waiting-application-watch";
 import { createDueApplicationReceiptCheck } from "../receipts/due-application-receipt-check";
-import { createClaimedApplicationAttempt } from "../run/claimed-application-attempt";
-import { createFailedApplicationAttempt } from "../run/failed-application-attempt";
+import { createClaimedApplicationAttempt } from "../attempts/claimed-application-attempt";
+import { createFailedApplicationAttempt } from "../attempts/failed-application-attempt";
 
-import type { createApplicationServiceSetup } from "../run/application-service-setup";
+import type { createApplicationServiceSetup } from "../admission/application-service-setup";
 export function createApplicationServiceWorkers(
   deps: ApplicationServiceDeps,
   wake: () => void,

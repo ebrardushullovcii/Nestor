@@ -15,9 +15,9 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import { buildApplyLetterDependencies } from "../../applying/preparation/agent-application-preparation";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
-import type { checkApplicationSiteQuota } from "../run/application-admission-quota";
+import type { checkApplicationSiteQuota } from "../admission/application-admission-quota";
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
 
 type BuildPreparationAttachmentInputInput = {

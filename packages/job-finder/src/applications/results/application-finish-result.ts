@@ -10,13 +10,13 @@ import type { sanitizeApplicationResult } from "./application-result-evidence";
 import { finishReadyApplicationResult } from "./application-ready-result";
 import { recordApplicationNonReadyResult } from "./application-application-disposition";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { readApplicationRunHistory } from "../send-records/application-run-history";
-import type { executeApplicationForm } from "./application-form-execution";
+import type { executeApplicationForm } from "../run/application-form-execution";
 import type { readApplicationFinalResult } from "./application-final-result";
 import type { saveFinalApplicationWork } from "./application-final-storage";
-import type { recordApplicationEligibilityFollowup } from "./application-eligibility-followup";
-import type { createFormProgress } from "./application-attempt-state";
+import type { recordApplicationEligibilityFollowup } from "../run/application-eligibility-followup";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type FinishApplicationResultInput = {
   result: NonNullable<

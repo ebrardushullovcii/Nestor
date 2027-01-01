@@ -19,11 +19,11 @@ import {
   originalResumeFileName,
 } from "../../applying/documents/resume-file-identity";
 import { toResumeJob } from "../../resumes/write-resume";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { AggressiveApprovalInvalidatedError } from "./application-resume-approval";
 import type { createApplicationWorkers } from "../queue/application-workers";
 import { verifyApplicationPreparedResume } from "./prepared-resume-verification";
-import type { readApplicationAdmission } from "../run/application-admission";
+import type { readApplicationAdmission } from "../admission/application-admission";
 
 type LoadApplicationRunResumeInput = {
   applications: ApplicationStore;

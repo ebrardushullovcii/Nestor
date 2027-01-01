@@ -10,7 +10,7 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { JobStore } from "@nestor/db/job-store";
 import { traceEvent } from "@nestor/core/run-trace";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 type CreateApplicationReviewCommandsInput = {
   applications: ApplicationStore;

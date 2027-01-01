@@ -10,7 +10,7 @@ import type { JobStore } from "@nestor/db/job-store";
 import { sanitizeReopenUrl } from "@nestor/core/run-trace";
 import { handoffEntryUrl } from "./application-handoff-entry";
 import { accessKind } from "../run/application-access-kind";
-import type { createFormProgress } from "../run/application-attempt-state";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 export function readApplicationHandoffBlockers(state: {
   prepared: ApplyAgentResult | null;

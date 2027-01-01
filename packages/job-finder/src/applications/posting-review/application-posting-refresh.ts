@@ -5,7 +5,7 @@ import { readLiveApplicationPosting } from "./application-live-posting";
 import {
   writeApplicationResumeOnDemand,
   rewriteLegacyApplicationResume,
-} from "./application-resume-writes";
+} from "../preparation/application-resume-writes";
 
 export async function refreshApplicationPostingAndResume(
   state: RefreshApplicationPostingAndResumeInput,

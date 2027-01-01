@@ -7,8 +7,8 @@ import {
 import { type ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
 import { type JobStore, type ResumeWriteLease } from "@nestor/db/job-store";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
-import type { readApplicationAdmission } from "../run/application-admission";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
+import type { readApplicationAdmission } from "../admission/application-admission";
 
 export type RefreshApplicationPostingAndResumeInput = {
   needsOnDemandResume: NonNullable<

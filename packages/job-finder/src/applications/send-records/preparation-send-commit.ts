@@ -7,7 +7,7 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { traceVerificationOutcome } from "../page-handoffs/application-verification-trace";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 import type { buildPreparationReceiptRevision } from "./preparation-send-evidence";

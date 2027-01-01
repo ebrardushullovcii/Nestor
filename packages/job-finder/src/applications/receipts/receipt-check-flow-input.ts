@@ -9,7 +9,7 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import { randomUUID } from "node:crypto";
 import { toResumeJob } from "../../resumes/write-resume";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { readReceiptCheckInputs } from "./receipt-check-inputs";
 import type { bindReceiptCheckPage } from "./receipt-check-page";

@@ -15,7 +15,7 @@ import { withApplicationAuthorityGate } from "../../applying/preparation/applica
 import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
 import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
 import { submitPreparedApplication } from "../../applying/sending/apply-submission-handoff";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 export type ReadyApplicationSend = {
   row: ApplicationRow;

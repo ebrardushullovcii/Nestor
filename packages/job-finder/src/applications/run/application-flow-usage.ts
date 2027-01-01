@@ -3,7 +3,7 @@ import { parseUsageSiteId, withModelUsageContext } from "@nestor/ai-providers";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationRow, JobDetail } from "@nestor/contracts";
 import { withTraceScope } from "@nestor/core/run-trace";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 
 export function wrapApplicationFlowUsage(state: {
   row: ApplicationRow;

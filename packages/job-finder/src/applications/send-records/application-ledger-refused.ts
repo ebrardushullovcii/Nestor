@@ -6,7 +6,7 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { formatSiteQuotaPauseReason } from "../queue/pacing-and-quota";
-import type { sanitizeApplicationResult } from "../run/application-result-evidence";
+import type { sanitizeApplicationResult } from "../results/application-result-evidence";
 
 type FollowRefusedApplicationLedgerInput = {
   sanitizedResult: NonNullable<

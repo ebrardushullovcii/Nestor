@@ -9,7 +9,7 @@ import type {
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import type { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
 import { lookupInvestigatedSend } from "./receipt-check-send-lookup";
 import { buildInvestigatedSendEvidence } from "./receipt-check-send-evidence";

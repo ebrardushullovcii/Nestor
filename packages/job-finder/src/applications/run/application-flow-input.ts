@@ -10,10 +10,10 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import { authorizeReviewedApplicationOrigin } from "../../applying/preparation/apply-authority-resolution";
 import { toResumeJob } from "../../resumes/write-resume";
-import type { ApplicationServiceDeps } from "./application-service-deps";
-import type { readApplicationAdmission } from "./application-admission";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
+import type { readApplicationAdmission } from "../admission/application-admission";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { continueApplicationPage } from "../page-handoffs/application-page-continuation";
 import type { readApplicationRunAttachments } from "../preparation/application-run-attachments";
 import type { readApplicationRunHistory } from "../send-records/application-run-history";

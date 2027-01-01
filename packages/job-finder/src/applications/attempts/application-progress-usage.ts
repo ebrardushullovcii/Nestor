@@ -6,7 +6,7 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { continueApplicationPage } from "../page-handoffs/application-page-continuation";
 import type {
   createFormProgress,

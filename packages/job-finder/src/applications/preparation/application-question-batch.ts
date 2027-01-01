@@ -14,7 +14,7 @@ import {
   eligibilityQuestionContext,
   type FormQuestion,
 } from "../../applying/review/questions";
-import type { createFormProgress } from "../run/application-attempt-state";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type RecordApplicationQuestionBatchInput = {
   result: ApplyExecutionResult;

@@ -10,7 +10,7 @@ import { sanitizeDurableMailboxEvidence } from "@nestor/core/run-trace";
 import { formatSiteQuotaPauseReason } from "../queue/pacing-and-quota";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { readApplicationRunAttachments } from "../preparation/application-run-attachments";
 import type { readApplicationFinalResult } from "./application-final-result";
 import type { readEffectiveApplicationResult } from "./application-effective-results";

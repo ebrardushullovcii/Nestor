@@ -1,5 +1,5 @@
 import { applicationIdentity } from "./application-identity";
-import type { ApplicationServiceDeps } from "./run/application-service-deps";
+import type { ApplicationServiceDeps } from "./admission/application-service-deps";
 import { createApplicationQueuePump } from "./queue/application-queue-pump";
 import { createApplicationLifecycle } from "./run/application-lifecycle";
 import { createApplicationReviewCommands } from "./preparation/application-review-commands";
@@ -9,7 +9,7 @@ import { createReceiptCheckResume } from "./receipts/receipt-check-resume";
 import { createUncertainSendCheckWorker } from "./receipts/uncertain-send-check-worker";
 import { createUncertainSendInvestigation } from "./receipts/uncertain-send-investigation";
 
-import { createApplicationServiceSetup } from "./run/application-service-setup";
+import { createApplicationServiceSetup } from "./admission/application-service-setup";
 import { createApplicationServiceWorkers } from "./queue/application-service-workers";
 
 /** Store rows own admission and progress; the existing engine owns the form and send guards. */
@@ -177,6 +177,6 @@ function createApplicationCommands(
 }
 export type ApplicationService = ReturnType<typeof createApplicationService>;
 export { applicationIdentity };
-export type { ApplicationServiceDeps } from "./run/application-service-deps";
-export { createApplyHistoryReader } from "./send-records/application-history";
+export type { ApplicationServiceDeps } from "./admission/application-service-deps";
+export { createApplyHistoryReader } from "./send-evidence/application-history";
 export { PERSON_SEND_INSTRUCTION } from "./run/application-form-instructions";

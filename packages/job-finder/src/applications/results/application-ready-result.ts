@@ -13,7 +13,7 @@ import {
 import type { ApplicationStore } from "@nestor/db/applications";
 import { formatSiteQuotaPauseReason } from "../queue/pacing-and-quota";
 import type { sanitizeApplicationResult } from "./application-result-evidence";
-import type { createFormProgress } from "./application-attempt-state";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type FinishReadyApplicationResultInput = {
   recordedSiteQuotaCooldown: null;

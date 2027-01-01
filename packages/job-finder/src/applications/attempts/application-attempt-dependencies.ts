@@ -19,7 +19,7 @@ import { type JobStore, type ResumeWriteLease } from "@nestor/db/job-store";
 import type { originalProfileResume } from "../../applying/preparation/agent-application-preparation";
 import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
 import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { createApplicationWorkers } from "../queue/application-workers";
 
 export type ApplicationAttemptDependencies = {

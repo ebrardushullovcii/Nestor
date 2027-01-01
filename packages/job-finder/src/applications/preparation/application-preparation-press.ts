@@ -14,10 +14,10 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
 import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
-import type { sendPressFacts } from "../send-records/send-attempt-facts";
-import { explainSendReason } from "../send-records/send-attempt-facts";
+import type { sendPressFacts } from "../send-evidence/send-attempt-facts";
+import { explainSendReason } from "../send-evidence/send-attempt-facts";
 import { submitPreparedApplication } from "../../applying/sending/apply-submission-handoff";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { formatLocalClockWithOffset } from "../run/application-form-instructions";
 import { AggressiveApprovalInvalidatedError } from "./application-resume-approval";
 

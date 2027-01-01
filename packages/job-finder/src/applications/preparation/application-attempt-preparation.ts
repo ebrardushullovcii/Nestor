@@ -1,13 +1,13 @@
 import type { ApplicationRow, JobDetail } from "@nestor/contracts";
-import { readApplicationAdmission } from "../run/application-admission";
-import { refreshApplicationPostingAndResume } from "./application-posting-refresh";
+import { readApplicationAdmission } from "../admission/application-admission";
+import { refreshApplicationPostingAndResume } from "../posting-review/application-posting-refresh";
 import { loadApplicationRunResume } from "./application-run-resume";
-import { loadApplicationRunSettings } from "../run/application-run-settings";
+import { loadApplicationRunSettings } from "../admission/application-run-settings";
 import { continueApplicationPage } from "../page-handoffs/application-page-continuation";
 import { readApplicationRunAttachments } from "./application-run-attachments";
 import { readApplicationRunHistory } from "../send-records/application-run-history";
 import { buildApplicationFlowInput } from "../run/application-flow-input";
-import type { ApplicationAttemptDependencies } from "../run/application-attempt-dependencies";
+import type { ApplicationAttemptDependencies } from "../attempts/application-attempt-dependencies";
 
 export async function prepareApplicationAttempt(
   attempt: { row: ApplicationRow; signal: AbortSignal },

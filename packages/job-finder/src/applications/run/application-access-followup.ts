@@ -5,11 +5,11 @@ import {
   readApplicationHandoffBlockers,
   recordApplicationHandoffBlocker,
 } from "../page-handoffs/application-handoff-blockers";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { executeApplicationForm } from "./application-form-execution";
-import type { readApplicationFinalResult } from "./application-final-result";
-import type { finishFailedApplicationResult } from "./application-failed-result";
-import type { createFormProgress } from "./application-attempt-state";
+import type { readApplicationFinalResult } from "../results/application-final-result";
+import type { finishFailedApplicationResult } from "../results/application-failed-result";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type FinishApplicationAccessFollowupInput = {
   retainedTechnicalFailure: NonNullable<

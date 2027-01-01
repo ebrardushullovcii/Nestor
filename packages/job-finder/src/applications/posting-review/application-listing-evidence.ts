@@ -1,6 +1,6 @@
 import { createHttpPageReader } from "@nestor/browser-runtime";
 import type { JobDetail, ReadDiscoveryPostingPage } from "@nestor/contracts";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 export function createApplicationListingEvidence({
   deps,

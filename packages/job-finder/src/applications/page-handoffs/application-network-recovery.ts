@@ -3,7 +3,7 @@ import { applicationIdentity } from "../application-identity";
 import type { ApplicationRow } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { traceEvent } from "@nestor/core/run-trace";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { recordedSend } from "../send-records/application-send-recovery";
 import type {
   createApplicationWorkers,

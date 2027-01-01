@@ -1,7 +1,7 @@
 import type { ApplicationContinuationPage } from "./application-continuation-page-state";
 import type { applicationIdentity } from "../application-identity";
 import type { ApplicationRow, NeedsYouTask } from "@nestor/contracts";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 type ResumeApplicationAccessPageInput = {
   reviewRefill: boolean;

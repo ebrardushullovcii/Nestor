@@ -11,7 +11,7 @@ import type { trackApplicationPresses } from "../run/application-run-press-track
 import type {
   createSendState,
   createFormProgress,
-} from "../run/application-attempt-state";
+} from "../attempts/application-attempt-state";
 
 type BuildRetainedPagePolicyInput = {
   formProgress: ReturnType<typeof createFormProgress>;

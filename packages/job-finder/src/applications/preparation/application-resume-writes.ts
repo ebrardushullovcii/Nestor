@@ -2,9 +2,9 @@ import { AGGRESSIVE_APPROVAL_REQUIRED_ERROR } from "@nestor/contracts";
 import { type ResumeWriteLease } from "@nestor/db/job-store";
 import type { resolveProfileResumeLevel } from "../../resumes/write-resume";
 import { writeResume } from "../../resumes/write-resume";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
-import type { RefreshApplicationPostingAndResumeInput } from "./application-posting-refresh-input";
+import type { RefreshApplicationPostingAndResumeInput } from "../posting-review/application-posting-refresh-input";
 type ResumeWriteInputs = {
   writeProfile: Awaited<
     ReturnType<ApplicationServiceDeps["readInputs"]>

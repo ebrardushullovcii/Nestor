@@ -13,9 +13,9 @@ import { readFile } from "node:fs/promises";
 import { resumeDocumentLabel } from "../../applying/preparation/agent-application-preparation";
 import { resolveApplicationAttachmentsForExecution } from "../../applying/documents/workspace-application-attachments";
 import { applicationAnswerDependencies } from "../run/answer-dependencies";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { loadApplicationRunResume } from "./application-run-resume";
-import type { loadApplicationRunSettings } from "../run/application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { continueApplicationPage } from "../page-handoffs/application-page-continuation";
 
 type ReadApplicationRunAttachmentsInput = {

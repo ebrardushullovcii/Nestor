@@ -12,14 +12,14 @@ import {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { createHash } from "node:crypto";
-import { profileFactsDigest } from "./answer-dependencies";
+import { profileFactsDigest } from "../run/answer-dependencies";
 import { describeFormQuestion, type FormQuestion } from "../../applying/review/questions";
 import type { ApplicationServiceDeps } from "./application-service-deps";
 import {
   PERSON_SEND_INSTRUCTION,
   applyLinkInstruction,
   jobFitFactsInstruction,
-} from "./application-form-instructions";
+} from "../run/application-form-instructions";
 import { instructionsFor } from "./application-site-instructions";
 import type { readApplicationAdmission } from "./application-admission";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";

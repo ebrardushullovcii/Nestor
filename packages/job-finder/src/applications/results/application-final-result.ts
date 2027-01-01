@@ -6,20 +6,20 @@ import type {
   JobDetail,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { accessKind } from "./application-access-kind";
+import { accessKind } from "../run/application-access-kind";
 import { resolveApplicationSendReview } from "../preparation/application-final-review-snapshot";
 import { collectApplicationFinalQuestions } from "../preparation/application-final-questions";
-import type { readApplicationAdmission } from "./application-admission";
+import type { readApplicationAdmission } from "../admission/application-admission";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { readApplicationRunHistory } from "../send-records/application-run-history";
-import type { createFormProgressWriter } from "./application-form-progress";
-import type { executeApplicationForm } from "./application-form-execution";
+import type { createFormProgressWriter } from "../run/application-form-progress";
+import type { executeApplicationForm } from "../run/application-form-execution";
 import type {
   createSendState,
   createFormProgress,
   createConfirmedProgress,
-} from "./application-attempt-state";
+} from "../attempts/application-attempt-state";
 
 type ReadApplicationFinalResultInput = {
   signal: AbortSignal;

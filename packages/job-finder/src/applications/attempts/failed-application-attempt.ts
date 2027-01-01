@@ -4,7 +4,7 @@ import { applicationIdentity } from "../application-identity";
 import { isWaitingSendOutcome } from "../receipts/uncertain-send-settlement";
 import type { ApplicationRow } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { recordedSend } from "../send-records/application-send-recovery";
 import type {
   createApplicationWorkers,

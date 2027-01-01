@@ -1,5 +1,5 @@
 import type { ApplicationRow } from "@nestor/contracts";
-import { executeApplicationForm } from "./application-form-execution";
+import { executeApplicationForm } from "../run/application-form-execution";
 import type { ApplicationAttemptDependencies } from "./application-attempt-dependencies";
 import type { prepareApplicationAttempt } from "../preparation/application-attempt-preparation";
 import type { createApplicationAttemptProgress } from "./application-attempt-progress";

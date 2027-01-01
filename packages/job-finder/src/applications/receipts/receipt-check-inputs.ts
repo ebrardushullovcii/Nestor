@@ -4,7 +4,7 @@ import type {
   CandidateProfile,
 } from "@nestor/contracts";
 import type { JobStore } from "@nestor/db/job-store";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 
 export async function readReceiptCheckInputs(state: {

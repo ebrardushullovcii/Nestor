@@ -5,7 +5,7 @@ import {
   createActivityControlStore,
   type JobStore,
 } from "@nestor/db/job-store";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type {
   createLifecycleState,
   createPausedState,

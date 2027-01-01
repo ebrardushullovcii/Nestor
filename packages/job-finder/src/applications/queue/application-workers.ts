@@ -3,7 +3,7 @@ import type {
   CheckUncertainSendResult,
 } from "@nestor/contracts";
 import type { ResumeWriteLease } from "@nestor/db/job-store";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 export function createLifecycleState(deps: ApplicationServiceDeps) {
   return {

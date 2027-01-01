@@ -6,9 +6,9 @@ import {
 } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { REOPENED_FOR_CHECK_REASON } from "../page-handoffs/reopen-confirmed-send";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { UNCERTAIN_SEND_CHECK_INSTRUCTION } from "./application-receipt-instructions";
-import { instructionsFor } from "../run/application-site-instructions";
+import { instructionsFor } from "../admission/application-site-instructions";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
 import type { readReceiptCheckInputs } from "./receipt-check-inputs";

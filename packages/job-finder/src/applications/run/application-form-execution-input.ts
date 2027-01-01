@@ -16,11 +16,11 @@ import type { JobStore } from "@nestor/db/job-store";
 import type { originalProfileResume } from "../../applying/preparation/agent-application-preparation";
 import type { runApplicationSubmissionRuntime } from "../../applying/sending/application-submission-runtime";
 import { type ApplicationSubmissionRuntimeInput } from "../../applying/sending/application-submission-runtime";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { readApplicationLinkedAnswers } from "../preparation/application-linked-answers";
-import type { readApplicationAdmission } from "./application-admission";
+import type { readApplicationAdmission } from "../admission/application-admission";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
-import type { loadApplicationRunSettings } from "./application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { continueApplicationPage } from "../page-handoffs/application-page-continuation";
 import type { readApplicationRunAttachments } from "../preparation/application-run-attachments";
 import type { readApplicationRunHistory } from "../send-records/application-run-history";
@@ -32,11 +32,11 @@ import type { wrapApplicationFlowUsage } from "./application-flow-usage";
 import type { trackApplicationMailboxEvidence } from "./application-mailbox-evidence";
 import type { createPrePressReview } from "../preparation/application-pre-press-review";
 import type { createPressSnapshotWriter } from "./application-press-snapshots";
-import type { createConfirmedWorkWriter } from "./application-confirmed-work";
+import type { createConfirmedWorkWriter } from "../results/application-confirmed-work";
 import type {
   createSendState,
   createFormProgress,
-} from "./application-attempt-state";
+} from "../attempts/application-attempt-state";
 
 export type ExecuteApplicationFormInput = {
   executeApplicationFlow: NonNullable<

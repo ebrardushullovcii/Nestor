@@ -4,7 +4,7 @@ import {
   type ApplicationRow,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { ApplicationServiceDeps } from "./application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 export function createRejectedApplyRequests({
   deps,

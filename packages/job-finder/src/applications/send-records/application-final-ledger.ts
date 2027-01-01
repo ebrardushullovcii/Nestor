@@ -1,15 +1,15 @@
 import type { ApplicationRow, JobDetail } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { accessKind } from "../run/application-access-kind";
-import type { sanitizeApplicationResult } from "../run/application-result-evidence";
+import type { sanitizeApplicationResult } from "../results/application-result-evidence";
 import { followConfirmedApplicationLedger } from "./application-ledger-confirmed";
 import { followRefusedApplicationLedger } from "./application-ledger-refused";
-import type { readApplicationAdmission } from "../run/application-admission";
+import type { readApplicationAdmission } from "../admission/application-admission";
 import type { executeApplicationForm } from "../run/application-form-execution";
-import type { readApplicationFinalResult } from "../run/application-final-result";
-import type { readEffectiveApplicationResult } from "../run/application-effective-results";
-import type { saveFinalApplicationWork } from "../run/application-final-storage";
-import type { createFormProgress } from "../run/application-attempt-state";
+import type { readApplicationFinalResult } from "../results/application-final-result";
+import type { readEffectiveApplicationResult } from "../results/application-effective-results";
+import type { saveFinalApplicationWork } from "../results/application-final-storage";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type FinishApplicationFromLedgerInput = {
   result: NonNullable<

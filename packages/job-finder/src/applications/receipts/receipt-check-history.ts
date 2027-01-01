@@ -10,7 +10,7 @@ import type {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 export async function readReceiptCheckHistory(state: {
   applications: ApplicationStore;

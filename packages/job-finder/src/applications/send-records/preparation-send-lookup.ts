@@ -1,6 +1,6 @@
 import type { applicationIdentity } from "../application-identity";
 import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 export async function lookupPreparationSend(state: {
   identity: ReturnType<typeof applicationIdentity>;

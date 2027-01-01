@@ -2,7 +2,7 @@ import { applicationIdentity } from "../application-identity";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import type { ApplicationRow } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 
 export function createApplicationPages({
   applications,

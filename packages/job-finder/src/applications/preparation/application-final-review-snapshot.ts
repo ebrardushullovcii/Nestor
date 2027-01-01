@@ -14,7 +14,7 @@ import type {
   createSendState,
   createFormProgress,
   createConfirmedProgress,
-} from "../run/application-attempt-state";
+} from "../attempts/application-attempt-state";
 
 type ResolveApplicationSendReviewInput = {
   sendState: ReturnType<typeof createSendState>;

@@ -1,6 +1,6 @@
 import type { ApplicationRow, ApplicationStopCause } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { recordedSend } from "../send-records/application-send-recovery";
 
 type CreateApplicationStopCommandInput = {

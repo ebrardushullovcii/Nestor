@@ -6,9 +6,9 @@ import {
   mergeApplyReviewCards,
   scopeReviewCardToSameOrigin,
 } from "../../applying/preparation/agent-application-preparation";
-import type { readApplicationAdmission } from "../run/application-admission";
+import type { readApplicationAdmission } from "../admission/application-admission";
 import type { readApplicationRunAttachments } from "./application-run-attachments";
-import type { createFormProgress } from "../run/application-attempt-state";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 export function createPrePressReview(state: {
   job: JobDetail;

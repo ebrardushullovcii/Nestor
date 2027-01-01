@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { createApplyFormPreparer } from "../../applying/preparation/agent-application-preparation";
 import type { lookupPreparationSend } from "./preparation-send-lookup";
 import type { validatePreparationReceiptRevision } from "./preparation-send-validation";
-import type { createFormProgress } from "../run/application-attempt-state";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type BuildPreparationReceiptRevisionInput = {
   previous: SubmissionOutcomeRecord;

@@ -13,7 +13,7 @@ import { accessKind } from "../run/application-access-kind";
 import type {
   createSendState,
   createFormProgress,
-} from "../run/application-attempt-state";
+} from "../attempts/application-attempt-state";
 
 type CreateApplicationPreparedReviewHandlerInput = {
   captureMailboxProvenance: () => void;

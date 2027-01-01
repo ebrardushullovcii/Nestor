@@ -3,11 +3,11 @@ import type {
   ApplicationAttemptProgress,
   ApplicationReviewCard,
 } from "@nestor/contracts";
-import { sendPressFacts } from "../send-records/send-attempt-facts";
-import type { readApplicationAdmission } from "./application-admission";
+import { sendPressFacts } from "../send-evidence/send-attempt-facts";
+import type { readApplicationAdmission } from "../admission/application-admission";
 import type { createFormProgressWriter } from "./application-form-progress";
 import type { createPrePressReview } from "../preparation/application-pre-press-review";
-import type { createFormProgress } from "./application-attempt-state";
+import type { createFormProgress } from "../attempts/application-attempt-state";
 
 type CreatePressSnapshotWriterInput = {
   sendSnapshots: Map<

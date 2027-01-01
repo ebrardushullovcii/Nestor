@@ -7,11 +7,11 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
-import { unpressedSendNote } from "./send-attempt-facts";
+import { unpressedSendNote } from "../send-evidence/send-attempt-facts";
 import { currentSendOutcomes } from "../../applying/sending/current-send-outcomes";
-import type { ApplicationServiceDeps } from "../run/application-service-deps";
+import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
-import type { loadApplicationRunSettings } from "../run/application-run-settings";
+import type { loadApplicationRunSettings } from "../admission/application-run-settings";
 import type { continueApplicationPage } from "../page-handoffs/application-page-continuation";
 import type { readApplicationRunAttachments } from "../preparation/application-run-attachments";
 
