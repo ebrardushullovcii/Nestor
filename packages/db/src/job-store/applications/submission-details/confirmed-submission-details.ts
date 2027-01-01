@@ -237,7 +237,7 @@ export function finalizeConfirmedSubmissionProjection(input: {
   recordSendAtConfirmation(store, applicationId);
 }
 
-export function persistSubmittedResumeAssetFromStore(
+function persistSubmittedResumeAssetFromStore(
   sql: JobStore["sql"],
   dataDir: string | null,
   jobId: number,
@@ -272,7 +272,7 @@ export function persistSubmittedResumeAssetFromStore(
   ).run(jobId, filePath, approvedAt, sha256);
 }
 
-export function parseReceiptAttempt(
+function parseReceiptAttempt(
   applicationId: number,
   resultId: string,
 ): number | null {

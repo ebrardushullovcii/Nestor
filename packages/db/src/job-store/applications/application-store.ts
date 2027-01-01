@@ -85,7 +85,7 @@ export function readSameUrlSendLedgerMatches(
   return querySameUrlSendLedgerMatches(store, input, compactFitEvidenceText);
 }
 
-export function applicationOrigins(context: Pick<ApplicationContext, "sql">) {
+function applicationOrigins(context: Pick<ApplicationContext, "sql">) {
   const { sql } = context;
   return {
     recordOrigin(id: number, origin: string): void {

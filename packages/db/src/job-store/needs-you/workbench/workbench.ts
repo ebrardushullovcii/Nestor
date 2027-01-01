@@ -194,7 +194,7 @@ export function createNeedsYouBulk(store: JobStore, deps: NeedsYouBulkDeps) {
   };
 }
 
-export function createParkedItems(context: {
+function createParkedItems(context: {
   store: JobStore;
   journal: ReturnType<typeof createJournal>;
   sql: JobStore["sql"];

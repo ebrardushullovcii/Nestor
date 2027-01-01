@@ -50,9 +50,9 @@ import {
   WORK_PERMISSIONS_SCHEMA,
 } from "./work-permissions";
 
-export const profileFields = Object.keys(ProfileFieldsSchema.shape);
+const profileFields = Object.keys(ProfileFieldsSchema.shape);
 
-export const PROFILE_TABLE: ScalarTable = {
+const PROFILE_TABLE: ScalarTable = {
   name: "profile",
   fields: profileFields,
   booleans: [
@@ -70,7 +70,7 @@ export const PROFILE_TABLE: ScalarTable = {
   }),
 };
 
-export const PROFILE_FIELDS_SCHEMA = [
+const PROFILE_FIELDS_SCHEMA = [
   scalarSchema(PROFILE_TABLE),
   `
  CREATE TABLE IF NOT EXISTS profile_identity(id INTEGER PRIMARY KEY CHECK(id=1),profile_id TEXT NOT NULL);

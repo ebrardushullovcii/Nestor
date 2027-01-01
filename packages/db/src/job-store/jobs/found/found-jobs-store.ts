@@ -179,7 +179,7 @@ type WorkSteps<Result> = Generator<undefined, Result>;
 /** Short enough that a click or a frame waiting behind a slice isn't felt. */
 const SLICE_MS = 8;
 
-export function runAtOnce<Result>(steps: WorkSteps<Result>): Result {
+function runAtOnce<Result>(steps: WorkSteps<Result>): Result {
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
@@ -190,7 +190,7 @@ export function runAtOnce<Result>(steps: WorkSteps<Result>): Result {
  * Each slice is saved in its own transaction, so nothing is held open while
  * other work runs. Returns null when `isActive` says to stop part-way.
  */
-export async function runInSlices<Result>(
+async function runInSlices<Result>(
   steps: WorkSteps<Result>,
   options: {
     transaction: <T>(write: () => T) => T;

@@ -222,7 +222,7 @@ export function uncertainSendResolution(
  * browser after an unconfirmed press, R13 AiFi). Either way the person's
  * check on the employer site settles it.
  */
-export function settlesUncertainSend(
+function settlesUncertainSend(
   row: ApplicationRow,
   receipt: SubmissionOutcomeRecord | null,
 ): boolean {
@@ -242,7 +242,7 @@ export function settlesUncertainSend(
   );
 }
 
-export function isOwnSendLineage(
+function isOwnSendLineage(
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
   outcome: Pick<
     SubmissionOutcomeRecord,

@@ -157,7 +157,7 @@ export function fitQueueStore(
 
 /** Resolve once for preview. Confirm only rechecks the supplied IDs against
  * the same eligibility criteria as the regular Found re-score. */
-export function selectedFitIds(
+function selectedFitIds(
   sql: Statements,
   selection: JobSelection,
 ): number[] {
