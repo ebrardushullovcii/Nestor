@@ -20,7 +20,7 @@ import type {
   DailyRunPreGateDecision,
 } from "@nestor/db/job-store";
 import type { ApplicationStore } from "@nestor/db/applications";
-import type { AiAccessWatch } from "../shared/ai-access-watch";
+import type { AiAccessWatch } from "../../shared/ai-access-watch";
 import type { AiAccessBlock } from "@nestor/ai-providers/access-state";
 
 export interface DailyRunPowerMonitor {

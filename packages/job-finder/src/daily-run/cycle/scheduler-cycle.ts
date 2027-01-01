@@ -5,21 +5,21 @@ import {
   type SchedulerCycleState,
   type ActiveRun,
   dailyWorkStopped,
-} from "./scheduler-state";
+} from "../lifecycle/scheduler-state";
 import type { DailyRunStore } from "@nestor/db/job-store";
 import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
   type DailyRunTrigger,
   type DailyRunCycle,
 } from "@nestor/contracts";
-import { errorMessage } from "./scheduler-errors";
+import { errorMessage } from "../lifecycle/scheduler-errors";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type {
   SchedulerResources,
   SchedulerBindings,
-} from "./scheduler-bindings";
+} from "../lifecycle/scheduler-bindings";
 import { bindSchedulerOperation } from "./scheduler-operation";
-import { wakePauseWaiters } from "./scheduler-pausing";
+import { wakePauseWaiters } from "../lifecycle/scheduler-pausing";
 
 async function executeCycle(
   {

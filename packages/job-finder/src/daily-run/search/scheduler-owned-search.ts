@@ -5,7 +5,7 @@ import type {
   SchedulerLifeState,
   DailyRunSchedulerDeps,
   ActiveRun,
-} from "./scheduler-state";
+} from "../lifecycle/scheduler-state";
 import {
   type JobSearchStatus,
   NESTOR_REQUEST_REJECTED_MESSAGE,

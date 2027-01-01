@@ -4,8 +4,8 @@ import {
 } from "@nestor/contracts";
 
 import type { WavePhasePorts } from "./scheduler-wave-selection";
-import type { ActiveRun } from "./scheduler-state";
-import { resumeWriterWaitingForProfile } from "../resumes/resume-writer-profile-wait";
+import type { ActiveRun } from "../lifecycle/scheduler-state";
+import { resumeWriterWaitingForProfile } from "../../resumes/resume-writer-profile-wait";
 
 export function watchWaveResumeWork(
   { dailyRunStore, store }: Pick<WavePhasePorts, "dailyRunStore" | "store">,

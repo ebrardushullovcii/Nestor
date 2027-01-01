@@ -8,15 +8,15 @@ import {
 } from "./scheduler-state";
 import type { DailyRunStore } from "@nestor/db/job-store";
 import { SUSPEND_PAUSE_REASON } from "./scheduler-power";
-import type { AiAccessWatch } from "../shared/ai-access-watch";
+import type { AiAccessWatch } from "../../shared/ai-access-watch";
 import type { AiAccessBlock } from "@nestor/ai-providers/access-state";
 import { formatAiAccountPauseReason } from "./scheduler-errors";
-import { computeNextDailySlotMs } from "./scheduler-slots";
+import { computeNextDailySlotMs } from "../cycle/scheduler-slots";
 import type {
   SchedulerResources,
   SchedulerBindings,
 } from "./scheduler-bindings";
-import { bindSchedulerOperation } from "./scheduler-operation";
+import { bindSchedulerOperation } from "../cycle/scheduler-operation";
 
 async function waitWhilePaused(
   { life }: { life: SchedulerLifeState },

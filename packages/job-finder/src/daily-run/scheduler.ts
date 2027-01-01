@@ -6,7 +6,7 @@ import type {
   SchedulerPowerState,
   SchedulerCycleState,
   SchedulerSubscriptionsState,
-} from "./scheduler-state";
+} from "./lifecycle/scheduler-state";
 import {
   createDailyRunStore,
   createPreferencesStore,
@@ -19,17 +19,17 @@ import type { DailyRunState } from "@nestor/contracts";
 import type {
   SchedulerResources,
   SchedulerBindings,
-} from "./scheduler-bindings";
-import { bindSettingsOperations } from "./scheduler-settings";
-import { bindActivityControlOperations } from "./scheduler-activity-control";
-import { bindPowerOperations } from "./scheduler-power";
-import { bindScheduleOperations } from "./scheduler-schedule";
-import { bindProgressOperations } from "./scheduler-progress";
-import { bindPausingOperations } from "./scheduler-pausing";
-import { bindSearchPhaseOperations } from "./scheduler-search-phase";
-import { bindApplicationPhaseOperations } from "./scheduler-application-phase";
-import { bindCycleOperations } from "./scheduler-cycle";
-import { bindLifecycleOperations } from "./scheduler-lifecycle";
+} from "./lifecycle/scheduler-bindings";
+import { bindSettingsOperations } from "./lifecycle/scheduler-settings";
+import { bindActivityControlOperations } from "./lifecycle/scheduler-activity-control";
+import { bindPowerOperations } from "./lifecycle/scheduler-power";
+import { bindScheduleOperations } from "./lifecycle/scheduler-schedule";
+import { bindProgressOperations } from "./cycle/scheduler-progress";
+import { bindPausingOperations } from "./lifecycle/scheduler-pausing";
+import { bindSearchPhaseOperations } from "./search/scheduler-search-phase";
+import { bindApplicationPhaseOperations } from "./cycle/scheduler-application-phase";
+import { bindCycleOperations } from "./cycle/scheduler-cycle";
+import { bindLifecycleOperations } from "./cycle/scheduler-lifecycle";
 
 export function createDailyRunScheduler(
   deps: DailyRunSchedulerDeps,
@@ -105,10 +105,10 @@ function defaultSetTimer(
   return handle;
 }
 
-export { startOfLocalDayMs } from "./scheduler-slots";
+export { startOfLocalDayMs } from "./cycle/scheduler-slots";
 
 export {
   type DailyRunPowerMonitor,
   type DailyRunPowerSaveBlocker,
   type DailyRunScheduler,
-} from "./scheduler-state";
+} from "./lifecycle/scheduler-state";

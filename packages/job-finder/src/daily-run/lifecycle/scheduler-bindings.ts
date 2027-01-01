@@ -15,7 +15,7 @@ import type {
   createJobSitesStore,
 } from "@nestor/db/job-store";
 import type { createApplicationStore } from "@nestor/db/applications";
-import type { APP_AI_ACCESS } from "../shared/ai-access-watch";
+import type { APP_AI_ACCESS } from "../../shared/ai-access-watch";
 import type { DailyRunState } from "@nestor/contracts";
 
 export type SchedulerResources = {

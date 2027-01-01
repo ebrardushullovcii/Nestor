@@ -5,7 +5,7 @@ import type {
 import {
   expiredPostingDeadlineDate,
   fitInputFingerprint,
-} from "../job-search/fit-fingerprint";
+} from "../../job-search/fit-fingerprint";
 
 // Prefer the exact model inputs. Legacy scores may only carry dates.
 export function isFactuallyStaleDailyCandidate(

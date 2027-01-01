@@ -1,9 +1,9 @@
-import type { DailyRunSchedulerDeps } from "./scheduler-state";
+import type { DailyRunSchedulerDeps } from "../lifecycle/scheduler-state";
 import type {
   SearchPhasePorts,
   SearchProgressState,
 } from "./scheduler-owned-search";
-import type { ActiveRun, SchedulerOperations } from "./scheduler-state";
+import type { ActiveRun, SchedulerOperations } from "../lifecycle/scheduler-state";
 import {
   type JobSearchStatus,
   type JobSearchSettings,

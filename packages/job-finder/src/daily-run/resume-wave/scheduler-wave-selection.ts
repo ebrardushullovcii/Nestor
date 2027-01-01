@@ -1,17 +1,17 @@
-import { dailyWorkStopped } from "./scheduler-state";
-import { startOfLocalDayMs } from "./scheduler-slots";
+import { dailyWorkStopped } from "../lifecycle/scheduler-state";
+import { startOfLocalDayMs } from "../cycle/scheduler-slots";
 import type { DailyRunStore, JobStore } from "@nestor/db/job-store";
 import type {
   SchedulerLifeState,
   SchedulerOperations,
   DailyRunSchedulerDeps,
   ActiveRun,
-} from "./scheduler-state";
+} from "../lifecycle/scheduler-state";
 import {
   type ApplicationStore,
   readFitCompanyApplicationHistory,
 } from "@nestor/db/applications";
-import type { AiAccessWatch } from "../shared/ai-access-watch";
+import type { AiAccessWatch } from "../../shared/ai-access-watch";
 import {
   type ApplicationApplyMode,
   type JobFinderSettings,

@@ -4,7 +4,7 @@ import {
   dailyWorkStopped,
   type SchedulerOperations,
   type DailyRunSchedulerDeps,
-} from "./scheduler-state";
+} from "../lifecycle/scheduler-state";
 import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
   type JobFinderSettings,
@@ -24,20 +24,20 @@ import {
   type WaveFitState,
   dailyFitsNeedRefresh,
   shortlistNextWave,
-} from "./scheduler-wave-selection";
+} from "../resume-wave/scheduler-wave-selection";
 import {
   resumeWorkForWave,
   watchWaveResumeWork,
-} from "./scheduler-wave-resumes";
+} from "../resume-wave/scheduler-wave-resumes";
 import {
   planWaveApplication,
   recordQueuedWave,
   watchQueuedWave,
-} from "./scheduler-wave-queue";
+} from "../resume-wave/scheduler-wave-queue";
 import type {
   SchedulerResources,
   SchedulerBindings,
-} from "./scheduler-bindings";
+} from "../lifecycle/scheduler-bindings";
 import { bindSchedulerOperation } from "./scheduler-operation";
 
 function countActiveApplications(

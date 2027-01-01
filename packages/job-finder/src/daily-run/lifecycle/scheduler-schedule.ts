@@ -6,8 +6,8 @@ import type {
   SchedulerCycleState,
 } from "./scheduler-state";
 import type { DailyRunStore } from "@nestor/db/job-store";
-import { computeNextDailySlotMs } from "./scheduler-slots";
-import type { AiAccessWatch } from "../shared/ai-access-watch";
+import { computeNextDailySlotMs } from "../cycle/scheduler-slots";
+import type { AiAccessWatch } from "../../shared/ai-access-watch";
 import { isSchedulerSuspendPause } from "./scheduler-power";
 import {
   type UpdateDailyRunInput,
@@ -18,7 +18,7 @@ import type {
   SchedulerResources,
   SchedulerBindings,
 } from "./scheduler-bindings";
-import { bindSchedulerOperation } from "./scheduler-operation";
+import { bindSchedulerOperation } from "../cycle/scheduler-operation";
 
 /** Max timer wait so DST / wall-clock jumps are re-evaluated without spinning. */
 const MAX_TIMER_SLICE_MS = 60 * 60 * 1000;

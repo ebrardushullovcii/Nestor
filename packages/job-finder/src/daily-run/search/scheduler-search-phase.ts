@@ -9,7 +9,7 @@ import {
   type SchedulerOperations,
   type ActiveRun,
   dailyWorkStopped,
-} from "./scheduler-state";
+} from "../lifecycle/scheduler-state";
 import {
   type SearchPhasePorts,
   type SearchProgressState,
@@ -32,8 +32,8 @@ import {
 import type {
   SchedulerResources,
   SchedulerBindings,
-} from "./scheduler-bindings";
-import { bindSchedulerOperation } from "./scheduler-operation";
+} from "../lifecycle/scheduler-bindings";
+import { bindSchedulerOperation } from "../cycle/scheduler-operation";
 
 function rejectedSearch(status: JobSearchStatus): boolean {
   return (

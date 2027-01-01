@@ -4,13 +4,13 @@ import type {
   SchedulerSubscriptionsState,
   DailyRunSchedulerDeps,
   SchedulerCycleState,
-} from "./scheduler-state";
+} from "../lifecycle/scheduler-state";
 import type {
   DailyRunStore,
   createActivityControlStore,
   JobStore,
 } from "@nestor/db/job-store";
-import type { AiAccessWatch } from "../shared/ai-access-watch";
+import type { AiAccessWatch } from "../../shared/ai-access-watch";
 import { computeNextDailySlotMs } from "./scheduler-slots";
 import {
   type DailyRunState,
@@ -20,9 +20,9 @@ import {
 import type {
   SchedulerResources,
   SchedulerBindings,
-} from "./scheduler-bindings";
+} from "../lifecycle/scheduler-bindings";
 import { bindSchedulerOperation } from "./scheduler-operation";
-import { wakePauseWaiters } from "./scheduler-pausing";
+import { wakePauseWaiters } from "../lifecycle/scheduler-pausing";
 
 function start({
   life,

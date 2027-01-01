@@ -13,7 +13,7 @@ import type {
   SchedulerResources,
   SchedulerBindings,
 } from "./scheduler-bindings";
-import { bindSchedulerOperation } from "./scheduler-operation";
+import { bindSchedulerOperation } from "../cycle/scheduler-operation";
 
 function readSettingsSync({
   preferences,

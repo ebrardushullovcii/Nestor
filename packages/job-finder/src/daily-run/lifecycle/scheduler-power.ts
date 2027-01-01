@@ -10,7 +10,7 @@ import type {
   SchedulerResources,
   SchedulerBindings,
 } from "./scheduler-bindings";
-import { bindSchedulerOperation } from "./scheduler-operation";
+import { bindSchedulerOperation } from "../cycle/scheduler-operation";
 
 export const SUSPEND_PAUSE_REASON = "Paused while computer slept.";
 

@@ -10,13 +10,13 @@ import type {
   SchedulerCycleState,
   SchedulerLifeState,
   ActiveRun,
-} from "./scheduler-state";
+} from "../lifecycle/scheduler-state";
 import { startOfLocalDayMs } from "./scheduler-slots";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type {
   SchedulerResources,
   SchedulerBindings,
-} from "./scheduler-bindings";
+} from "../lifecycle/scheduler-bindings";
 import { bindSchedulerOperation } from "./scheduler-operation";
 
 function readScoringRemainingSync(

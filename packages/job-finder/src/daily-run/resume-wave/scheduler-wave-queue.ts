@@ -1,5 +1,5 @@
 import type { WavePhasePorts, WaveSlots } from "./scheduler-wave-selection";
-import type { ActiveRun, DailyRunSchedulerDeps } from "./scheduler-state";
+import type { ActiveRun, DailyRunSchedulerDeps } from "../lifecycle/scheduler-state";
 import {
   type JobFinderSettings,
   type ApplicationApplyMode,
