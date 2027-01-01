@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { readListings } from "./listing-engine";
 import {
   extractListingDetailFromHtml,
   listingPageLinks,
   htmlToPlainText,
   listingPageText,
 } from "./listing-detail-extraction";
+import { readListings } from "./read/read-listings";
 
 const JOB_POSTING_PAGE = `<!doctype html>
 <html><head>
@@ -234,15 +234,17 @@ describe("extractListingDetailFromHtml", () => {
   });
 
   it("does not attribute another vacancy's JSON-LD date or location when URL and title do not match this page", () => {
-    const html = `<html><head><script type="application/ld+json">${JSON.stringify({
-      "@type": "JobPosting",
-      title: "VP of Enterprise Sales",
-      url: "https://board.example.test/jobs/related-999",
-      datePosted: "2026-12-12",
-      hiringOrganization: { name: "OtherCorp" },
-      jobLocation: { address: { addressCountry: "US" } },
-      description: "<p>Lead enterprise sales quotas.</p>",
-    })}</script></head><body><main><h1>Staff Backend Engineer</h1><p>Build distributed APIs in Europe.</p></main></body></html>`;
+    const html = `<html><head><script type="application/ld+json">${JSON.stringify(
+      {
+        "@type": "JobPosting",
+        title: "VP of Enterprise Sales",
+        url: "https://board.example.test/jobs/related-999",
+        datePosted: "2026-12-12",
+        hiringOrganization: { name: "OtherCorp" },
+        jobLocation: { address: { addressCountry: "US" } },
+        description: "<p>Lead enterprise sales quotas.</p>",
+      },
+    )}</script></head><body><main><h1>Staff Backend Engineer</h1><p>Build distributed APIs in Europe.</p></main></body></html>`;
 
     expect(
       extractListingDetailFromHtml({

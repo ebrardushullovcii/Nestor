@@ -1,12 +1,11 @@
 import { expect, test } from "vitest";
-
 import { blockedByCheck } from "./bot-check";
-import { collectSource } from "./listing-engine";
 import {
   readCleanPageText,
   readInventoryHtml,
   readListingHtml,
 } from "./listing-html";
+import { collectSource } from "./collect/collect-source";
 
 const source = { id: "board", label: "Board" };
 const url = "https://board.example.test/jobs";

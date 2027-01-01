@@ -1,8 +1,13 @@
 import { expect, test, vi } from "vitest";
 import { DiscoveryPageReadError } from "@nestor/contracts";
-import { collectSource, readListings } from "./listing-engine";
 import { collectAtsFeed, readAtsListing } from "./ats-public-feed";
-import { collectPublicFeed, probeStructuredAtsPosting } from "./public-board-feed";
+import {
+  collectPublicFeed,
+  probeStructuredAtsPosting,
+} from "./public-board-feed";
+import { collectSource } from "./collect/collect-source";
+import { readListings } from "./read/read-listings";
+
 const client = {
   chatWithTools: vi.fn(() => Promise.reject(new Error("No model needed"))),
 };
@@ -422,7 +427,9 @@ test("a real Workday total change during pagination stays visible and incomplete
   });
   expect(shrank?.cards).toHaveLength(3);
   expect(shrank?.complete).toBe(false);
-  expect(shrank?.notes.join(" ")).toContain("total shrank during pagination (3, then 2)");
+  expect(shrank?.notes.join(" ")).toContain(
+    "total shrank during pagination (3, then 2)",
+  );
   const grew = await collectAtsFeed({
     source: workday,
     readPage: workdayPages([
@@ -432,7 +439,9 @@ test("a real Workday total change during pagination stays visible and incomplete
   });
   expect(grew?.cards).toHaveLength(4);
   expect(grew?.complete).toBe(false);
-  expect(grew?.notes.join(" ")).toContain("total grew during pagination (3, then 4)");
+  expect(grew?.notes.join(" ")).toContain(
+    "total grew during pagination (3, then 4)",
+  );
 });
 
 test("missing and repeated Workday rows keep coverage incomplete and visible", async () => {
@@ -783,15 +792,23 @@ test("SmartRecruiters paginated public API collects active postings and reads st
           name: "Staff Full Stack Engineer",
           active: true,
           company: { name: "Mirantis" },
-          location: { fullLocation: "Berlin, Germany", remote: true, hybrid: false },
+          location: {
+            fullLocation: "Berlin, Germany",
+            remote: true,
+            hybrid: false,
+          },
           releasedDate: "2026-12-15T18:15:52.656Z",
-          postingUrl: "https://jobs.smartrecruiters.com/Mirantis/744000167282079-staff-full-stack-engineer",
-          applyUrl: "https://jobs.smartrecruiters.com/Mirantis/744000167282079-staff-full-stack-engineer?oga=true",
+          postingUrl:
+            "https://jobs.smartrecruiters.com/Mirantis/744000167282079-staff-full-stack-engineer",
+          applyUrl:
+            "https://jobs.smartrecruiters.com/Mirantis/744000167282079-staff-full-stack-engineer?oga=true",
           typeOfEmployment: { label: "Full-time" },
           department: { label: "Engineering" },
           jobAd: {
             sections: {
-              jobDescription: { text: "<p>Build distributed cloud tooling.</p>" },
+              jobDescription: {
+                text: "<p>Build distributed cloud tooling.</p>",
+              },
               qualifications: { text: "<p>TypeScript and Go experience.</p>" },
             },
           },
@@ -802,7 +819,11 @@ test("SmartRecruiters paginated public API collects active postings and reads st
   });
 
   const inventory = await collectPublicFeed({
-    source: { id: "sr", label: "Mirantis", url: "https://jobs.smartrecruiters.com/Mirantis" },
+    source: {
+      id: "sr",
+      label: "Mirantis",
+      url: "https://jobs.smartrecruiters.com/Mirantis",
+    },
     readPage,
   });
   expect(inventory).toMatchObject({
@@ -822,8 +843,12 @@ test("SmartRecruiters paginated public API collects active postings and reads st
   if (probed.status === "found") {
     expect(probed.posting.company).toBe("Mirantis");
     expect(probed.posting.workModes).toEqual(["remote"]);
-    expect(probed.posting.description).toContain("Build distributed cloud tooling.");
-    expect(probed.posting.description).toContain("TypeScript and Go experience.");
+    expect(probed.posting.description).toContain(
+      "Build distributed cloud tooling.",
+    );
+    expect(probed.posting.description).toContain(
+      "TypeScript and Go experience.",
+    );
   }
 });
 
@@ -878,7 +903,11 @@ test("Rippling public board deduplicates per-location rows and reports complete 
   });
 
   const inventory = await collectPublicFeed({
-    source: { id: "rp", label: "Acme", url: "https://ats.rippling.com/acme/jobs" },
+    source: {
+      id: "rp",
+      label: "Acme",
+      url: "https://ats.rippling.com/acme/jobs",
+    },
     readPage,
   });
   expect(inventory).toMatchObject({
@@ -969,7 +998,8 @@ test("Pinpoint, Recruitee, and Breezy public feeds discover active postings clea
               remote: false,
               hybrid: true,
               careers_url: "https://bunq.recruitee.com/o/backend-engineer",
-              careers_apply_url: "https://bunq.recruitee.com/o/backend-engineer/c/new",
+              careers_apply_url:
+                "https://bunq.recruitee.com/o/backend-engineer/c/new",
               published_at: "2026-12-15 10:00:00 UTC",
               description: "<p>Build banking APIs.</p>",
               requirements: "<p>5+ years backend engineering.</p>",
@@ -1019,12 +1049,18 @@ test("Pinpoint, Recruitee, and Breezy public feeds discover active postings clea
   });
 
   const pinpoint = await collectPublicFeed({
-    source: { id: "pp", label: "In Tandem", url: "https://intandem.pinpointhq.com/" },
+    source: {
+      id: "pp",
+      label: "In Tandem",
+      url: "https://intandem.pinpointhq.com/",
+    },
     readPage,
   });
   expect(pinpoint).toMatchObject({ provider: "pinpoint", complete: true });
   expect(pinpoint?.cards[0]?.providerFacts?.company).toBe("In Tandem");
-  expect(pinpoint?.cards[0]?.listingText).toContain("Lead architecture reviews.");
+  expect(pinpoint?.cards[0]?.listingText).toContain(
+    "Lead architecture reviews.",
+  );
 
   const recruitee = await collectPublicFeed({
     source: { id: "rc", label: "bunq", url: "https://bunq.recruitee.com/" },
@@ -1034,7 +1070,9 @@ test("Pinpoint, Recruitee, and Breezy public feeds discover active postings clea
   expect(recruitee?.cards).toHaveLength(1);
   expect(recruitee?.cards[0]?.providerFacts?.company).toBe("bunq");
   expect(recruitee?.cards[0]?.providerFacts?.workModes).toEqual(["hybrid"]);
-  expect(recruitee?.cards[0]?.listingText).toContain("5+ years backend engineering.");
+  expect(recruitee?.cards[0]?.listingText).toContain(
+    "5+ years backend engineering.",
+  );
 
   const recruiteeProbe = await probeStructuredAtsPosting(
     { readPage },
