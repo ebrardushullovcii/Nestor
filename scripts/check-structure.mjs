@@ -577,14 +577,16 @@ export function extractDocumentedPnpmScripts(markdown) {
     /\bpnpm\s+--filter\s+@nestor\/desktop\s+(?:run\s+)?([A-Za-z0-9:_-]+)/g;
   for (const match of text.matchAll(desktopRe)) {
     const script = match[1];
-    if (!script || script.startsWith("-") || PNPM_BUILTINS.has(script)) continue;
+    if (!script || script.startsWith("-") || PNPM_BUILTINS.has(script))
+      continue;
     desktop.add(script);
   }
 
   const rootRe = /\bpnpm\s+(?!-)(?:run\s+)?([A-Za-z0-9:_-]+)/g;
   for (const match of text.matchAll(rootRe)) {
     const script = match[1];
-    if (!script || script.startsWith("-") || PNPM_BUILTINS.has(script)) continue;
+    if (!script || script.startsWith("-") || PNPM_BUILTINS.has(script))
+      continue;
     root.add(script);
   }
 
@@ -613,6 +615,18 @@ export function checkDocumentedPnpmScripts({
     {};
 
   const problems = [];
+  // Vitest skips a file it cannot find without a word, so a moved test would
+  // quietly drop out of its script.
+  for (const [name, command] of Object.entries(resolvedRootScripts)) {
+    for (const [file] of command.matchAll(
+      /\b(?:apps|packages|scripts)\/[\w./-]+\.(?:[cm]?[jt]s|tsx)\b/g,
+    )) {
+      if (!existsSync(path.join(cwd, file)))
+        problems.push(
+          `package.json: \`pnpm ${name}\` names ${file}, which does not exist`,
+        );
+    }
+  }
   for (const relDoc of docPaths) {
     const fullDoc = path.join(cwd, relDoc);
     if (!existsSync(fullDoc)) {
@@ -715,7 +729,10 @@ function extractCssScope(css, selector) {
 
 function readHexToken(scope, name) {
   const m = scope.match(
-    new RegExp(`(?:^|\\n)\\s*${escapeRegExp(name)}\\s*:\\s*(#[0-9a-f]{6})\\s*;`, "i"),
+    new RegExp(
+      `(?:^|\\n)\\s*${escapeRegExp(name)}\\s*:\\s*(#[0-9a-f]{6})\\s*;`,
+      "i",
+    ),
   );
   return m ? m[1].toLowerCase() : null;
 }
@@ -819,7 +836,9 @@ export function checkGlobalsCssContract(cwd = rootDir) {
 
   // 2) :root role tokens stay strictly on the 7-step type scale & headings stay monotonic
   const roleMatches = [
-    ...rootScope.matchAll(/(?:^|\n)\s*(--text-[a-z0-9-]+)\s*:\s*([\d.]+rem)\s*;/g),
+    ...rootScope.matchAll(
+      /(?:^|\n)\s*(--text-[a-z0-9-]+)\s*:\s*([\d.]+rem)\s*;/g,
+    ),
   ];
   const usedPx = new Set();
   for (const [, name, value] of roleMatches) {
@@ -843,7 +862,9 @@ export function checkGlobalsCssContract(cwd = rootDir) {
   }
   const readRootPx = (name) => {
     const m = rootScope.match(
-      new RegExp(`(?:^|\\n)\\s*${escapeRegExp(name)}\\s*:\\s*([\\d.]+rem)\\s*;`),
+      new RegExp(
+        `(?:^|\\n)\\s*${escapeRegExp(name)}\\s*:\\s*([\\d.]+rem)\\s*;`,
+      ),
     );
     return m ? remToPx(m[1]) : Number.NaN;
   };
@@ -866,7 +887,9 @@ export function checkGlobalsCssContract(cwd = rootDir) {
   };
   for (const [tokenName, expectedVal] of Object.entries(requiredRootRadii)) {
     const m = rootScope.match(
-      new RegExp(`(?:^|\\n)\\s*${escapeRegExp(tokenName)}\\s*:\\s*([\\d.]+rem)\\s*;`),
+      new RegExp(
+        `(?:^|\\n)\\s*${escapeRegExp(tokenName)}\\s*:\\s*([\\d.]+rem)\\s*;`,
+      ),
     );
     if (!m || m[1] !== expectedVal) {
       problems.push(
@@ -938,13 +961,17 @@ export function checkGlobalsCssContract(cwd = rootDir) {
     const checkFloor = (fgName, surfaces, floor) => {
       const fg = readHexToken(scope, fgName);
       if (!fg) {
-        problems.push(`${relPath}: ${themeName} theme missing hex token ${fgName}`);
+        problems.push(
+          `${relPath}: ${themeName} theme missing hex token ${fgName}`,
+        );
         return;
       }
       for (const bgName of surfaces) {
         const bg = readHexToken(scope, bgName);
         if (!bg) {
-          problems.push(`${relPath}: ${themeName} theme missing hex token ${bgName}`);
+          problems.push(
+            `${relPath}: ${themeName} theme missing hex token ${bgName}`,
+          );
           continue;
         }
         const ratio = hexContrast(fg, bg);
@@ -1321,7 +1348,9 @@ export function checkRendererUiDesignLint(cwd = rootDir) {
         const classExpr = extractClassNameAttr(tag.text);
         if (!classExpr) continue;
         // Inspect string literals inside className to avoid matching unrelated JS expressions
-        for (const lit of classExpr.matchAll(/(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g)) {
+        for (const lit of classExpr.matchAll(
+          /(["'`])(?:\\.|(?!\1)[\s\S])*?\1/g,
+        )) {
           const literalBody = lit[0].slice(1, -1);
           const offTier =
             /(?:^|\s)(?:(?:sm|md|lg|xl|2xl|split|stacked|hover|focus|focus-visible):)?(h-(?:5|7|11))(?=$|\s)/.exec(
@@ -1378,7 +1407,11 @@ export function checkRendererUiDesignLint(cwd = rootDir) {
           continue;
         }
         // Exclude compact role="alert" form errors
-        if (/\brole\s*=\s*(?:["']alert["']|\{\s*["']alert["']\s*\})/.test(tag.text)) {
+        if (
+          /\brole\s*=\s*(?:["']alert["']|\{\s*["']alert["']\s*\})/.test(
+            tag.text,
+          )
+        ) {
           continue;
         }
         // Exclude compact small-size / single-line truncated hints
@@ -1399,9 +1432,10 @@ export function checkRendererUiDesignLint(cwd = rootDir) {
           .replace(/\s+/g, " ")
           .trim();
         const hasJsxExpr = /\{[^}]+\}/.test(innerRaw);
-        const hasRoleStatus = /\brole\s*=\s*(?:["']status["']|\{\s*["']status["']\s*\})/.test(
-          tag.text,
-        );
+        const hasRoleStatus =
+          /\brole\s*=\s*(?:["']status["']|\{\s*["']status["']\s*\})/.test(
+            tag.text,
+          );
         const hasSingleLineIndicator =
           /\bflex\b/.test(classExpr) && /\bitems-center\b/.test(classExpr);
         const hasRelaxedProseLeading = /\bleading-(?:6|7|relaxed|loose)\b/.test(
@@ -1753,7 +1787,8 @@ async function main() {
   const liveAssistantProblems = checkLiveAssistantStructure(rootDir);
   if (liveAssistantProblems.length > 0) {
     console.error("Live Assistant structure FAILED:");
-    for (const problem of liveAssistantProblems) console.error(`  - ${problem}`);
+    for (const problem of liveAssistantProblems)
+      console.error(`  - ${problem}`);
     process.exit(1);
   }
   console.log("Live Assistant structure passed.");
@@ -1780,7 +1815,8 @@ async function main() {
   }
   if (uiDesignRules.problems.length > 0) {
     console.error("UI design rules verification FAILED:");
-    for (const problem of uiDesignRules.problems) console.error(`  - ${problem}`);
+    for (const problem of uiDesignRules.problems)
+      console.error(`  - ${problem}`);
     process.exit(1);
   }
   console.log("UI design rules verification passed.");

@@ -23,10 +23,13 @@ import {
   resolveDesktopUserDataDirectory,
 } from "./user-data-directory";
 
+import { openDesktopCrashRecord } from "./desktop-crash-record";
+
 const MAIN_ERROR_LOG_FILENAME = "main-errors.log";
 const MAX_MAIN_ERROR_LOG_BYTES = 1024 * 1024;
 
 interface DesktopProcessEvents {
+  on(event: "quit", listener: (event: Event, exitCode: number) => void): void;
   getPath?(name: "userData"): string;
   on(
     event: "render-process-gone",
@@ -142,13 +145,18 @@ export function registerDesktopProcessTrace(
 ): void {
   const { pid } = desktopProcess;
   const traced = runTraceEnabled();
+  const logFile = resolveMainErrorLogPath(app, options?.errorLogFile);
+  const crash = logFile ? openDesktopCrashRecord(path.dirname(logFile)) : null;
+  app.on("quit", (_event, code) => crash?.finish(code));
   desktopProcess.on("uncaughtExceptionMonitor", (error, origin) => {
+    crash?.record({ kind: "uncaughtException" });
     appendMainErrorLog(app, pid, origin, error, options?.errorLogFile);
     if (runTraceEnabled()) {
       traceEvent("desktop_process_exception", { pid, error, origin });
     }
   });
   desktopProcess.on("unhandledRejection", (reason) => {
+    crash?.record({ kind: "unhandledRejection" });
     appendMainErrorLog(
       app,
       pid,
@@ -164,15 +172,24 @@ export function registerDesktopProcessTrace(
       });
     }
   });
-  if (!traced) return;
-  traceEvent("desktop_process_started", {
-    pid,
-    buildStamp: readBuildStamp(buildStampFile),
-  });
+  if (traced) {
+    traceEvent("desktop_process_started", {
+      pid,
+      buildStamp: readBuildStamp(buildStampFile),
+    });
+  }
   desktopProcess.on("exit", (code) => {
-    traceEvent("desktop_process_exit", { pid, code });
+    if (traced) traceEvent("desktop_process_exit", { pid, code });
   });
   app.on("render-process-gone", (_event, contents, details) => {
+    if (details.reason !== "clean-exit") {
+      crash?.record({
+        kind: "renderer-gone",
+        reason: details.reason,
+        exitCode: details.exitCode,
+      });
+    }
+    if (!traced) return;
     traceEvent("desktop_renderer_gone", {
       pid,
       webContentsId: contents.id,
@@ -181,6 +198,10 @@ export function registerDesktopProcessTrace(
     });
   });
   app.on("child-process-gone", (_event, details) => {
+    if (details.reason === "oom") {
+      crash?.record({ kind: "child-oom", exitCode: details.exitCode });
+    }
+    if (!traced) return;
     traceEvent("desktop_child_process_gone", {
       pid,
       type: details.type,

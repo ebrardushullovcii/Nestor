@@ -97,7 +97,7 @@ The line below the question explains the wait. **Still talking…** means Nestor
 | Hide from screen share                                | Looking up the company's other roles |
 | Reminders, and a write-up after interviews            | The browser extension                |
 
-**Ask first** and **Automatic** may send unclear speech to the AI to check whether it’s a question. Turning off **Send what I say** leaves microphone transcription on. Turn off **Your microphone** in Audio to stop it. Summaries use the full transcript.
+**Ask first** and **Automatic** may send unclear speech to the AI to check whether it’s a question. Turning off **Send what I say** leaves microphone transcription on. Turn off **Your microphone** in Audio to stop it. When you ask for a summary, or a call ends with automatic write-up enabled for it, Nestor sends the full transcript, notes and private questions to your AI provider.
 
 Local copies of pictures sent to your AI are deleted after 7 days by default, unless you keep one.
 

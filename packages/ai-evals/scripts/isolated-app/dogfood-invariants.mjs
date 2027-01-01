@@ -218,6 +218,13 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
       "An application with several sends numbers them (Send N of M) in the order they were made",
   },
   {
+    id: "gate_b_board_drag_to_empty_stage",
+    bugRef: "#797",
+    gate: "B",
+    title:
+      "A card dragged onto a folded, empty stage of the Applications board moves there",
+  },
+  {
     id: "gate_b_transition_stability",
     bugRef: "post-install:#4/#5",
     gate: "B",
@@ -6598,6 +6605,130 @@ export function evaluateSendNumbering(entries = []) {
 }
 
 /**
+ * Outcome of `gate_b_board_drag_to_empty_stage`: the Applications board folds
+ * stages with no applications into one strip, and a card dropped on one of
+ * them moves there. `drag` is what the run did: the card, the folded stage it
+ * was dropped on, where the card was shown after (`shownIn`), the stage the
+ * app saved (`savedAs`) and whether it was put back (`restored`).
+ */
+export function evaluateBoardDragOutcome({ drag = null, isSyntheticSeed = true } = {}) {
+  if (!drag?.target) {
+    return {
+      status: isSyntheticSeed ? "FAIL" : "UNEXERCISED",
+      required: isSyntheticSeed,
+      failures: isSyntheticSeed ? ["applications:no_card_and_folded_stage"] : [],
+      detail: `The board had no card to drag to a folded stage${drag?.reason ? `: ${drag.reason}` : ""}`,
+    };
+  }
+  const failures = [
+    ...(drag.shownIn === drag.target ? [] : ["applications:dropped_card_not_shown"]),
+    ...(drag.savedAs === drag.target ? [] : ["applications:dropped_card_not_saved"]),
+    ...(drag.restored ? [] : ["applications:dropped_card_not_put_back"]),
+  ];
+  return {
+    status: failures.length ? "FAIL" : "PASS",
+    required: true,
+    failures,
+    detail: failures.length
+      ? `FAIL: card ${drag.cardId} dropped on ${drag.target}, shown in ${drag.shownIn ?? "no stage"}, saved as ${drag.savedAs ?? "nothing"} (${failures.join(", ")})`
+      : `Card ${drag.cardId} dragged from ${drag.source} to the folded ${drag.target} stage was there in ${drag.ms} ms`,
+  };
+}
+
+/**
+ * Drags one card onto a folded, empty stage of the Applications board with
+ * the mouse, then puts it back with Undo. A stage folds only when no
+ * application at all is in it, so on made-up data the offers move to
+ * Interview for the length of the drag.
+ */
+async function dragCardToEmptyStage(page, { isSyntheticSeed }) {
+  const target = "offer";
+  const card = await page.evaluate(async () => {
+    const list = (input) => window.nestor.tracker.run("list_applications", input);
+    // Late stages first: their columns are beside the empty stages, so card
+    // and target are on screen together as they are for a person.
+    for (const stage of ["interview", "assessment", "replied", "applied"]) {
+      const { rows } = await list({ statuses: [stage], limit: 50 });
+      // The board's own search decides: this role alone answers to its title.
+      for (const { id, title, status } of rows) {
+        const found = await list({ text: title, limit: 2 });
+        if (found.rows.length === 1 && found.rows[0].id === id) return { id, title, status };
+      }
+    }
+    return null;
+  });
+  if (!card) return { reason: "no sent application with a title of its own" };
+  const view = (label) =>
+    page
+      .locator('main button:visible, main [role="tab"]:visible')
+      .filter({ hasText: label })
+      .first();
+  const filter = page.getByLabel("Find an application").first();
+  const savedStatus = () =>
+    page.evaluate(
+      async (id) =>
+        (await window.nestor.tracker.run("get_application", { jobId: id }))?.row.status ?? null,
+      card.id,
+    );
+  const emptied = await page.evaluate(
+    async ({ target, isSyntheticSeed }) => {
+      const tracker = window.nestor.tracker;
+      const { rows } = await tracker.run("list_applications", { statuses: [target], limit: 100 });
+      if (!rows.length) return { undoId: null };
+      if (!isSyntheticSeed) return null;
+      return tracker.run("set_status", {
+        selection: { ids: rows.map((row) => row.id) },
+        status: "interview",
+      });
+    },
+    { target, isSyntheticSeed },
+  );
+  if (!emptied) return { reason: `the ${target} stage is not empty` };
+  await view(/^Board$/i).click({ timeout: 5_000 });
+  await waitForUiSettled(page, { frames: 2 });
+  await filter.fill(card.title);
+  const cardOnBoard = page.locator(`[data-board-card-id="${card.id}"]:visible`).first();
+  const folded = page
+    .locator(`[data-board-empty-stages] [data-board-stage="${target}"]:visible`)
+    .first();
+  try {
+    await cardOnBoard.waitFor({ state: "visible", timeout: 10_000 });
+    await folded.waitFor({ state: "visible", timeout: 10_000 });
+    // Scrolling between press and drop would leave the card behind.
+    await folded.scrollIntoViewIfNeeded();
+    const startedAt = Date.now();
+    await cardOnBoard.dragTo(folded, { timeout: 10_000 });
+    await page
+      .locator(`section[data-board-stage="${target}"] [data-board-card-id="${card.id}"]`)
+      .first()
+      .waitFor({ state: "visible", timeout: 5_000 })
+      .catch(() => {});
+    const ms = Date.now() - startedAt;
+    const shownIn = await cardOnBoard
+      .evaluate((el) => el.closest("[data-board-stage]")?.getAttribute("data-board-stage"))
+      .catch(() => null);
+    const savedAs = await savedStatus();
+    // The app's own Undo leaves the history as it was, as a second move would not.
+    await page.getByRole("button", { name: "Undo", exact: true }).last().click({ timeout: 5_000 }).catch(() => {});
+    await cardOnBoard
+      .and(page.locator(`[data-board-stage="${card.status}"] [data-board-card-id]`))
+      .waitFor({ state: "visible", timeout: 5_000 })
+      .catch(() => {});
+    const restored = (await savedStatus()) === card.status;
+    return { cardId: card.id, source: card.status, target, shownIn, savedAs, restored, ms };
+  } finally {
+    if (emptied.undoId)
+      await page.evaluate(
+        (undoId) => window.nestor.tracker.run("undo_tracker_change", { undoId }),
+        emptied.undoId,
+      );
+    await filter.fill("").catch(() => {});
+    await view(/^List$/i).click({ timeout: 5_000 }).catch(() => {});
+    await waitForUiSettled(page, { frames: 2 }).catch(() => {});
+  }
+}
+
+/**
  * Outcome of `gate_b_application_send_numbering`. `search` is what the app's
  * own read of its applications found: how many it holds (`total`), how many
  * were looked at (`looked`), and the first with more than one send (`found`,
@@ -7368,9 +7499,6 @@ export function isAppGeneratedResumePdf(
   const normLower = normPdf.toLowerCase();
   if (!normLower.endsWith(".pdf")) return false;
 
-  const baseNameLower = normPdf.split("/").at(-1)?.toLowerCase() ?? "";
-  if (baseNameLower === "riley-okafor-resume.pdf") return false;
-
   for (const basePath of baseResumePaths) {
     if (norm(basePath).toLowerCase() === normLower) return false;
   }
@@ -7392,6 +7520,9 @@ export function isAppGeneratedResumePdf(
   ) {
     return true;
   }
+
+  // A written resume carries the same file name, in one of the folders above.
+  if (normLower.split("/").at(-1) === "riley-okafor-resume.pdf") return false;
 
   for (const genPath of dbGeneratedPaths) {
     const normGen = norm(genPath).toLowerCase();
@@ -12432,6 +12563,39 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: null,
         threshold: sendNumberingThreshold,
+        detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    );
+  }
+
+  // --- Applications board: a card dropped on a folded, empty stage moves there ---
+  const boardDragThreshold =
+    "With the board filtered to one role, its card is dragged with the mouse onto a folded empty stage: the stage opens with the card in it, the app saves the new stage, and the card is put back.";
+  if (runInv("gate_b_board_drag_to_empty_stage"))
+  try {
+    await ensureAssistantClosed(page);
+    await setWindowContentSize(app, page, 1280, 720);
+    await navTo(page, "Applications");
+    await waitForUiSettled(page, { frames: 2 });
+    await ensureApplicationsAllFilter(page);
+    const drag = await dragCardToEmptyStage(page, { isSyntheticSeed });
+    const outcome = evaluateBoardDragOutcome({ drag, isSyntheticSeed });
+    results.push(
+      makeGateResult("gate_b_board_drag_to_empty_stage", {
+        status: outcome.status,
+        required: outcome.required,
+        metric: { drag, failures: outcome.failures },
+        threshold: boardDragThreshold,
+        detail: outcome.detail,
+      }),
+    );
+  } catch (error) {
+    results.push(
+      makeGateResult("gate_b_board_drag_to_empty_stage", {
+        status: "HARNESS_ERROR",
+        required: true,
+        metric: null,
+        threshold: boardDragThreshold,
         detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
       }),
     );
@@ -18565,74 +18729,88 @@ export async function runGateC_GeometryVisual({
       if ((await dismissBtn.count().catch(() => 0)) > 0) {
         const ariaLabel = await dismissBtn.getAttribute("aria-label").catch(() => "Dismiss");
         if (!(await isDismissControlActuallyVisible(ariaLabel))) continue;
-        await dismissBtn.click({ timeout: 5_000 }).catch(() => {});
-        // Wait cleanly for animated notice bars (e.g. NoticeStack grid-rows-[0fr]) to collapse
-        await page
-          .waitForFunction(
-            (label) => {
-              const buttons = [...document.querySelectorAll("main button[aria-label]")].filter(
-                (btn) => btn.getAttribute("aria-label") === label,
-              );
-              return !buttons.some((btn) => {
-                if (btn.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
-                  return false;
-                }
-                const rect = btn.getBoundingClientRect();
-                if (rect.width <= 1 || rect.height <= 1) return false;
-                for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
-                  const st = getComputedStyle(cur);
-                  if (
-                    st.display === "none" ||
-                    st.visibility === "hidden" ||
-                    Number.parseFloat(st.opacity || "1") < 0.05
-                  ) {
+        let reopenedByNewQuestions = 0;
+        while (reopenedByNewQuestions < 3) {
+          await dismissBtn.click({ timeout: 5_000 }).catch(() => {});
+          // Wait cleanly for animated notice bars (e.g. NoticeStack grid-rows-[0fr]) to collapse
+          await page
+            .waitForFunction(
+              (label) => {
+                const buttons = [...document.querySelectorAll("main button[aria-label]")].filter(
+                  (btn) => btn.getAttribute("aria-label") === label,
+                );
+                return !buttons.some((btn) => {
+                  if (btn.closest('[data-kept-route="hidden"], [inert], [aria-hidden="true"]')) {
                     return false;
                   }
-                  if (/(clip|hidden)/.test(st.overflowY) && cur.getBoundingClientRect().height <= 2) {
-                    return false;
+                  const rect = btn.getBoundingClientRect();
+                  if (rect.width <= 1 || rect.height <= 1) return false;
+                  for (let cur = btn; cur && cur !== document.body; cur = cur.parentElement) {
+                    const st = getComputedStyle(cur);
+                    if (
+                      st.display === "none" ||
+                      st.visibility === "hidden" ||
+                      Number.parseFloat(st.opacity || "1") < 0.05
+                    ) {
+                      return false;
+                    }
+                    if (/(clip|hidden)/.test(st.overflowY) && cur.getBoundingClientRect().height <= 2) {
+                      return false;
+                    }
                   }
-                }
-                return true;
-              });
-            },
-            ariaLabel,
-            { timeout: 600 },
-          )
-          .catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
-        const goneImmediately = !(await isDismissControlActuallyVisible(ariaLabel));
-        // Navigate away and back to confirm dismissal persists across route switches,
-        // AND across a full module round-trip (Job Finder -> Live Assistant -> Job Finder)
-        // which unmounts and remounts JobFinderPage!
-        const awayScreen = screenName === "Profile" ? "Home" : "Profile";
-        await navTo(page, awayScreen).catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
-        await navTo(page, screenName).catch(() => {});
-        await waitForUiSettled(page, { frames: 2 });
-        const stillGoneAfterNav = !(await isDismissControlActuallyVisible(ariaLabel));
-        let stillGoneAfterModuleSwitch = stillGoneAfterNav;
-        if (stillGoneAfterNav) {
-          const switchedOut = await switchModuleViaTopBar(page, "live-assistant")
-            .then(() => true)
-            .catch(() => false);
-          if (switchedOut) {
-            await waitForUiSettled(page, { frames: 2 });
-            await switchModuleViaTopBar(page, "job-finder").catch(() => {});
-            await waitForUiSettled(page, { frames: 2 });
-            await navTo(page, screenName).catch(() => {});
-            await waitForUiSettled(page, { frames: 2 });
-            stillGoneAfterModuleSwitch = !(await isDismissControlActuallyVisible(ariaLabel));
+                  return true;
+                });
+              },
+              ariaLabel,
+              { timeout: 600 },
+            )
+            .catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+          const goneImmediately = !(await isDismissControlActuallyVisible(ariaLabel));
+          // Navigate away and back to confirm dismissal persists across route switches,
+          // AND across a full module round-trip (Job Finder -> Live Assistant -> Job Finder)
+          // which unmounts and remounts JobFinderPage!
+          const awayScreen = screenName === "Profile" ? "Home" : "Profile";
+          await navTo(page, awayScreen).catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+          await navTo(page, screenName).catch(() => {});
+          await waitForUiSettled(page, { frames: 2 });
+          const stillGoneAfterNav = !(await isDismissControlActuallyVisible(ariaLabel));
+          let stillGoneAfterModuleSwitch = stillGoneAfterNav;
+          if (stillGoneAfterNav) {
+            const switchedOut = await switchModuleViaTopBar(page, "live-assistant")
+              .then(() => true)
+              .catch(() => false);
+            if (switchedOut) {
+              await waitForUiSettled(page, { frames: 2 });
+              await switchModuleViaTopBar(page, "job-finder").catch(() => {});
+              await waitForUiSettled(page, { frames: 2 });
+              await navTo(page, screenName).catch(() => {});
+              await waitForUiSettled(page, { frames: 2 });
+              stillGoneAfterModuleSwitch = !(await isDismissControlActuallyVisible(ariaLabel));
+            }
           }
+          dismissCheck = {
+            tested: true,
+            screen: screenName,
+            ariaLabel,
+            goneImmediately,
+            stillGoneAfterNav,
+            stillGoneAfterModuleSwitch,
+            stayedDismissed: goneImmediately && stillGoneAfterNav && stillGoneAfterModuleSwitch,
+            reopenedByNewQuestions,
+          };
+          // Work under way can add a question for a blocked employer, and the
+          // notice is then a new one: the closed one is still on record. Only
+          // that case is tried again; a notice nobody changed must stay closed.
+          const closedOneOnRecord =
+            /employer Needs you/i.test(ariaLabel) &&
+            (await page
+              .evaluate(() => sessionStorage.getItem("nestor.shortlisted-blocker-dismissed-v1"))
+              .catch(() => null)) !== null;
+          if (dismissCheck.stayedDismissed || !closedOneOnRecord) break;
+          reopenedByNewQuestions += 1;
         }
-        dismissCheck = {
-          tested: true,
-          screen: screenName,
-          ariaLabel,
-          goneImmediately,
-          stillGoneAfterNav,
-          stillGoneAfterModuleSwitch,
-          stayedDismissed: goneImmediately && stillGoneAfterNav && stillGoneAfterModuleSwitch,
-        };
         // If we dismissed Shortlisted's list blocker notice, re-open it AFTER verifying persistence
         // so downstream full visual evidence screenshots still capture worst-case banners cleanly!
         if (screenName === "Shortlisted" && /employer Needs you/i.test(ariaLabel)) {
@@ -18810,7 +18988,13 @@ export async function runGateC_GeometryVisual({
             const hasActiveCards =
               /\bCheck uncertain sends\s+\d+/i.test(bodyText) ||
               /\bReady to send\s+\d+/i.test(bodyText);
+            // Work under way adds questions between two reads, so the badge is
+            // read again at the very moment the tab is.
+            const badge = document
+              .querySelector('[data-testid="header-needs-you-badge"]')
+              ?.getAttribute("data-count");
             return {
+              headerBadge: /^\d+$/.test(badge ?? "") ? Number(badge) : null,
               workbenchCount: m ? Number(m[1].replaceAll(",", "")) : null,
               hasActiveCards,
               bodyText: bodyText.slice(0, 4000),
@@ -18818,6 +19002,8 @@ export async function runGateC_GeometryVisual({
           })
           .catch(() => ({ workbenchCount: null, hasActiveCards: false, bodyText: "" }));
         crossScreenSnapshot.needsYouWorkbenchCount = nyProbe.workbenchCount;
+        if (nyProbe.headerBadge !== null)
+          crossScreenSnapshot.headerNeedsYouBadge = nyProbe.headerBadge;
         const nyCopyIssues = evaluateNeedsYouCopyHonesty(nyProbe);
         crossScreenSnapshot.needsYouCopyIssues = nyCopyIssues;
         for (const issue of nyCopyIssues) parityFailures.push(issue.kind);
@@ -18959,7 +19145,7 @@ export async function runGateC_GeometryVisual({
         },
         threshold:
           "dismissible banners stay dismissed across nav away/back, sensible banner button destinations, cross-screen counts agree (Needs you badge === Workbench; 0 orphaned Activity resumes when Shortlisted=0), honest Needs you & Shortlisted copy, archived deep-link reveal, re-approved post-skip bulk eligibility, list screens >= 45% vh at 1280x720",
-        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), crossScreenIssues=${crossScreenIssues.length}${crossScreenIssues.length ? ` (${crossScreenIssues.map((i) => i.kind).join(", ")})` : ""}, parityFailures=${parityFailures.length}${parityFailures.length ? ` (${parityFailures.join(", ")})` : ""}, dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
+        detail: `bannersChecked=${collectedBanners.length} (buttonIssues=${bannerButtonIssues.length}), crossScreenIssues=${crossScreenIssues.length}${crossScreenIssues.length ? ` (${crossScreenIssues.map((i) => i.kind).join(", ")})` : ""}, parityFailures=${parityFailures.length}${parityFailures.length ? ` (${parityFailures.join(", ")})` : ""}, dismissPersisted=${dismissCheck.tested ? `${dismissCheck.stayedDismissed} (${dismissCheck.screen}:${dismissCheck.ariaLabel})` : "no_visible_dismissible"}${dismissCheck.reopenedByNewQuestions ? ` after ${dismissCheck.reopenedByNewQuestions} new question(s)` : ""}, listHeights=[${listViewportHeights.map((l) => `${l.screen}:${Math.round(l.ratio * 100)}%`).join(", ")}]`,
       }),
     );
 
@@ -24062,10 +24248,51 @@ export async function collectPdfEvidenceBundle({
   return records;
 }
 
+/**
+ * Shortlists one found job, has the app's own AI write its resume and approves
+ * it, which saves its PDF: what the audit below reads. Only for made-up data;
+ * a copy of a real profile is audited on what its own run wrote.
+ */
+export async function writeResumeForAudit(page, jobId, { timeoutMs = 300_000 } = {}) {
+  const read = () =>
+    page.evaluate(async (id) => {
+      const { resume } = await window.nestor.resumes.run("get_resume", { jobId: id });
+      return resume && { state: resume.state, level: resume.level, updatedAt: resume.updatedAt, error: resume.error ?? null, written: Boolean(resume.draft), pdf: resume.pdfPath ?? null };
+    }, jobId);
+  const startedAt = Date.now();
+  await page.evaluate(async (id) => {
+    await window.nestor.jobs.run("move_jobs", { selection: { ids: [id] }, to: "shortlisted" });
+    // A new job sends the imported file as it is; only a written one is a PDF of ours.
+    await window.nestor.resumes.run("set_resume_level", { jobId: id, level: "tailored" });
+  }, jobId);
+  let resume = await read();
+  while (
+    (resume?.state === "queued" || resume?.state === "writing") &&
+    Date.now() - startedAt < timeoutMs
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    resume = await read();
+  }
+  if (resume?.state !== "ready")
+    throw new Error(
+      `The resume for job ${jobId} was ${resume?.state ?? "missing"} after ${Math.round((Date.now() - startedAt) / 1000)} s${resume?.error ? `: ${resume.error}` : ""}`,
+    );
+  await page.evaluate(
+    ({ id, updatedAt }) =>
+      window.nestor.resumes.run("approve_resume", { jobId: id, expectedUpdatedAt: updatedAt }),
+    { id: jobId, updatedAt: resume.updatedAt },
+  );
+  const approved = await read();
+  if (!approved?.pdf)
+    throw new Error(`The approved resume for job ${jobId} has no PDF: ${JSON.stringify(approved)}`);
+  return approved.pdf;
+}
+
 export async function runGateE_OutputAudit({
   dataDir,
   outDir,
   runStartedAtMs = 0,
+  writeError = null,
 }) {
   // Audit ONLY app-generated resume PDFs created/modified AFTER this dogfood run started
   // (NEVER imported original CVs like `documents/resumes/<ts>_Name.pdf`!)
@@ -24153,7 +24380,8 @@ export async function runGateE_OutputAudit({
   writeFileSync(samplesPath, sampleSections.join("\n"), "utf8");
 
   let auditStatus = "PASS";
-  if (allFailures.length > 0) {
+  // The resume this run asked for was not written: another one must not hide it.
+  if (allFailures.length > 0 || writeError) {
     auditStatus = "FAIL";
   } else if (freshPdfs.length === 0 || extractedCount === 0) {
     auditStatus = "UNEXERCISED";
@@ -24178,6 +24406,8 @@ export async function runGateE_OutputAudit({
       detail:
         allFailures.length > 0
           ? `FAIL: ${allFailures.slice(0, 6).map((f) => `${f.file}: ${f.rule} ("${f.excerpt}")`).join("; ")}`
+          : writeError
+            ? `FAIL: the resume asked for this audit was not written (${writeError})`
           : freshPdfs.length === 0 || extractedCount === 0
             ? `UNEXERCISED: 0 fresh app-generated PDFs after run start (${generatedPdfs.length} older generated, ${allPdfs.length - generatedPdfs.length} imported/base ignored)`
             : `Scanned ${extractedCount}/${freshPdfs.length} fresh app-generated PDFs (${renderedPageCount} page PNGs); 0 hard failures, 0 ligature splits, ${allFlags.length} council review flag(s)`,

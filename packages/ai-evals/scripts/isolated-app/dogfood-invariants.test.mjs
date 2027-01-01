@@ -61,6 +61,7 @@ import {
   evaluateApplicationsStageDivider,
   evaluateApplicationsUnconfirmedFilter,
   evaluateSendNumbering,
+  evaluateBoardDragOutcome,
   evaluateSendNumberingOutcome,
   evaluateUnconfirmedFilterOutcome,
   evaluateAuditOutcome,
@@ -497,7 +498,7 @@ test("buildFfmpegSmoothnessArgs adds even-dimension scale filter right before li
 test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
   assert.equal(DOGFOOD_INVARIANTS.length, DOGFOOD_INVARIANT_IDS.length);
   assert.equal(new Set(DOGFOOD_INVARIANT_IDS).size, DOGFOOD_INVARIANT_IDS.length);
-  assert.equal(DOGFOOD_INVARIANTS.length, 41);
+  assert.equal(DOGFOOD_INVARIANTS.length, 42);
   for (const requiredId of [
     "gate_a_memory_and_process_ceiling",
     "gate_a_no_focus_theft",
@@ -505,6 +506,7 @@ test("DOGFOOD_INVARIANTS registry and auditResumeText remain intact", () => {
     "gate_b_19_schedule_and_seams",
     "gate_b_applications_unconfirmed_filter",
     "gate_b_application_send_numbering",
+    "gate_b_board_drag_to_empty_stage",
     "gate_b_transition_stability",
     "gate_c_no_raw_dev_text",
     "gate_c_count_agreement_and_banners",
@@ -1344,9 +1346,9 @@ test("reconcileVerdictGates reconciles 100% of registered invariants and compute
     liveAi: false,
     videoIncluded: true,
   });
-  assert.equal(fullRec.registeredInvariantCount, 41);
-  assert.equal(fullRec.inScopeInvariantCount, 41);
-  assert.equal(fullRec.gates.length, 41);
+  assert.equal(fullRec.registeredInvariantCount, 42);
+  assert.equal(fullRec.inScopeInvariantCount, 42);
+  assert.equal(fullRec.gates.length, 42);
   assert.equal(fullRec.outOfScopeInvariants.length, 0);
   const gateE = fullRec.gates.find((g) => g.id === "gate_e_resume_copy_audit");
   assert.equal(gateE?.status, "UNEXERCISED");
@@ -4962,6 +4964,34 @@ test("gate_b_applications_unconfirmed_filter places Unconfirmed in exactly one s
   assert.equal(
     evaluateUnconfirmedFilterOutcome({ snapshots: [] }).status,
     "HARNESS_ERROR",
+  );
+});
+
+test("gate_b_board_drag_to_empty_stage passes only on a card shown, saved and put back", () => {
+  const drag = {
+    cardId: 7,
+    source: "applied",
+    target: "interview",
+    shownIn: "interview",
+    savedAs: "interview",
+    restored: true,
+    ms: 300,
+  };
+  assert.equal(evaluateBoardDragOutcome({ drag }).status, "PASS");
+  for (const wrong of [
+    { shownIn: "applied" },
+    { savedAs: "applied" },
+    { restored: false },
+  ])
+    assert.equal(
+      evaluateBoardDragOutcome({ drag: { ...drag, ...wrong } }).status,
+      "FAIL",
+    );
+  // Made-up data always has a card to drag; a real profile may not.
+  assert.equal(evaluateBoardDragOutcome({ drag: null }).status, "FAIL");
+  assert.equal(
+    evaluateBoardDragOutcome({ drag: null, isSyntheticSeed: false }).status,
+    "UNEXERCISED",
   );
 });
 

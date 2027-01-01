@@ -139,11 +139,21 @@ export async function startPerfModel() {
           })),
         });
       } else if (tools.includes("finish_task")) {
-        // Background resume writing for the seeded shortlist ends at once.
+        // The resume writer must send a proposal before it may finish: without
+        // one it is asked again, without end.
         kind = "resume";
-        message = toolCall(++calls, "finish_task", {
-          summary: "Synthetic load run.",
-        });
+        const composes =
+          tools.includes("compose_resume_proposal") &&
+          input.messages.at(-1)?.role !== "tool";
+        message = composes
+          ? toolCall(++calls, "compose_resume_proposal", {
+              proposal: {
+                summary: {
+                  text: "Frontend engineer who builds calm tools for busy teams.",
+                },
+              },
+            })
+          : toolCall(++calls, "finish_task", {});
       } else if (tools.includes("finish")) {
         // Agent discovery and site checks end at once.
         kind = "agent";

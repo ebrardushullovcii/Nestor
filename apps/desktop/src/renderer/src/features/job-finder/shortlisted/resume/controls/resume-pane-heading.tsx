@@ -9,7 +9,10 @@ import { type StoredResume } from "@nestor/contracts";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { ResumeJobMenu } from "../../job/resume-job-menu";
 import { DetailSheetBack } from "../../../lists";
-import type { shortlistedBadge } from "../../../shared/resume/resume-format";
+import {
+  waitsOnAnswersLabel,
+  type shortlistedBadge,
+} from "../../../shared/resume/resume-format";
 import { ShortlistStatusMark } from "../../job/shortlist-status-mark";
 import { ShortlistJobDetailsButton } from "../../job/shortlist-job-details";
 
@@ -58,6 +61,7 @@ export function ResumePaneHeading({
                 {job.title}
               </h2>
               <ResumeEmployerSummary
+                employerNeedsYou={displayed.employerNeedsYou}
                 job={job}
                 props={props}
                 status={reviewing ? null : status}
@@ -117,17 +121,24 @@ export function ResumePaneHeading({
 }
 
 function ResumeEmployerSummary({
+  employerNeedsYou,
   job,
   props,
   status,
   whereText,
 }: {
+  employerNeedsYou: PaneSnapshot["employerNeedsYou"];
   job: JobDetail;
   /** What happened to this application, said where the job is named. */
   status: ReturnType<typeof shortlistedBadge> | null;
   props: ResumePaneProps;
   whereText: string;
 }) {
+  // What the job's row says: answers it waits on come before an earlier
+  // attempt's ending, which the notes under the title still tell.
+  const waits = waitsOnAnswersLabel(employerNeedsYou);
+  const shown =
+    status && waits ? { label: waits, tone: "warning" as const } : status;
   return (
     <p className="flex min-w-0 items-baseline text-sm text-foreground-soft">
       {/* The employer is never cut before the place: the location
@@ -168,12 +179,12 @@ function ResumeEmployerSummary({
           </span>
         </HintTip>
       ) : null}
-      {status ? (
+      {shown ? (
         <span className="ml-3 shrink-0">
           <ShortlistStatusMark
-            key={`${status.tone}:${status.label}`}
-            label={status.label}
-            tone={status.tone}
+            key={`${shown.tone}:${shown.label}`}
+            label={shown.label}
+            tone={shown.tone}
           />
         </span>
       ) : null}

@@ -2,6 +2,7 @@ import { app } from "electron";
 import { loadOriginalResumeBytes } from "@nestor/job-finder/applications";
 import { createJobSitesStore, createResumeStore } from "@nestor/db/job-store";
 
+import { readDesktopCrashRecord } from "../../../setup/desktop-crash-record";
 import { getEmbeddedBrowser } from "../../browser/embedded-browser";
 import { getJobStore } from "../../job-store";
 import { getApplicationStore } from "../applications/application-store";
@@ -32,6 +33,7 @@ export async function buildDiagnosticsFileExport() {
       () => false,
     );
   const content = buildJobFinderDiagnosticExport({
+    lastDesktopCrash: readDesktopCrashRecord(app.getPath("userData")),
     facts: {
       profileSetupStatus: setup.status,
       browserStatus: session.status,

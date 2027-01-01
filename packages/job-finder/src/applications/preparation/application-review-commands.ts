@@ -1,3 +1,4 @@
+import { UPLOAD_REPAIR_QUESTION_ID } from "@nestor/browser-agent";
 import { applicationIdentity } from "../application-identity";
 import { saveApplicationLetterEdit } from "./application-letter-edit";
 import { listUnsettledApplicationSends } from "../receipts/uncertain-send-settlement";
@@ -154,7 +155,7 @@ export function createApplicationReviewCommands({
       applications.getSubmissionReceipt(id) ||
       applications.isPersonSend(id) ||
       applications.needsYou.accessForApplication(id).length ||
-      applications.waitsOnFile(id) ||
+      applications.waitsOnFile(id, UPLOAD_REPAIR_QUESTION_ID) ||
       !isResumeApplyReady(row.jobId)
     )
       return false;

@@ -35,6 +35,7 @@ Usage:
   pnpm perf [--sizes 300,20000] [--launches 5] [--only launch|screens] [--out <dir>]
   pnpm perf --load search|apply|search,apply [--sites 90,900] [--chromium 8]
   pnpm perf --observe <label> [--for 900]
+  pnpm perf --soak 180 [--sizes 20000] [--sites 900] [--idle 300]
 
 Build first (pnpm --filter @nestor/desktop build); perf runs apps/desktop/out
 as is. Each size gets its own private data folder, seeded before launch with a
@@ -99,6 +100,10 @@ Options:
             half sent, Needs-you forms, missing pages and hidden jobs), then
             --idle seconds (default 600): Task Manager memory and pages
             before, at the peak and after each round, against the Speed cap
+  --soak N    N minutes in one session: turns of a Daily run and of a search
+            of every site that also scores every found job again, each with a
+            few applications, then --idle seconds (default 300). Prints each
+            turn's memory and keeps every reading in the --out folder
   --memory-detail  with --load or --observe: heap snapshots of main and the app's window
             before the work, at its end and after, summarized by
             constructor, and IPC traffic per channel. Snapshots pause the
@@ -159,6 +164,7 @@ function parseArgs(argv) {
     else if (arg === "--for") options.observeFor = Number(value());
     else if (arg === "--urls") options.urls = path.resolve(value());
     else if (arg === "--memory-detail") options.memoryDetail = true;
+    else if (arg === "--soak") options.soak = Number(value());
     else if (arg === "--rounds") options.rounds = Number(value());
     else if (arg === "--per-round") options.perRound = Number(value());
     else if (arg === "--idle") options.idle = Number(value());
@@ -837,6 +843,31 @@ if (options.rounds) {
   writeFileSync(file, JSON.stringify({ at, result }, null, 2));
   console.log(`\nfull results: ${file}`);
   process.exit(0);
+}
+if (options.soak) {
+  const { measureSoak, printSoak } = await import("./perf-soak.mjs");
+  mkdirSync(options.out, { recursive: true });
+  const at = new Date().toISOString();
+  const outDir = mkdtempSync(path.join(options.out, "soak-"));
+  const result = await measureSoak({
+    minutes: options.soak,
+    jobs: options.sizes.length === 2 ? 20000 : options.sizes[0],
+    sites: options.sites?.[0] ?? 900,
+    idleSeconds: options.idle,
+    outDir,
+    seed,
+    appCopy,
+    launch,
+  });
+  console.log(printSoak(result));
+  const file = path.join(outDir, "soak.json");
+  writeFileSync(file, JSON.stringify({ at, result }, null, 2));
+  console.log(`\nfull results: ${file}`);
+  const broken =
+    result.samplerError !== null ||
+    result.crashes.length > 0 ||
+    result.turns.some((turn) => !turn.finished || turn.problems.length > 0);
+  process.exit(options.failOnTargets && broken ? 1 : 0);
 }
 if (options.load || options.chromium || options.observe) {
   const load = await import("./perf-load.mjs");

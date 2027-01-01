@@ -46,7 +46,6 @@ import {
   removeRunDir,
 } from "./disk-use.mjs";
 import {
-  DOGFOOD_AREA_IDS,
   POPULATED_AREA_IDS,
   formatDogfoodAreasList,
   getInScopeInvariantIds,
@@ -69,6 +68,7 @@ import {
   runGateC_GeometryVisual,
   runGateD_SmoothnessClip,
   runGateE_OutputAudit,
+  writeResumeForAudit,
   runGateF_RestartPersistence,
   runGateF_ShellAndCompanion,
   runGateW_HumanWorkflows,
@@ -671,6 +671,14 @@ function copySyntheticBaseResume(dataDir) {
   return resumeFile;
 }
 
+/** NESTOR_AI_MODEL and its like, given on the command line for one run. */
+const modelsNamedForThisRun = () =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key, value]) => /^NESTOR_AI_(?:[A-Z]+_)*MODEL$/.test(key) && value,
+    ),
+  );
+
 export function buildLaunchEnv(
   appDir,
   dataDir,
@@ -692,7 +700,7 @@ export function buildLaunchEnv(
   }
 
   const aiEnv = liveAi
-    ? (aiEnvOverride ?? loadAiEnv().loaded)
+    ? (aiEnvOverride ?? { ...loadAiEnv().loaded, ...modelsNamedForThisRun() })
     : (modelEnv ?? {});
   const allowAiHosts = liveAi ? extractAllowedAiHosts(aiEnv) : [];
 
@@ -1959,13 +1967,21 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       (!isTargeted || (Array.isArray(populatedAreas) && populatedAreas.includes("shortlisted")))
     ) {
       gates.push(
-        ...(await timePhase("gateE", () =>
-          runGateE_OutputAudit({
+        ...(await timePhase("gateE", async () => {
+          const writeError =
+            !isRealData && seedInfo?.resumeAuditJobId
+              ? await writeResumeForAudit(page, seedInfo.resumeAuditJobId).then(
+                  () => null,
+                  (error) => String(error?.message ?? error).slice(0, 300),
+                )
+              : null;
+          return runGateE_OutputAudit({
             dataDir,
             outDir,
             runStartedAtMs,
-          }),
-        )),
+            writeError,
+          });
+        })),
       );
     }
 

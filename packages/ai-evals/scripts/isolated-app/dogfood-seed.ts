@@ -495,6 +495,8 @@ export interface DogfoodSeedResult {
   kitchenSinkEmployer: string | null;
   kitchenSinkCoverLetterText: string | null;
   changesSecondJobId: number;
+  /** A found job the live AI can write for: its practice posting really exists. */
+  resumeAuditJobId: number | null;
   staleQueuedJobId: number;
   auroraSiblingJobId: number;
   applyingJobId: number;
@@ -640,6 +642,7 @@ export async function seedDogfoodWorkspace(input: {
         kitchenSinkEmployer: null,
         kitchenSinkCoverLetterText: null,
         changesSecondJobId: 0,
+        resumeAuditJobId: null,
         staleQueuedJobId: 0,
         auroraSiblingJobId: 0,
         applyingJobId: 0,
@@ -1184,13 +1187,36 @@ export async function seedDogfoodWorkspace(input: {
             "Long-title/long-company/long-URL stress row to verify layout wrapping and 0 horizontal overflow.",
           description: buildDescription(999, true),
         },
+        {
+          // The practice site's own third posting, word for word: a resume is
+          // written only after the live posting was read and is the same job.
+          title: "Platform Engineer, Comet Systems",
+          company: "Comet Teacup Labs",
+          location: "Remote, Europe",
+          workModes: ["remote"],
+          url: `${replicaOrigin}/greenhouse/jobs/3`,
+          applyUrl: `${replicaOrigin}/greenhouse/apply/3`,
+          sourceId: "dogfood-stress",
+          sourceLabel: "Comet Teacup Labs",
+          sourceJobId: "dogfood-resume-audit",
+          postedAt: BASE_ISO,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: "Platform engineering on a collaborative planning product.",
+          description:
+            "About the role\n\nBuild reliable software for a fictional collaborative planning product. Work with a small team on accessible interfaces, APIs, data pipelines and developer tools.\n\nWhat you will do\n\nDesign and ship maintainable software with TypeScript, SQL and automated tests. Collaborate across product and engineering. Improve performance, accessibility and reliability.\n\nWhat you bring\n\nProfessional software development experience, clear communication and an interest in learning.",
+        },
       ],
     });
     if (stressFound.ids.length > 0) {
       store.setFit(
         stressFound.ids.map((id, idx) => ({
           id,
-          score: [96, 95, 94, 86][idx] ?? 86,
+          score: [96, 95, 94, 86, 58][idx] ?? 86,
           summary:
             "Strong fit: direct match on desktop runtime, Electron, and TypeScript architecture.",
           reasons: ["Electron & SQLite depth", "Remote EU compatible"],
@@ -2157,6 +2183,7 @@ export async function seedDogfoodWorkspace(input: {
         queuedAt,
         updatedAt,
         error,
+        earlierSend = false,
       }: {
         jobId: number;
         key: string;
@@ -2165,9 +2192,12 @@ export async function seedDogfoodWorkspace(input: {
         queuedAt?: number;
         updatedAt: number;
         error: string;
+        /** The form was sent once before, a day earlier, and did not go in. */
+        earlierSend?: boolean;
       }): number => {
+        const attempt = earlierSend ? 2 : 1;
         const appId = insertApp(jobId, "uncertain", {
-          attempt: 1,
+          attempt,
           ...(queuedAt !== undefined ? { queuedAt } : {}),
           updatedAt,
           error,
@@ -2184,9 +2214,62 @@ export async function seedDogfoodWorkspace(input: {
           authorityRevision: 1,
           runId: `application_run_${appId}`,
           jobId: String(jobId),
-          resultId: `application_${appId}_attempt_1`,
+          resultId: `application_${appId}_attempt_${attempt}`,
           applicationRecordId: `application_${appId}`,
         };
+        if (earlierSend) {
+          const sentAt = new Date(
+            Date.parse(BASE_ISO) - 86_400_000,
+          ).toISOString();
+          const first = {
+            ...lineage,
+            preflightId: `preflight_${key}-first`,
+            idempotencyKey: `${key}-first`,
+            resultId: `application_${appId}_attempt_1`,
+          };
+          const firstReceipt = SubmissionOutcomeRecordSchema.parse({
+            id: `outcome_${key}-first`,
+            ...first,
+            outcome: "not_submitted",
+            attemptedAt: sentAt,
+            verifiedAt: sentAt,
+            evidence: [
+              {
+                id: `ev_${key}-first_1`,
+                kind: "employer_site_state",
+                observedAt: sentAt,
+                destination,
+                artifactRefId: null,
+                summary:
+                  "The employer page showed an error and kept the form open.",
+              },
+            ],
+            retry: { eligible: true, blockReason: null },
+          });
+          const firstKey = SubmissionIdempotencyRecordSchema.parse({
+            id: `send_key_${key}-first`,
+            ...first,
+            status: "resolved",
+            revision: 1,
+            createdAt: sentAt,
+            updatedAt: sentAt,
+            armedAt: sentAt,
+            outcomeId: firstReceipt.id,
+            outcome: "not_submitted",
+            revokedAt: null,
+          });
+          insertSendKeyStmt.run(
+            firstKey.id,
+            firstKey.idempotencyKey,
+            firstKey.preflightId,
+            JSON.stringify(firstKey),
+          );
+          insertSendOutcomeStmt.run(
+            firstReceipt.id,
+            firstReceipt.jobId,
+            JSON.stringify(firstReceipt),
+          );
+        }
         const receipt = SubmissionOutcomeRecordSchema.parse({
           id: `outcome_${key}`,
           ...lineage,
@@ -2881,6 +2964,8 @@ export async function seedDogfoodWorkspace(input: {
           checked,
           queuedAt: ts - 180_000,
           updatedAt: ts,
+          // So "Send N of M" in an application's details has two to number.
+          earlierSend: i === 1,
           error: checked
             ? "AI receipt check remained inconclusive; verify manually."
             : "Network interrupted immediately after pressing Submit.",
@@ -3290,6 +3375,7 @@ export async function seedDogfoodWorkspace(input: {
       kitchenSinkEmployer: KITCHEN_SINK_EMPLOYER,
       kitchenSinkCoverLetterText: KITCHEN_SINK_COVER_LETTER_TEXT,
       changesSecondJobId,
+      resumeAuditJobId: stressFound.ids[4] ?? null,
       staleQueuedJobId,
       auroraSiblingJobId: auroraSiblingJobId!,
       applyingJobId: applyingJobId!,

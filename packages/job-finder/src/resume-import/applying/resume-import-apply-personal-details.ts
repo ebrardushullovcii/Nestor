@@ -145,7 +145,7 @@ export function prepareContactLinks(
             mergedLinks.filter((entry) => entry.kind && entry.kind !== "other"),
             0,
             3,
-            "packages/job-finder/src/resume-import/resume-import-apply.ts:687",
+            "packages/job-finder/src/resume-import/applying/resume-import-apply-personal-details.ts",
           ).map((entry) => entry.id);
 
   return {

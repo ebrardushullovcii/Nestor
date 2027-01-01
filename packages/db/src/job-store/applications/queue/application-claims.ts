@@ -171,13 +171,14 @@ export function applicationClaims(
     /**
      * True while a file this application needs is still open in Needs you,
      * from this attempt or an earlier one: a refused upload stays the
-     * person's until they settle it, whatever a later run observed.
+     * person's until they settle it, whatever a later run observed. With a
+     * field key, only that field's file counts.
      */
-    waitsOnFile(id: number): boolean {
-      return !!sql(`SELECT 1 FROM applications WHERE id = ? AND EXISTS (
-            SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
-            WHERE n.application_id = applications.id AND t.kind = 'question'
-              AND t.input = 'file' AND t.resolved_at IS NULL)`).get(id);
+    waitsOnFile(id: number, fieldKey: string | null = null): boolean {
+      return !!sql(`SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id = n.task_id
+            WHERE n.application_id = ? AND t.kind = 'question'
+              AND t.input = 'file' AND t.resolved_at IS NULL
+              AND (? IS NULL OR n.field_key = ?)`).get(id, fieldKey, fieldKey);
     },
   };
 }

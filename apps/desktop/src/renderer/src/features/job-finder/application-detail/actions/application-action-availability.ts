@@ -1,5 +1,6 @@
 import {
   type NeedsYouTask,
+  isUploadRepairPrompt,
   applicationOffersSend,
   nestorIsSettlingSend,
   type ApplicationDetails,
@@ -200,7 +201,7 @@ function applicationCanRefill({
   const canRefill =
     ((state === "needs_you" &&
       waiting?.kind === "question" &&
-      waiting.input !== "file") ||
+      !isUploadRepairPrompt(waiting.prompt)) ||
       (state === "failed" && props.details.failedQuestionReview)) &&
     !receipt &&
     !application.receiptCheckPending &&

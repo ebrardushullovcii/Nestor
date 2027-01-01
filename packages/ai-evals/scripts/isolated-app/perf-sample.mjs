@@ -379,15 +379,34 @@ foreach ($q in $perf) { $cmd = ($all | Where-Object { $_.ProcessId -eq $q.IDProc
   };
 }
 
+/** "987M", "1.2G+" or "8225K", as top prints memory, in KB. */
+function topMemoryKB(text) {
+  const match = /^([\d.]+)([BKMG])/u.exec(text);
+  return match
+    ? Number(match[1]) * { B: 1 / 1024, K: 1, M: 1024, G: 1024 ** 2 }[match[2]]
+    : null;
+}
+
 /**
- * The same shape off Windows, where only resident memory is on hand: the
- * private and commit figures stand in with it.
+ * The same shape off Windows. On a Mac the private figure is the footprint
+ * Activity Monitor shows: resident memory also counts pages the app has given
+ * back but macOS has not taken yet, which read as 2.9 GB for an app using 1 GB.
+ * Elsewhere resident memory stands in for every figure.
  */
 async function processTreeResidentMemory(rootPid) {
-  const { stdout } = await promisify(execFile)("ps", [
-    "-axo",
-    "pid=,ppid=,rss=,command=",
+  const run = promisify(execFile);
+  const [{ stdout }, top] = await Promise.all([
+    run("ps", ["-axo", "pid=,ppid=,rss=,command="]),
+    process.platform === "darwin"
+      ? run("top", ["-l", "1", "-stats", "pid,mem"]).then((r) => r.stdout)
+      : "",
   ]);
+  const footprintKB = new Map(
+    [...top.matchAll(/^\s*(\d+)\s+(\S+)\s*$/gmu)].map((m) => [
+      Number(m[1]),
+      topMemoryKB(m[2]),
+    ]),
+  );
   const all = stdout.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
     return match
@@ -399,22 +418,27 @@ async function processTreeResidentMemory(rootPid) {
     size = tree.size;
     for (const entry of all) if (tree.has(entry.ppid)) tree.add(entry.pid);
   }
-  const inTree = all.filter((entry) => tree.has(entry.pid));
+  const inTree = all
+    .filter((entry) => tree.has(entry.pid))
+    .map((entry) => ({
+      ...entry,
+      own: footprintKB.get(entry.pid) ?? entry.rss,
+    }));
   const mb = (kilobytes) => Math.round(kilobytes / 1024);
   const byTypeKB = {};
-  for (const { command, rss } of inTree) {
+  for (const { command, own } of inTree) {
     const type = /--type=([a-z-]+)/u.exec(command)?.[1] ?? "main";
-    byTypeKB[type] = (byTypeKB[type] ?? 0) + rss;
+    byTypeKB[type] = (byTypeKB[type] ?? 0) + own;
   }
-  const total = mb(inTree.reduce((sum, entry) => sum + entry.rss, 0));
+  const own = mb(inTree.reduce((sum, entry) => sum + entry.own, 0));
   return {
     processes: inTree.length,
     byTypeMB: Object.fromEntries(
       Object.entries(byTypeKB).map(([type, kb]) => [type, mb(kb)]),
     ),
-    privateWorkingSetMB: total,
-    workingSetMB: total,
-    commitMB: total,
+    privateWorkingSetMB: own,
+    workingSetMB: mb(inTree.reduce((sum, entry) => sum + entry.rss, 0)),
+    commitMB: own,
   };
 }
 

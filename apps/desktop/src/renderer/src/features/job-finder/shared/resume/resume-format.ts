@@ -253,6 +253,19 @@ export function shortlistedBadge(
   return describeResume(job.resume, canApply, onDemand);
 }
 
+/**
+ * "Waits on 7 answers": the employer's open questions hold this job up, which
+ * its row and its pane both say ahead of any earlier attempt's ending.
+ */
+export function waitsOnAnswersLabel(
+  employer: ShortlistedRow["employerNeedsYou"],
+): string | null {
+  const count = employer?.openTaskCount ?? 0;
+  return count
+    ? `Waits on ${count.toLocaleString()} answer${count === 1 ? "" : "s"}`
+    : null;
+}
+
 function describeUnwrittenResume(
   resume: ResumeStatus,
 ): ReturnType<typeof describeResume> {

@@ -63,8 +63,8 @@ function ProfileSiteCheckSummary({
       ? `${otherAttentionCount} other enabled ${otherAttentionCount === 1 ? "site needs" : "sites need"} sign-in or setup.`
       : null,
     enabledSites.unguided.length > 0
-      ? `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site needs" : "sites need"} search rules verified.`
-      : "All enabled sites already have saved search rules.",
+      ? `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} to check.`
+      : "Every enabled site has been checked.",
     "Use the Site filter below to view Needs attention or Unchecked sites.",
   ]
     .filter(Boolean)
@@ -94,7 +94,7 @@ function ProfileSiteCheckSummary({
                 ·
               </span>
               <HintTip
-                content={`Enabled sites without verified search rules yet (${enabledSites.unguided.length} of ${enabledSites.total}). Click to filter to these ${enabledSites.unguided.length}.`}
+                content={`Nestor still has to check how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled sites. Click to show only these.`}
               >
                 <button
                   className="inline-flex min-h-6 max-w-full items-center truncate rounded-(--radius-small) text-foreground-soft underline decoration-foreground-muted/60 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground focus-ring"
@@ -106,7 +106,7 @@ function ProfileSiteCheckSummary({
                   }
                   type="button"
                 >
-                  {`${enabledSites.unguided.length} ${enabledSites.unguided.length === 1 ? "needs" : "need"} search rules verified`}
+                  {`${enabledSites.unguided.length} to check`}
                 </button>
               </HintTip>
             </>
@@ -119,7 +119,7 @@ function ProfileSiteCheckSummary({
               {enabledSites.total > enabledSites.unguided.length ? (
                 <>
                   <span className="shrink-0 text-foreground-soft tabular-nums">
-                    {`${enabledSites.total - enabledSites.unguided.length} verified`}
+                    {`${enabledSites.total - enabledSites.unguided.length} checked`}
                   </span>
                   <span aria-hidden="true" className="text-foreground-muted">
                     ·
@@ -127,7 +127,7 @@ function ProfileSiteCheckSummary({
                 </>
               ) : null}
               <HintTip
-                content={`Enabled sites without verified search rules yet (${enabledSites.unguided.length} of ${enabledSites.total}). Rows showing Verified already have saved rules and aren't in this count. Click to filter to these ${enabledSites.unguided.length}.`}
+                content={`Nestor still has to check how to search ${enabledSites.unguided.length} of ${enabledSites.total} enabled sites. Click to show only these.`}
               >
                 <button
                   className="inline-flex min-h-6 max-w-full items-center truncate rounded-(--radius-small) text-foreground underline decoration-foreground-muted/60 underline-offset-2 transition-colors hover:decoration-foreground focus-ring"
@@ -140,15 +140,15 @@ function ProfileSiteCheckSummary({
                   type="button"
                 >
                   {enabledSites.total > enabledSites.unguided.length
-                    ? `${enabledSites.unguided.length} need search rules verified`
-                    : `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site needs" : "sites need"} search rules verified`}
+                    ? `${enabledSites.unguided.length} to check`
+                    : `${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} to check`}
                 </button>
               </HintTip>
             </>
           ) : (
-            <HintTip content="Every enabled site has saved search rules.">
+            <HintTip content="Nestor has checked how to search every enabled site.">
               <span className="truncate" tabIndex={0}>
-                {`All ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"} verified`}
+                {`All ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site" : "sites"} checked`}
               </span>
             </HintTip>
           )}
@@ -286,15 +286,15 @@ function getBulkSiteCheckCopy(
       ? `Check ${enabledSites.unguided.length} ${enabledSites.unguided.length === 1 ? "site" : "sites"}`
       : widespreadSiteOutage && enabledSites.unreachable.length > 0
         ? `Retry ${enabledSites.unreachable.length} ${enabledSites.unreachable.length === 1 ? "site" : "sites"}`
-        : "All sites verified";
+        : "All sites checked";
   const bulkCheckActionHint =
     enabledSites.unguided.length > 0
       ? widespreadSiteOutage
-        ? `Verify search rules on ${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} once your connection is back.`
-        : "Verify search rules on enabled sites that don't have saved rules yet."
+        ? `Check how to search ${enabledSites.unguided.length} enabled ${enabledSites.unguided.length === 1 ? "site" : "sites"} once your connection is back.`
+        : "Work out how to search each enabled site that still needs a check."
       : widespreadSiteOutage && enabledSites.unreachable.length > 0
         ? `Re-check ${enabledSites.unreachable.length} unreachable ${enabledSites.unreachable.length === 1 ? "site" : "sites"} once your connection is back.`
-        : "All enabled sites already have verified search rules.";
+        : "Every enabled site has been checked.";
 
   return { bulkCheckActionLabel, bulkCheckActionHint };
 }
