@@ -6,7 +6,7 @@ import type {
   RunnerSession,
   SearchProgressEffects,
 } from "./search-runner-context";
-import { requestVisibleFits } from "../fit-queue/search-runner-fit-context";
+import { requestVisibleFits } from "../fit-recovery/search-runner-fit-context";
 import type { JobSearchRunnerDeps } from "../discovery/types";
 
 export function subscribeSearchStore(

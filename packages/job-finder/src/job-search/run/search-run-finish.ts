@@ -7,7 +7,7 @@ import type {
   SearchProgressEffects,
   SearchRateLimitEffects,
 } from "./search-runner-context";
-import { FIT_RETRY_INITIAL_MS } from "../fit-queue/search-runner-fit-schedule";
+import { FIT_RETRY_INITIAL_MS } from "../fit-recovery/search-runner-fit-schedule";
 import { type SourceWork } from "./source-work";
 import type { JobSearchRunnerDeps } from "../discovery/types";
 

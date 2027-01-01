@@ -3,7 +3,7 @@ import type {
   PipelineInput,
   PipelineStore,
   PipelineWaves,
-} from "./pipeline-context";
+} from "../discovery/pipeline-context";
 import type { createPipelineDirectories } from "./pipeline-directories";
 import { type SourceWork } from "../run/source-work";
 

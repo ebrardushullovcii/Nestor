@@ -1,4 +1,4 @@
-import { createFitApplyCoordinator } from "./fit-apply-coordinator";
+import { createFitApplyCoordinator } from "../fit-queue/fit-apply-coordinator";
 import type {
   FitAccessEffects,
   FitRecoveryState,

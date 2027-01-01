@@ -10,7 +10,7 @@ import {
 import { type JobSearchContext } from "../run/search-context";
 import { createKnownUrlLookupWithDetails } from "../known-postings/known-postings";
 import { type JobSearchEngine } from "../discovery/engine-contract";
-import { toInventoryCards } from "../discovery/engine-inventory-cards";
+import { toInventoryCards } from "../inventory/engine-inventory-cards";
 import {
   navigationResume,
   resumeCheckpoint,

@@ -1,7 +1,7 @@
 import type { ActiveSearch, FitQueue } from "../run/search-run-state";
 import { traceEvent } from "@nestor/core/run-trace";
 import { abortable, concurrency } from "../discovery/async";
-import type { createFitApplyCoordinator } from "./fit-apply-coordinator";
+import type { createFitApplyCoordinator } from "../fit-queue/fit-apply-coordinator";
 import type {
   FitContextEffects,
   FitRecoveryState,

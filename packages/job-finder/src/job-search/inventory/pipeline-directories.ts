@@ -11,7 +11,7 @@ import type {
   NoteMissingSource,
   PipelineInput,
   PipelineStore,
-} from "./pipeline-context";
+} from "../discovery/pipeline-context";
 import { sourceSettings, type SourceWork } from "../run/source-work";
 
 /**

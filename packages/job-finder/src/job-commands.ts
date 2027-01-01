@@ -19,7 +19,7 @@ import { createJobSiteCommandHandlers } from "./job-sites/job-site-commands";
 import type { SiteProfileService } from "./job-sites/site-profile-service";
 
 export type { JobSearchControl } from "./job-search/run/job-command-contracts";
-export { savePageJobs } from "./job-search/discovery/save-page-jobs";
+export { savePageJobs } from "./job-search/inventory/save-page-jobs";
 
 export type RunJobCommand = <K extends JobCommandName>(
   name: K,

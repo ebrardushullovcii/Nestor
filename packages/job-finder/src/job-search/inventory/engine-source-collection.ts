@@ -11,9 +11,9 @@ import {
   roleGoalsKey,
 } from "@nestor/browser-agent";
 import { type JobSearchSettings, type ListingCard } from "@nestor/contracts";
-import { type JobSearchEngine } from "./engine-contract";
+import { type JobSearchEngine } from "../discovery/engine-contract";
 import type { createEnginePageReader } from "../posting-reads/engine-page-reader";
-import { roleScreenGoalsFor } from "./engine-screening";
+import { roleScreenGoalsFor } from "../discovery/engine-screening";
 import { undatedPagination } from "../posting-reads/engine-pagination";
 import {
   bindBrowserNavigation,
@@ -22,7 +22,7 @@ import {
 import {
   type ListingSearchEngineDeps,
   type SearchModel,
-} from "./engine-dependencies";
+} from "../discovery/engine-dependencies";
 
 type CollectionInput = Parameters<JobSearchEngine["collectSource"]>[0];
 const MS_PER_DAY = 86_400_000;

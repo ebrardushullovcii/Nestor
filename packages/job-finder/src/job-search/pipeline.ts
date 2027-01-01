@@ -5,8 +5,8 @@ import type { PipelineInput } from "./discovery/pipeline-context";
 import { type SourceWork } from "./run/source-work";
 
 import { createPipelineCardAcceptance } from "./discovery/pipeline-card-acceptance";
-import { createPipelineCollection } from "./discovery/pipeline-collection";
-import { createPipelineDirectories } from "./discovery/pipeline-directories";
+import { createPipelineCollection } from "./inventory/pipeline-collection";
+import { createPipelineDirectories } from "./inventory/pipeline-directories";
 import { createCardEvidenceState } from "./discovery/pipeline-listing-evidence";
 import { createPipelineListingReads } from "./discovery/pipeline-listing-reads";
 import { createPipelineReadQueue } from "./discovery/pipeline-read-queue";
@@ -17,7 +17,7 @@ import { createPipelineScreening } from "./discovery/pipeline-screening";
 import {
   createKnownSightings,
   createMissingSourceReport,
-} from "./discovery/pipeline-sightings";
+} from "./inventory/pipeline-sightings";
 
 /** Each source keeps ordered waves while other sources and fit advance independently. */
 export function createSearchPipeline(input: PipelineInput) {

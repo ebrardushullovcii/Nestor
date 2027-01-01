@@ -21,8 +21,8 @@ import {
   createSearchCommands,
   createSearchStopCommands,
 } from "./run/search-runner-commands";
-import { createRunnerFitRuntime } from "./fit-queue/search-runner-fit-runtime";
-import { FIT_RETRY_INITIAL_MS } from "./fit-queue/search-runner-fit-schedule";
+import { createRunnerFitRuntime } from "./fit-recovery/search-runner-fit-runtime";
+import { FIT_RETRY_INITIAL_MS } from "./fit-recovery/search-runner-fit-schedule";
 import { createSearchRateLimitContinuation } from "./run/search-runner-rate-limit";
 import { createSearchRunStatus } from "./run/search-runner-status";
 import { subscribeSearchStore } from "./run/search-runner-store-events";

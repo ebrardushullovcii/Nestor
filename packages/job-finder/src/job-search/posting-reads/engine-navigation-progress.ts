@@ -6,7 +6,7 @@ import {
   type JobPosting,
 } from "@nestor/contracts";
 import { type JobSearchEngine } from "../discovery/engine-contract";
-import { toInventoryCards } from "../discovery/engine-inventory-cards";
+import { toInventoryCards } from "../inventory/engine-inventory-cards";
 
 type CollectionInput = Parameters<JobSearchEngine["collectSource"]>[0];
 type AgentRequest = Parameters<

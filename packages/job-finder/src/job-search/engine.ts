@@ -3,7 +3,7 @@ import { coalesceScreening } from "./discovery/coalesce-screening";
 import { type JobSearchEngine } from "./discovery/engine-contract";
 import { createEnginePageReader } from "./posting-reads/engine-page-reader";
 import { bindCardScreening } from "./discovery/engine-screening";
-import { bindSourceCollection } from "./discovery/engine-source-collection";
+import { bindSourceCollection } from "./inventory/engine-source-collection";
 import { bindListingReads } from "./posting-reads/engine-listing-reads";
 import { bindFitJudging } from "./fit-queue/engine-fit-judging";
 import { type ListingSearchEngineDeps } from "./discovery/engine-dependencies";

@@ -2,7 +2,7 @@ import { searchForJobCommand } from "../../job-search/run/job-search-commands";
 import type { JobCommandOutputs } from "@nestor/contracts";
 import { siteComparisonKey } from "@nestor/contracts";
 import type { createJobSitesStore, JobStore } from "@nestor/db/job-store";
-import { savePageJobs } from "../../job-search/discovery/save-page-jobs";
+import { savePageJobs } from "../../job-search/inventory/save-page-jobs";
 import type {
   JobCommandHandlers,
   JobSearchControl,

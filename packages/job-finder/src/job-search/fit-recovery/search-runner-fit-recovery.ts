@@ -1,5 +1,5 @@
 import { getRejectedModelRequest } from "@nestor/ai-providers";
-import type { createFitApplyCoordinator } from "./fit-apply-coordinator";
+import type { createFitApplyCoordinator } from "../fit-queue/fit-apply-coordinator";
 import type {
   FitAccessEffects,
   FitContextEffects,

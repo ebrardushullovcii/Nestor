@@ -1,6 +1,6 @@
 import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 import { abortable } from "../discovery/async";
-import type { createFitApplyCoordinator } from "./fit-apply-coordinator";
+import type { createFitApplyCoordinator } from "../fit-queue/fit-apply-coordinator";
 import type {
   FitRecoveryState,
   FitScheduleEffects,

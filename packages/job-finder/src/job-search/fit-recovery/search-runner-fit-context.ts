@@ -1,5 +1,5 @@
 import { abortable } from "../discovery/async";
-import { fitContextFingerprints } from "./fit-input";
+import { fitContextFingerprints } from "../fit-queue/fit-input";
 import type { FitQueue } from "../run/search-run-state";
 import type {
   FitContextEffects,

@@ -3,8 +3,8 @@ import {
   getRejectedModelRequest,
 } from "@nestor/ai-providers";
 import { type JobSearchRecord } from "@nestor/contracts";
-import type { createFitApplyCoordinator } from "./fit-apply-coordinator";
-import { getAiProviderRateLimit } from "./fit-apply-coordinator";
+import type { createFitApplyCoordinator } from "../fit-queue/fit-apply-coordinator";
+import { getAiProviderRateLimit } from "../fit-queue/fit-apply-coordinator";
 import { createFitQueue, createRecoveryFitLimit } from "../fit-queue";
 import type {
   FitAccessEffects,

@@ -84,7 +84,7 @@ export const JOB_FINDER_CORE_AREAS = {
   shared: [],
   // Finding jobs and judging them.
   matching: [],
-  "job-search": [],
+  "job-search": ["fit-recovery", "inventory"],
   "job-sites": ["applying", "job-search", "matching"],
   // The person: their resume file, their profile, a resume per job.
   "resume-import": [],

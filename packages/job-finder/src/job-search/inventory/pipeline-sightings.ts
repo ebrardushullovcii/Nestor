@@ -1,7 +1,7 @@
 import type { ListingCard } from "@nestor/contracts";
 import { traceEvent } from "@nestor/core/run-trace";
-import type { PipelineInput, PipelineStore } from "./pipeline-context";
-import type { JobSearchRunnerDeps } from "./types";
+import type { PipelineInput, PipelineStore } from "../discovery/pipeline-context";
+import type { JobSearchRunnerDeps } from "../discovery/types";
 
 export function createMissingSourceReport(
   input: Pick<PipelineInput, "searchId" | "onMissingSource">,
