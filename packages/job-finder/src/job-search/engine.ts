@@ -43,7 +43,7 @@ export function createListingSearchEngine(
 type Chat = NonNullable<JobFinderAiClient["chatWithTools"]>;
 
 /** Identical concurrent questions in one search share a turn, not a remembered answer. */
-export function coalesceScreening(chat: Chat): Chat {
+function coalesceScreening(chat: Chat): Chat {
   const searches = new WeakMap<AbortSignal, Map<string, ReturnType<Chat>>>();
   return (messages, tools, options) => {
     if (options?.reasoningTask !== "listing_screen" || !options.signal)
