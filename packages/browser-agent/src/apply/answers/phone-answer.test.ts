@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { phoneCallingCode } from "./phone-answer";
+
 test.each([
   ["+49 555 0000000", "+49"],
   ["+383 44 555 555", "+383"],

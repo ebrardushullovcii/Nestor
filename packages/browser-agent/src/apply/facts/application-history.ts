@@ -3,7 +3,7 @@ import { serializeApplicationData } from "./application-facts";
 import {
   buildCanonicalProfileIdentity,
   isCanonicalProfileIdentityValue,
-} from "../send-outcome-state";
+} from "../sends/send-outcome-state";
 import type { ApplyAnswerSources } from "../types";
 import {
   employerTokens,

@@ -1,7 +1,7 @@
 import type { ApplicationAttemptQuestion } from "@nestor/contracts";
-import { meaningHash, meaningTargetHash } from "../answer-meaning";
-import { normalizeSignal } from "../control-classification";
-import { questionPrompt } from "../question-text";
+import { meaningHash, meaningTargetHash } from "../answers/answer-meaning";
+import { normalizeSignal } from "../page/control-classification";
+import { questionPrompt } from "../form-state/question-text";
 import type {
   ApplyAnswer,
   ApplyFormControl,

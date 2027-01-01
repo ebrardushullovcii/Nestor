@@ -1,12 +1,12 @@
 import type { ApplyStepReceiptField } from "@nestor/contracts";
 import { createHash } from "node:crypto";
-import { isAnswerFromThisApplication } from "./facts/application-facts";
-import { questionPrompt } from "./question-text";
+import { isAnswerFromThisApplication } from "../facts/application-facts";
+import { questionPrompt } from "../form-state/question-text";
 import type {
   ApplyAgentConfig,
   ApplyAnswerSources,
   ApplyFormControl,
-} from "./types";
+} from "../types";
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;

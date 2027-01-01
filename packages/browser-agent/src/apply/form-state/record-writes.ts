@@ -1,10 +1,10 @@
 import { controlValueFingerprint } from "./field-answers";
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "./question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
   observedControlValue,
-} from "../step-receipts";
+} from "./step-receipts";
 import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { isPrivateReviewValue } from "./review-answers";

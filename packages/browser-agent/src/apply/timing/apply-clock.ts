@@ -4,7 +4,7 @@ import {
   type ApplyAgentTiming,
 } from "@nestor/contracts";
 import type { AgentLoopTurnEvent } from "@nestor/agent-runtime";
-import { screenKey } from "../form-replay";
+import { screenKey } from "../form-state/form-replay";
 import type { ApplyExecutionOutcome } from "../actions/execution";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 

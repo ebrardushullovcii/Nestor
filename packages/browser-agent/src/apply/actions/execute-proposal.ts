@@ -2,8 +2,8 @@ import { describeBrowserError, type ApplyWriteResult } from "@nestor/contracts";
 import {
   formatBoundedPickerInspection,
   type BoundedPickerInspectionView,
-} from "../picker-options";
-import { questionPrompt } from "../question-text";
+} from "../page/picker-options";
+import { questionPrompt } from "../form-state/question-text";
 import type { ApplyFormControl, ApplyProposal } from "../types";
 import {
   pickerRunOptions,

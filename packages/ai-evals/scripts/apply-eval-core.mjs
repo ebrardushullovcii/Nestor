@@ -15,7 +15,7 @@ export const APPLY_EVAL_GROUPS = Object.freeze({
   formats: [
     "packages/contracts/src/technology-text.test.ts",
     "packages/contracts/src/form-question-meaning.test.ts",
-    "packages/browser-agent/src/apply/task-local-credentials.test.ts",
+    "packages/browser-agent/src/apply/tools/task-local-credentials.test.ts",
   ],
   uploads: [
     "packages/browser-runtime/src/requests/mutation-response.test.ts",

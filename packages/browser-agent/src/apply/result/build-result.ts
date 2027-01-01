@@ -5,8 +5,8 @@ import {
   sanitizeDurableMailboxEvidence,
 } from "@nestor/core/run-trace";
 import type { AgentLoopResult } from "@nestor/agent-runtime";
-import { resolveFinalAttachmentReceipt } from "../attachment-receipt";
-import { sanitizeSiteQuotaReached } from "../post-verification-attachments";
+import { resolveFinalAttachmentReceipt } from "../attachments/attachment-receipt";
+import { sanitizeSiteQuotaReached } from "../attachments/post-verification-attachments";
 import type { ApplyAgentResult } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { isPrivateReviewValue } from "../form-state/review-answers";

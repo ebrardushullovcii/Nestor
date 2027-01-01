@@ -2,8 +2,8 @@ import type { ApplicationAttemptProgress } from "@nestor/contracts";
 import { holdsAnswer } from "../form-state/field-answers";
 
 export { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
-import { screenKey } from "../form-replay";
-import { questionPrompt } from "../question-text";
+import { screenKey } from "../form-state/form-replay";
+import { questionPrompt } from "../form-state/question-text";
 import type {
   ApplyAgentResult,
   ApplyFormControl,

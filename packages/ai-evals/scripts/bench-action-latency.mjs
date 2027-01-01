@@ -1981,7 +1981,7 @@ async function loadWorkspaceModules() {
       "/packages/browser-agent/src/apply/page-hands.ts",
     );
     const applyPrompts = await vite.ssrLoadModule(
-      "/packages/browser-agent/src/apply/apply-prompts.ts",
+      "/packages/browser-agent/src/apply/prompts/apply-prompts.ts",
     );
     const agentRuntime = await vite.ssrLoadModule(
       "/packages/agent-runtime/src/index.ts",

@@ -3,10 +3,10 @@ import {
   noteChallengeWait,
 } from "../attempts/note-challenge";
 import { noteStallWait } from "../attempts/note-stall-input";
-import { screenKey } from "../form-replay";
+import { screenKey } from "../form-state/form-replay";
 import { currentUploadControl } from "../attachments/attachment-facts";
 import { type ApplyExecutionOutcome } from "./execution";
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "../form-state/question-text";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { UploadAttemptRecord } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";

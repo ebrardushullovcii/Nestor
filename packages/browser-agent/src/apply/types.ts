@@ -56,7 +56,7 @@ import type {
   SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { BrowserPermissionPolicy } from "../browser-permission-policy";
-import type { FormReplay } from "./form-replay";
+import type { FormReplay } from "./form-state/form-replay";
 
 /**
  * Shapes for the agent that fills in an employer's application form.

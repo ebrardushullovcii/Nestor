@@ -2,13 +2,13 @@ import {
   normalizeFormQuestionPrompt,
   type CandidateReusableAnswer,
 } from "@nestor/contracts";
-import { fieldNamesAnotherPerson } from "../github-username";
-import { requiresSavedNationalityAnswer } from "../person-nationality";
+import { fieldNamesAnotherPerson } from "../answers/github-username";
 import type { ApplyAnswerSources, ApplyFormControl } from "../types";
 import {
   applicationOwnerFacts,
   extractResumeSkillsFromText,
 } from "./owner-facts";
+import { requiresSavedNationalityAnswer } from "../answers/countries";
 
 export const RESIDENCE_COUNTRY_LABELS: readonly string[] = [
   "country",

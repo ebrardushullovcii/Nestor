@@ -7,7 +7,7 @@ import {
   coverLetterDeliveryFor,
   requiredLetterFileType,
 } from "./cover-letter";
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "../form-state/question-text";
 import type {
   ApplyAgentConfig,
   ApplyDocument,

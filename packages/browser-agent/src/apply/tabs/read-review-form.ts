@@ -1,11 +1,11 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
-import { screenKey } from "../form-replay";
-import { questionPrompt, questionLabel } from "../question-text";
+import { screenKey } from "../form-state/form-replay";
+import { questionPrompt, questionLabel } from "../form-state/question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
   observedControlValue,
-} from "../step-receipts";
+} from "../form-state/step-receipts";
 import type {
   ApplyAgentResult,
   ApplyFormControl,

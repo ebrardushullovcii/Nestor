@@ -9,7 +9,7 @@ import {
   tracePrivateToolProgress,
   verificationIsPrivate,
 } from "@nestor/core/run-trace";
-import { selectSendLedgerUpdate } from "../send-outcome-state";
+import { selectSendLedgerUpdate } from "../sends/send-outcome-state";
 import {
   saveLateSendRequestsSafely,
   takeLateSendRequests,

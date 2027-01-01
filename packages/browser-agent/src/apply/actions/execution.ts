@@ -3,7 +3,7 @@ import type {
   ApplyPersonRequest,
   ApplyWriteResult,
 } from "@nestor/contracts";
-import type { StoreContextPart } from "../picker-options";
+import type { StoreContextPart } from "../page/picker-options";
 import type {
   ApplyAgentConfig,
   ApplyAttachedDocument,

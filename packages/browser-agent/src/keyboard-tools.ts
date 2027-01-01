@@ -7,11 +7,11 @@ import {
   rememberVerificationSecret,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { observedCommittedCallingCode } from "./apply/phone-answer";
+import { observedCommittedCallingCode } from "./apply/answers/phone-answer";
 import {
   formatBoundedOptionList,
   type StoreContextPart,
-} from "./apply/picker-options";
+} from "./apply/page/picker-options";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
 import { describeObservation } from "./apply/page/page-changes";
 

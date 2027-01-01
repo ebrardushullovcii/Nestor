@@ -4,7 +4,7 @@ import {
   redactVerificationData,
 } from "@nestor/core/run-trace";
 import type { LLMClient } from "../agent/contracts";
-import { traceApplyVault } from "./apply-access-trace";
+import { traceApplyVault } from "./run/access-trace";
 import type { ApplyAgentConfig, ApplyAgentResult } from "./types";
 import { ApplyRun } from "./run/apply-run";
 import { createApplyTools } from "./tools/create-apply-tools";

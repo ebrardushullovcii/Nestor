@@ -3,21 +3,21 @@ import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import {
   buildAttachmentReceipt,
   hasObservedFileInputForObservation,
-} from "./attachment-receipt";
-import { promoteAuxiliaryAttachmentForEmployer } from "./tabs/own-browser-handoff";
-import { questionPrompt } from "./question-text";
+} from "../attachments/attachment-receipt";
+import { promoteAuxiliaryAttachmentForEmployer } from "../tabs/own-browser-handoff";
+import { questionPrompt } from "../form-state/question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
-} from "./step-receipts";
+} from "../form-state/step-receipts";
 import type {
   ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
-} from "./types";
-import type { TrackedAttemptedAttachment } from "./attachments/tracked-attachment";
-import type { AuxiliaryTabFormState } from "./tabs/tab-form";
-import { sanitizeUploadPageUrl } from "./tabs/tab-upload-state";
+} from "../types";
+import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 
 export interface EmployerAuxiliarySendSnapshot {
   tabId: string;

@@ -1,14 +1,14 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
-import type { OwnBrowserAuxiliaryHandoffSnapshot } from "./tabs/own-browser-handoff";
-import type { EmployerAuxiliarySendSnapshot } from "./employer-auxiliary-send";
-import type { PrimarySendSnapshot } from "./pre-action-snapshots";
+import type { OwnBrowserAuxiliaryHandoffSnapshot } from "../tabs/own-browser-handoff";
+import type { EmployerAuxiliarySendSnapshot } from "../sends/employer-auxiliary-send";
+import type { PrimarySendSnapshot } from "../sends/pre-action-snapshots";
 import type {
   ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
-} from "./types";
-import type { AuxiliaryTabFormState } from "./tabs/tab-form";
-import { isSameAuxiliaryApplicationRoute } from "./tabs/tab-upload-state";
+} from "../types";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 
 const STORED_RESUME_FIELD_RE = /\b(?:resume|cv|curriculum\s+vitae)\b/iu;
 const STORED_RESUME_VALUE_RE = /\.(?:pdf|docx?|rtf|odt)\b/iu;

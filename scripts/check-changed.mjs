@@ -31,7 +31,7 @@ const CORE_AREA_PREFIXES = [
   "apps/desktop/src/main/services/ai-credentials-vault",
   "apps/desktop/src/main/services/browser/passwords/password-vault",
   "packages/core/src/url-sanitization",
-  "packages/browser-agent/src/apply/task-local-credentials",
+  "packages/browser-agent/src/apply/tools/task-local-credentials",
   "scripts/check-structure",
   "apps/desktop/scripts/install-desktop",
   "packages/ai-evals/scripts/isolated-app/owned-processes",

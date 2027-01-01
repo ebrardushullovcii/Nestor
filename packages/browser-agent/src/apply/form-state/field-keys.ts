@@ -1,6 +1,6 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
-import { reviewFieldKey, screenKey } from "../form-replay";
-import { questionLabel } from "../question-text";
+import { reviewFieldKey, screenKey } from "./form-replay";
+import { questionLabel } from "./question-text";
 import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 

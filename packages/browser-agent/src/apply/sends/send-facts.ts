@@ -1,5 +1,5 @@
-import { safePageUrl } from "../send-page-evidence";
-import { screenKey } from "../form-replay";
+import { safePageUrl } from "./send-evidence";
+import { screenKey } from "../form-state/form-replay";
 import { buildAttachmentStateFact } from "../attachments/attachment-facts";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";

@@ -1,5 +1,5 @@
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
-import { screenKey } from "../form-replay";
+import { screenKey } from "../form-state/form-replay";
 import { resolveAuxiliaryTabPrivacy } from "./tab-attachments";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";

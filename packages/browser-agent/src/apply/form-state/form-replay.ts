@@ -3,7 +3,7 @@ import type {
   ApplyFormPathStep,
 } from "@nestor/contracts";
 import { questionPrompt } from "./question-text";
-import type { ApplyFormControl, ApplyFormObservation } from "./types";
+import type { ApplyFormControl, ApplyFormObservation } from "../types";
 
 export type FormReplayPreparedLiveness =
   | "live_unchanged"

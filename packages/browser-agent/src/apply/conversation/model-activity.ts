@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { LLMClient } from "../agent/contracts";
+import type { LLMClient } from "../../agent/contracts";
 
 // Structural compatibility while the shared stream-liveness API lands.
 type StreamEvent =

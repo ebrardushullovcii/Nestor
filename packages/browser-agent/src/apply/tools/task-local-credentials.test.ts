@@ -1,5 +1,4 @@
 import { describe, expect, test, vi } from "vitest";
-
 import {
   completeTaskLocalSignIn,
   selectObservedSignInAction,
@@ -8,7 +7,7 @@ import type {
   ApplyBlocker,
   ApplyFormObservation,
   ApplyPageHands,
-} from "./types";
+} from "../types";
 
 function observation(blocker: ApplyBlocker | null): ApplyFormObservation {
   return {

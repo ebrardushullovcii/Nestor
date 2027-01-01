@@ -6,8 +6,8 @@ import type {
   ApplyAttachedDocument,
   ApplyFormControl,
   ApplyFormObservation,
-} from "./types";
-import type { TrackedAttemptedAttachment } from "./attachments/tracked-attachment";
+} from "../types";
+import type { TrackedAttemptedAttachment } from "./tracked-attachment";
 
 export interface ScopedControlLike {
   scopeKey?: string | undefined;

@@ -1,7 +1,7 @@
-import { controlValueFingerprint } from "./form-state/field-answers";
+import { controlValueFingerprint } from "./field-answers";
 import { questionPrompt } from "./question-text";
-import type { ApplyFormControl, ApplyFormObservation } from "./types";
-import type { FieldWriteChange } from "./page/page-changes";
+import type { ApplyFormControl, ApplyFormObservation } from "../types";
+import type { FieldWriteChange } from "../page/page-changes";
 
 /** What a field shows, in words, from its committed value; "" when empty. */
 export function shownFieldValue(control: ApplyFormControl): string {

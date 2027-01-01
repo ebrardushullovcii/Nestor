@@ -4,8 +4,8 @@ import {
 } from "@nestor/core/run-trace";
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
 import { ApplySendOutcomeDecisionSchema } from "@nestor/contracts";
-import type { EmployerAuxiliaryPrePressResult } from "../employer-auxiliary-send";
-import type { PrimaryOutOfBandPrePress } from "../pre-action-snapshots";
+import type { EmployerAuxiliaryPrePressResult } from "../sends/employer-auxiliary-send";
+import type { PrimaryOutOfBandPrePress } from "../sends/pre-action-snapshots";
 import type { ApplyRun } from "../run/apply-run";
 import { auxiliaryTab, isTrackedEmployerAuxTab } from "../tabs/helper-tabs";
 import { currentScreenResets } from "../attachments/run-attachments";

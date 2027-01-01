@@ -3,9 +3,9 @@ import type {
   ApplicationAttemptQuestion,
   ApplyPersonRequest,
 } from "@nestor/contracts";
-import { reviewFieldKey } from "../form-replay";
+import { reviewFieldKey } from "../form-state/form-replay";
 import { buildPendingQuestion } from "./pending-question";
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "../form-state/question-text";
 import type { ApplyRun } from "../run/apply-run";
 import type { ApplyFormControl } from "../types";
 import {

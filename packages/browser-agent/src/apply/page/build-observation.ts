@@ -3,7 +3,7 @@ import type {
   RawApplyPage,
   RawApplyPlacement,
 } from "@nestor/contracts";
-import { inferActionKind, normalizeSignal } from "../control-classification";
+import { inferActionKind, normalizeSignal } from "./control-classification";
 import type {
   ApplyFormAction,
   ApplyFormObservation,

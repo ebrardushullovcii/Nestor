@@ -3,8 +3,8 @@ import {
   type AgentLoopTool,
   type AgentLoopToolOutcome,
 } from "@nestor/agent-runtime";
-import { citedStoredSource } from "./answers/cited-source";
-import type { ApplyAgentConfig, ApplyFilledControl } from "./types";
+import { citedStoredSource } from "../answers/cited-source";
+import type { ApplyAgentConfig, ApplyFilledControl } from "../types";
 
 /** Attribute an existing write without interacting with the site or amending a send snapshot. */
 export function answerSourceTool(

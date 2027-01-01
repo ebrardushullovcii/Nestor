@@ -1,4 +1,4 @@
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "../form-state/question-text";
 import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import type { FillBatch } from "./fill-batch";
 

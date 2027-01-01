@@ -2,12 +2,11 @@ import type {
   ApplicationQuestionControlType,
   ApplicationQuestionKind,
 } from "@nestor/contracts";
-
 import type {
   ApplyActionKind,
   ApplyControlKind,
   ApplyFormControl,
-} from "./types";
+} from "../types";
 
 /**
  * Reading a form control's meaning from what it says about itself.

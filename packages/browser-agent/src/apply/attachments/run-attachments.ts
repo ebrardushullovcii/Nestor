@@ -1,12 +1,12 @@
 import { reconcileTrackedAttachments } from "./reconcile-attachments";
-import { safePageUrl } from "../send-page-evidence";
-import { screenKey } from "../form-replay";
+import { safePageUrl } from "../sends/send-evidence";
+import { screenKey } from "../form-state/form-replay";
 import { sanitizeUploadPageUrl } from "./attachment-facts";
 import {
   collectPreservedVerificationFieldKeys,
   scopeConflictsWithPress,
-} from "../post-verification-attachments";
-import { questionPrompt } from "../question-text";
+} from "./post-verification-attachments";
+import { questionPrompt } from "../form-state/question-text";
 import type { ApplyFormObservation } from "../types";
 import type { UploadAttemptRecord } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";

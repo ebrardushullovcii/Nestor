@@ -4,10 +4,10 @@ import { accountDraftFacts } from "../../account-credential-tool";
 import { signInSessionFacts } from "../../tab-tools";
 import { createApplySharedGuidance } from "../prompts/apply-prompts";
 import type { ApplyRun } from "../run/apply-run";
-import { countPriorOriginFailedSends } from "../send-request-evidence";
 import type { ApplyPageHands } from "../types";
 import { buildTurnFacts, type TurnFacts } from "./turn-facts";
 import { savedAnswerRecords, refreshAnswers } from "./saved-answer-updates";
+import { countPriorOriginFailedSends } from "../sends/send-evidence";
 
 type ReadHistory = NonNullable<ApplyRun["config"]["readApplicationHistory"]>;
 export type HistorySnapshot = Awaited<ReturnType<ReadHistory>> | undefined;

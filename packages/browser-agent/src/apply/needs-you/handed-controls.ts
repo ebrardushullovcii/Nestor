@@ -1,5 +1,5 @@
 import type { ApplyPersonRequest } from "@nestor/contracts";
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "../form-state/question-text";
 import type { ApplyFormControl } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 

@@ -1,5 +1,5 @@
 import { trackUpload } from "../timing/apply-clock";
-import { screenKey } from "../form-replay";
+import { screenKey } from "../form-state/form-replay";
 import {
   currentUploadControl,
   describeUnconfirmedUploadResult,

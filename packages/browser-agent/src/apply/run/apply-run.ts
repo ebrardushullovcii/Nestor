@@ -9,23 +9,22 @@ import type {
 import { withReasoningTask, type LLMClient } from "../../agent/contracts";
 import { createApplyViewCompactionTracker } from "../conversation/view-history";
 import { createApplyTiming } from "../timing/apply-clock";
-import { createVerificationLookupTrace } from "../apply-access-trace";
-import { createApplyModelActivity } from "../model-activity";
-import { buildCanonicalProfileIdentity } from "../send-outcome-state";
-import { createPrimaryUploadObservationTracker } from "../attachment-receipt";
+import { createVerificationLookupTrace } from "./access-trace";
+import { createApplyModelActivity } from "../conversation/model-activity";
+import { buildCanonicalProfileIdentity } from "../sends/send-outcome-state";
+import { createPrimaryUploadObservationTracker } from "../attachments/attachment-receipt";
 import type { OwnBrowserAuxiliaryHandoffSnapshot } from "../tabs/own-browser-handoff";
 import type {
   EmployerAuxiliaryPrePressResult,
   EmployerAuxiliarySendSnapshot,
-} from "../employer-auxiliary-send";
+} from "../sends/employer-auxiliary-send";
 import type {
   PrimaryOutOfBandPrePress,
   PrimarySendSnapshot,
-} from "../pre-action-snapshots";
-import { createFieldWriteLedger } from "../field-write-changes";
+} from "../sends/pre-action-snapshots";
+import { createFieldWriteLedger } from "../form-state/field-write-changes";
 import { createApplyGuardState } from "../actions/execution";
-import { createQuestionOccurrences } from "../question-occurrences";
-import { createStepReceiptTracker } from "../step-receipts";
+import { createStepReceiptTracker } from "../form-state/step-receipts";
 import type {
   ApplyAgentConfig,
   ApplyAgentResult,
@@ -52,6 +51,7 @@ import type {
 import type { ReviewFormBucket } from "../tabs/review-form";
 import type { AuxiliaryTabFormState } from "../tabs/tab-form";
 import type { ApplyObservationView } from "../page/page-view";
+import { createQuestionOccurrences } from "../form-state/question-text";
 
 /** What one application was started with. */
 class ApplyRunStart {

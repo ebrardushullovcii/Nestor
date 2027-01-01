@@ -5,7 +5,7 @@ import {
 } from "@nestor/contracts";
 import { DOCUMENT_PROSE_GUIDANCE } from "@nestor/core";
 import { applicationFacts } from "../facts/application-facts";
-import { normalizeSignal } from "../control-classification";
+import { normalizeSignal } from "../page/control-classification";
 import type { ApplyAnswerSources, ApplyFormControl } from "../types";
 
 export const APPLICATION_DOCUMENT_GROUNDING =

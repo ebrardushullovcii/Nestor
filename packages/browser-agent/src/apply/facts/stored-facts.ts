@@ -1,6 +1,6 @@
-import { currentCountryTimezone } from "../current-timezone";
-import { githubUsername } from "../github-username";
-import { phoneCallingCode, phoneLocalNumber } from "../phone-answer";
+import { currentCountryTimezone } from "../answers/current-timezone";
+import { githubUsername } from "../answers/github-username";
+import { phoneCallingCode, phoneLocalNumber } from "../answers/phone-answer";
 import type { ApplyAnswer, ApplyAnswerSources } from "../types";
 import { confirmedProfile } from "./owner-facts";
 

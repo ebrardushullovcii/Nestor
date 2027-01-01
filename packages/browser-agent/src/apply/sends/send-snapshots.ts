@@ -1,6 +1,6 @@
 import { redactVerificationText } from "@nestor/core/run-trace";
 import { buildAuxiliarySendPrePressSnapshot } from "../tabs/tab-attachments";
-import { buildEmployerAuxiliaryPrePressSnapshot } from "../employer-auxiliary-send";
+import { buildEmployerAuxiliaryPrePressSnapshot } from "./employer-auxiliary-send";
 import type {
   ApplyFormControl,
   ApplyFormObservation,

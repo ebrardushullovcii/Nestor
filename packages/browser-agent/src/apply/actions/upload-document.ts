@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ApplyWriteResult } from "@nestor/contracts";
-import { inferActionKind } from "../control-classification";
-import { questionPrompt } from "../question-text";
+import { inferActionKind } from "../page/control-classification";
+import { questionPrompt } from "../form-state/question-text";
 import type {
   ApplyDocument,
   ApplyFormControl,

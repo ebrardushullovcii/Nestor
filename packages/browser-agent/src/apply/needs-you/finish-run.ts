@@ -4,7 +4,7 @@ import type {
   ApplicationAttemptQuestion,
   ApplyPersonRequest,
 } from "@nestor/contracts";
-import { validateNeedsYouQuestionLinks } from "../needs-you-finish-validation";
+import { validateNeedsYouQuestionLinks } from "./validate-finish";
 import {
   askAboutField,
   askAboutGroup,

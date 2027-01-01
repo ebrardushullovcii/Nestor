@@ -1,25 +1,25 @@
 import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import { buildAttachmentReceipt } from "./attachment-receipt";
+import { buildAttachmentReceipt } from "../attachments/attachment-receipt";
 import {
   buildLiveEmployerAuxiliaryPrePressSnapshot,
   type EmployerAuxiliaryPrePressResult,
   type EmployerAuxiliarySendSnapshot,
 } from "./employer-auxiliary-send";
-import { questionPrompt } from "./question-text";
+import { questionPrompt } from "../form-state/question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
-} from "./step-receipts";
+} from "../form-state/step-receipts";
 import type {
   ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
   ApplyPrePressSnapshot,
-} from "./types";
-import type { TrackedAttemptedAttachment } from "./attachments/tracked-attachment";
-import type { AuxiliaryTabFormState } from "./tabs/tab-form";
-import { isSameAuxiliaryApplicationRoute } from "./tabs/tab-upload-state";
+} from "../types";
+import type { TrackedAttemptedAttachment } from "../attachments/tracked-attachment";
+import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
 
 export interface PrimarySendSnapshot {
   finalUrl: string | null;

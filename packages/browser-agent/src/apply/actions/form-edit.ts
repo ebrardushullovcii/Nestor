@@ -2,7 +2,7 @@ import type { ApplyExecutionOutcome } from "./execution";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
-} from "../step-receipts";
+} from "../form-state/step-receipts";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";

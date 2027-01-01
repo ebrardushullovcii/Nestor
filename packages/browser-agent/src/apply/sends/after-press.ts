@@ -2,7 +2,8 @@ import {
   safePageUrl,
   sendEvidenceKey,
   sendEvidencePage,
-} from "../send-page-evidence";
+  formatSendRequestProblem,
+} from "./send-evidence";
 import {
   traceEvent,
   traceSafe,
@@ -15,9 +16,8 @@ import {
 import {
   compactResponseText,
   MAX_REPLAY_RESPONSE_TEXT_CHARS,
-} from "../response-text";
+} from "./response-text";
 import type { ApplyFormObservation } from "../types";
-import { formatSendRequestProblem } from "../send-request-evidence";
 import type { RecordedSendPress } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
 import {

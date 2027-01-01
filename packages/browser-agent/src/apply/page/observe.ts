@@ -1,7 +1,7 @@
 import { setObservationChars, setTimedPage } from "../timing/apply-clock";
 import { noteChallengeObservation } from "../attempts/note-challenge";
 import { noteStallObservation } from "../attempts/note-stall-input";
-import { safePageUrl } from "../send-page-evidence";
+import { safePageUrl } from "../sends/send-evidence";
 import {
   setAuxiliaryVerificationTraceOmitted,
   rememberPrivateMailboxText,
@@ -9,7 +9,7 @@ import {
   setVerificationPagePrivate,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import { normalizeObservationRoute } from "../attachment-receipt";
+import { normalizeObservationRoute } from "../attachments/attachment-receipt";
 import { evictClosedAuxiliaryTabAttachments } from "../tabs/tab-attachments";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";

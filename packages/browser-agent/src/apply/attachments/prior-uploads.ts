@@ -2,8 +2,8 @@ import {
   normalizeFormQuestionPrompt,
   normalizedPostingScopeSegments,
 } from "@nestor/contracts";
-import { screenKey } from "../form-replay";
-import { questionPrompt } from "../question-text";
+import { screenKey } from "../form-state/form-replay";
+import { questionPrompt } from "../form-state/question-text";
 import type {
   ApplyFormControl,
   ApplyFormObservation,

@@ -5,7 +5,7 @@ import {
   compactAfterPressObservations,
   compactResponseText,
   MAX_REPLAY_RESPONSE_TEXT_CHARS,
-} from "../response-text";
+} from "../sends/response-text";
 import type { ApplyAgentConfig, ApplyAnswerSources } from "../types";
 
 const MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS = 300;

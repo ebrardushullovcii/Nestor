@@ -9,7 +9,7 @@ import {
   type ApplyWriteResult,
 } from "@nestor/contracts";
 import { provideApplicationLetter } from "../documents/application-letter";
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "../form-state/question-text";
 import type {
   ApplyAnswer,
   ApplyDocument,

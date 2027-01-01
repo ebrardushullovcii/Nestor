@@ -1,6 +1,6 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
 import { fieldNamesAnotherPerson } from "./github-username";
-import type { ApplyFormControl } from "./types";
+import type { ApplyFormControl } from "../types";
 
 // ITU country calling codes, not country-of-residence evidence. Shared codes
 // (notably +1 and +7) deliberately establish no country or work permission.

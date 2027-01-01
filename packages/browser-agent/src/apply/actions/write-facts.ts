@@ -8,8 +8,8 @@ import {
   formatBoundedOptionList,
   LARGE_PICKER_OPTION_LIMIT,
   type BoundedPickerOptionsInput,
-} from "../picker-options";
-import { observedCommittedCallingCode } from "../phone-answer";
+} from "../page/picker-options";
+import { observedCommittedCallingCode } from "../answers/phone-answer";
 import type {
   ApplyFormControl,
   ApplyFormObservation,

@@ -236,7 +236,7 @@ resumes (including German), sidebar Assistant, and 3-turn Live Assistant:
   raised out-of-scope refusals from `0/2` to `2/2` (and `2/2` on LinkedIn DM
   generalization) while cutting Assistant API calls ~35%; and explicit unrecorded
   relocation/age/declaration checks plus email/cover-letter formatting rules in
-  `createApplySystemPrompt` (`packages/browser-agent/src/apply/apply-prompts.ts`)
+  `createApplySystemPrompt` (`packages/browser-agent/src/apply/prompts/apply-prompts.ts`)
   kept iframe/claims honesty and multi-paragraph apply writing at `2/2`.
 
 ## Known Debt

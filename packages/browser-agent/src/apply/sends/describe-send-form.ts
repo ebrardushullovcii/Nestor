@@ -1,11 +1,11 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
-import { questionLabel } from "../question-text";
+import { questionLabel } from "../form-state/question-text";
 import { type ApplyExecutionOutcome } from "../actions/execution";
-import { questionPrompt } from "../question-text";
+import { questionPrompt } from "../form-state/question-text";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
-} from "../step-receipts";
+} from "../form-state/step-receipts";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";

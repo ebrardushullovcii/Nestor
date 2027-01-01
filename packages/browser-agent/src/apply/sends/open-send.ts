@@ -1,5 +1,5 @@
-import { safePageUrl } from "../send-page-evidence";
-import { scopeConflictsWithPress } from "../post-verification-attachments";
+import { safePageUrl } from "./send-evidence";
+import { scopeConflictsWithPress } from "../attachments/post-verification-attachments";
 import type { ApplyFormObservation } from "../types";
 import type { PressControl } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";

@@ -9,7 +9,7 @@ import {
 import { redactVerificationText } from "@nestor/core/run-trace";
 import { reviewFieldKey } from "./form-replay";
 import { questionPrompt } from "./question-text";
-import type { ApplyFormControl, ApplyFormObservation } from "./types";
+import type { ApplyFormControl, ApplyFormObservation } from "../types";
 
 /** Navigation, search-box, and credential controls stay out of retained applicant answers. */
 export function isApplicantAnswerControl(control: ApplyFormControl): boolean {

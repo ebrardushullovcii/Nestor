@@ -1,8 +1,8 @@
 import type { CandidateProfile } from "@nestor/contracts";
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
-import { countriesIn } from "./concrete-answer-claims";
+import { countriesIn } from "./countries";
 import { fieldNamesAnotherPerson } from "./github-username";
-import type { ApplyAnswerSources, ApplyFormControl } from "./types";
+import type { ApplyAnswerSources, ApplyFormControl } from "../types";
 
 type CurrentTimezone = { country: string; zone: string; sourceId: string };
 const zonesByCountry = new Map<string, readonly string[]>();

@@ -5,10 +5,10 @@ import {
 import {
   isApplicantIdentityFieldLabel,
   isCanonicalProfileIdentityValue,
-} from "../send-outcome-state";
+} from "../sends/send-outcome-state";
 import type { ApplyAgentResult, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { safePageUrl } from "../send-page-evidence";
+import { safePageUrl } from "../sends/send-evidence";
 import { reviewLabel, missingChoiceQuestion, fieldKeyFor } from "./field-keys";
 import { reconcileAttachments } from "../attachments/run-attachments";
 import { reconcileReviewFormBucket } from "../tabs/read-review-form";

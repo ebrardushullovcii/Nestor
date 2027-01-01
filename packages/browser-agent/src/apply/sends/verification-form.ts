@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { safePageUrl } from "../send-page-evidence";
+import { safePageUrl } from "./send-evidence";
 import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import type { PressControl, RecordedSendPress } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";

@@ -1,5 +1,5 @@
-import { safePageUrl } from "../send-page-evidence";
-import { carryForwardPostVerificationAttachments } from "../post-verification-attachments";
+import { safePageUrl } from "./send-evidence";
+import { carryForwardPostVerificationAttachments } from "../attachments/post-verification-attachments";
 import type {
   ApplyFormControl,
   ApplyFormObservation,

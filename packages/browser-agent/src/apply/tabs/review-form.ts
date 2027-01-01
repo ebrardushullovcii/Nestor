@@ -2,7 +2,7 @@ import { normalizeFormQuestionPrompt } from "@nestor/contracts";
 import {
   isApplicantAnswerControl,
   isBackingChoiceControl,
-} from "../step-receipts";
+} from "../form-state/step-receipts";
 import type {
   ApplyAgentResult,
   ApplyFormControl,

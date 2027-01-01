@@ -9,7 +9,7 @@ import {
   inferQuestionKind,
   isControlAnswered,
   toAnswerControlType,
-} from "../control-classification";
+} from "./control-classification";
 import type { ApplyControlKind, ApplyFormControl } from "../types";
 
 /**

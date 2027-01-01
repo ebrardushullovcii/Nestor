@@ -3,7 +3,7 @@ import {
   normalizeProofEntityName,
 } from "@nestor/contracts";
 import { candidateZoneOffsets } from "../../shared-eligibility";
-import { phoneCallingCode, phoneLocalNumber } from "../phone-answer";
+import { phoneCallingCode, phoneLocalNumber } from "../answers/phone-answer";
 import { workEligibilityForModel } from "../../search/shared/person-eligibility";
 import type { ApplyAnswerSources } from "../types";
 

@@ -1,4 +1,4 @@
-import type { ApplyFormControl } from "./types";
+import type { ApplyFormControl } from "../types";
 
 // GitHub's own pages, not accounts: github.com/orgs/… names no person.
 const RESERVED = new Set([

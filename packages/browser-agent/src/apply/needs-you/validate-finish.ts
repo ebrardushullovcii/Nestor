@@ -4,7 +4,7 @@ import {
   type ApplicationAttemptQuestion,
   type NeedsYouTask,
 } from "@nestor/contracts";
-import type { ApplyAgentConfig } from "./types";
+import type { ApplyAgentConfig } from "../types";
 
 interface NeedsYouAnswerFormat {
   input: NeedsYouTask["input"];

@@ -7,9 +7,9 @@ export {
   type FormReplayAttachment,
   type FormReplayPreparedLiveness,
   type FormReplayPreparedSnapshot,
-} from "./form-replay";
+} from "./form-state/form-replay";
 
-export { explicitApplicationCountry } from "./concrete-answer-claims";
+export { explicitApplicationCountry } from "./answers/countries";
 export {
   APPLY_TOOL_NAMES,
   getApplyToolDefinitions,
@@ -34,7 +34,7 @@ export {
   inferActionKind,
   inferQuestionKind,
   isControlAnswered,
-} from "./control-classification";
+} from "./page/control-classification";
 
 export {
   APPLICATION_DOCUMENT_GROUNDING,
@@ -61,7 +61,7 @@ export {
 } from "./actions/execution";
 
 export { executeApplyProposal } from "./actions/execute-proposal";
-export { questionPrompt } from "./question-text";
+export { questionPrompt } from "./form-state/question-text";
 export {
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
@@ -76,7 +76,7 @@ export {
   completeTaskLocalSignIn,
   selectObservedSignInAction,
   type TaskLocalCredentialReference,
-} from "./task-local-credentials";
+} from "./tools/task-local-credentials";
 
 export type {
   ApplyActionKind,
@@ -110,7 +110,7 @@ export type {
 
 export { applicationFacts } from "./facts/application-facts";
 export { isSameEmployer } from "./facts/history-records";
-export { requiresSavedNationalityAnswer } from "./person-nationality";
+export { requiresSavedNationalityAnswer } from "./answers/countries";
 
 export {
   compactAfterPressObservations,
@@ -119,4 +119,4 @@ export {
   MAX_LIVE_RESPONSE_TEXT_CHARS,
   MAX_REPLAY_RESPONSE_TEXT_CHARS,
   summarizeHtmlResponse,
-} from "./response-text";
+} from "./sends/response-text";
