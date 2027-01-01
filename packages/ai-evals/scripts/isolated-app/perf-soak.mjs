@@ -168,6 +168,7 @@ export async function measureSoak({
       const from = turns.length * APPLY_PER_TURN;
       const ids = seeded.applyIds.slice(from, from + APPLY_PER_TURN);
       const turnAt = Date.now();
+      const stallsBefore = (await readMainStalls(app)).length;
       const problems = [];
       await page
         .evaluate(startTurn[kind])
@@ -212,7 +213,7 @@ export async function measureSoak({
       // Work just done; the garbage collector gets a moment before the figure.
       await page.waitForTimeout(15_000);
       const during = samples.filter((s) => s.at >= turnAt);
-      const stalls = (await readMainStalls(app)).filter((s) => s.at >= turnAt);
+      const stalls = (await readMainStalls(app)).slice(stallsBefore);
       const turn = {
         turn: turns.length + 1,
         kind,
