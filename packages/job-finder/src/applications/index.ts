@@ -17,17 +17,17 @@ export {
 export {
   reopenConfirmedSend,
   REOPENED_FOR_CHECK_REASON,
-} from "./reopen-confirmed-send";
+} from "./page-handoffs/reopen-confirmed-send";
 export {
   ALREADY_RECORDED_SIBLING_SUMMARY,
   personReportSiblingSummary,
   personSendReportSummary,
-} from "./person-send-report";
+} from "./send-records/person-send-report";
 export {
   listUnsettledApplicationSends,
   readPartitionedApplicationSends,
   settleAllUnsettledApplicationSends,
-} from "./uncertain-send-settlement";
+} from "./receipts/uncertain-send-settlement";
 export {
   buildPreparedApplicationSnapshot,
   buildPreparedSnapshotSendInstruction,

@@ -241,3 +241,8 @@ export const BROWSER_AGENT_AREAS = {
   apply: ["agent", "page", "page-tools", "site-profile"],
   replies: ["agent", "page", "page-tools"],
 };
+
+/** Smaller folders within the package behind the screens. */
+export const JOB_FINDER_CORE_PARTS = {
+  "applications": ["page-handoffs","preparation","queue","receipts","run","send-records"],
+};

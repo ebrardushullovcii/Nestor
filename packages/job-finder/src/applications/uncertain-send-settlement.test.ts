@@ -28,8 +28,8 @@ import {
   createApplicationService,
   createApplyHistoryReader,
 } from "./application-service";
-import { settleAllUnsettledApplicationSends } from "./uncertain-send-settlement";
-import { reopenConfirmedSend } from "./reopen-confirmed-send";
+import { settleAllUnsettledApplicationSends } from "./receipts/uncertain-send-settlement";
+import { reopenConfirmedSend } from "./page-handoffs/reopen-confirmed-send";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {

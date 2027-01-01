@@ -244,7 +244,7 @@
   "packages/db/src/job-store/sends/pacing-and-quota.ts": {"exports": ["MAX_SITE_QUOTA_COOLDOWN_HOURS"]},
   "packages/db/src/job-store/status/shortlist-status.ts": {"exports": ["APPLICATION_AWAITS_AI", "HAS_READY_RESUME"], "duplicates": ["HAS_READY_RESUME+HAS_WRITTEN_READY_RESUME"]},
   "packages/job-finder/src/applications/application-service.ts": {"exports": ["PERSON_SEND_INSTRUCTION"]},
-  "packages/job-finder/src/applications/facts-recheck.ts": {"types": ["FactsRecheckReview"]},
+  "packages/job-finder/src/applications/preparation/facts-recheck.ts": {"types": ["FactsRecheckReview"]},
   "packages/job-finder/src/applying/verified-upload-receipts.ts": {"exports": ["originOfUrl"]},
   "packages/job-finder/src/assistant/action-inventory.ts": {"types": ["ActionCoverage", "ActionInventoryEntry"]},
   "packages/job-finder/src/shared/change-diff.ts": {"exports": ["deepEqual"], "types": ["ChangeEntry"]},
