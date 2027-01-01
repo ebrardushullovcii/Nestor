@@ -5,15 +5,17 @@ import type { ApplicationStore } from "@nestor/db/applications";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import { accessEntryUrl } from "./application-handoff-entry";
-import { findPriorApplicationPage } from "./application-page-search";
+
 import { resumeApplicationAccessPage } from "./application-page-return";
 import { checkPreparedApplicationPage } from "./prepared-page-probe";
 import { transferPriorApplicationPage } from "./application-page-transfer";
-import { findOlderApplicationPageAfterTransfer } from "./application-older-page";
+
 import { recoverPriorApplicationPage } from "./application-page-recovery";
 import { recordApplicationPageTransfer } from "./application-page-transfer-result";
 import type { loadApplicationRunResume } from "../preparation/application-run-resume";
 import type { loadApplicationRunSettings } from "../admission/application-run-settings";
+import { applicationIdentity } from "../application-identity";
+import type { verifyApplicationPreparedResume } from "../preparation/prepared-resume-verification";
 
 type ContinueApplicationPageInput = {
   previous: NonNullable<
@@ -206,4 +208,67 @@ export async function continueApplicationPage(
     keptPage: page.keptPage,
     preparedSnapshotProbe,
   };
+}
+
+export async function findOlderApplicationPageAfterTransfer(state: {
+  sourceAttempt: number;
+  browser: BrowserSessionRuntime;
+  row: ApplicationRow;
+  current: (row: ApplicationRow) => boolean;
+  signal: AbortSignal;
+}) {
+  const { sourceAttempt, browser, row, current, signal } = state;
+
+  let remaining: number | null = null;
+  for (let attempt = sourceAttempt - 1; attempt >= 1; attempt -= 1) {
+    const live = await browser.hasApplicationPageBinding!(
+      "target_site",
+      applicationIdentity(row.id, attempt).resultId,
+    );
+    if (!current(row) || signal.aborted) return;
+    if (live) {
+      remaining = attempt;
+      break;
+    }
+  }
+  return { remaining };
+}
+
+export async function findPriorApplicationPage(state: {
+  browser: BrowserSessionRuntime;
+  row: ApplicationRow;
+  current: (row: ApplicationRow) => boolean;
+  signal: AbortSignal;
+  previous: NonNullable<
+    Awaited<ReturnType<typeof verifyApplicationPreparedResume>>
+  >["previous"];
+}) {
+  const { browser, row, current, signal, previous } = state;
+
+  let sourceAttempt: number | null = null;
+  if (browser.hasApplicationPageBinding) {
+    for (let attempt = row.attempt - 1; attempt >= 1; attempt -= 1) {
+      if (
+        await browser.hasApplicationPageBinding(
+          "target_site",
+          applicationIdentity(row.id, attempt).resultId,
+        )
+      ) {
+        sourceAttempt = attempt;
+        break;
+      }
+      if (!current(row) || signal.aborted) return;
+    }
+  } else if (
+    row.attempt > 1 &&
+    (!previous ||
+      !["failed", "unsupported", "submitted"].includes(
+        previous.execution.state,
+      ))
+  ) {
+    // Non-native runtimes predating the binding query retain their old transfer path.
+    sourceAttempt = previous?.attempt ?? row.attempt - 1;
+  }
+  if (!current(row) || signal.aborted) return;
+  return { sourceAttempt };
 }

@@ -7,7 +7,7 @@ import {
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { REOPENED_FOR_CHECK_REASON } from "../page-handoffs/reopen-confirmed-send";
 import type { ApplicationServiceDeps } from "../admission/application-service-deps";
-import { UNCERTAIN_SEND_CHECK_INSTRUCTION } from "./application-receipt-instructions";
+
 import { instructionsFor } from "../admission/application-site-instructions";
 import type { readReceiptCheckObservations } from "./application-receipt-handoff";
 import type { readReceiptCheckHistory } from "./receipt-check-history";
@@ -167,3 +167,11 @@ export async function readReceiptCheckInstructions(
   }
   return { accountSite, instructions };
 }
+
+/**
+ * Instructions for a verification-only AI check on an uncertain send (ADR 0079).
+ * The model inspects the employer page/portal and signed-in mailbox (e.g. Gmail
+ * in a second tab) and settles the existing sendCallId without re-submitting.
+ */
+export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
+  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Check the retained application page if open and the employer's portal or applied list. If that leaves delivery unclear, check for this posting in the person's signed-in mailbox in a separate tab (Gmail at https://mail.google.com/mail/u/0/). Call record_send_investigation on each source before leaving it. Use inconclusive when a page loads but delivery status is unclear, unavailable only when you cannot access the source. Never record mailbox queries, subjects, message text or verification codes. Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. A status that only says the application is scheduled or will be sent later means delivery was still pending when it was recorded; it confirms nothing until the site's applied list or a message shows this posting was sent or received, and an application the person or site undid or withdrew was not sent. A scheduled interview, assessment or review for this role, or a reply about it, shows the employer received the application. Finish with a concise summary of what you found.";
