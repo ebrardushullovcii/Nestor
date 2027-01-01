@@ -12,18 +12,17 @@ import type { ApplyPageHands } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
 import { auxiliaryTab, isTrackedFormPage } from "../tabs/helper-tabs";
-import { observe } from "../page/observe";
+import { observe, readPage } from "../page/observe";
 import { describeView } from "../page/describe-view";
 import { saveProgress } from "../page/save-progress";
-import { readPage } from "../page/read-page";
 import { createPageActionTools } from "./page-action-tools";
-import { createFillFieldsTool } from "./fill-fields-tool";
 import {
   createListDocumentsTool,
   createWriteDocumentTool,
 } from "./document-tools";
 import { createSendInvestigationTool } from "./send-investigation-tool";
 import { createSendOutcomeTool } from "./send-outcome-tool";
+import { createFillFieldsTool } from "../fill-fields/fill-fields";
 
 /** Every tool the model has while it applies, in the order it sees them. */
 export function createApplyTools(

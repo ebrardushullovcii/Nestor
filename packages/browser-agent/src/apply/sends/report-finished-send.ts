@@ -4,13 +4,13 @@ import type { EmployerAuxiliaryPrePressResult } from "../employer-auxiliary-send
 import type { PrimaryOutOfBandPrePress } from "../pre-action-snapshots";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { note } from "../run/notes";
 import { verificationFormForReport } from "./verification-form";
 import { ledgerIdFor } from "./open-send";
 import { settleSendWatch } from "./late-requests";
 import { updateSendOutcome } from "./update-outcome";
 import { safeSendReportPageUrl } from "./report-page";
 import { canBindAuxiliarySnapshotToSend } from "./pre-press-snapshots";
+import { note } from "../run/run-records";
 
 export async function reportFinishedSend(
   run: ApplyRun,

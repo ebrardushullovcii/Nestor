@@ -3,9 +3,9 @@ import type { ApplicationAfterPressObservation } from "@nestor/contracts";
 import type { ApplyExecutionOutcome } from "../policy-executor";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { saveAfterPress } from "../sends/after-press";
+import { saveAfterPress } from "./after-press";
 import { describeView } from "../page/describe-view";
-import { readPage } from "../page/read-page";
+import { readPage } from "../page/observe";
 
 /** Press again for a send that is still open, such as a second confirmation. */
 export async function continueOpenSend(

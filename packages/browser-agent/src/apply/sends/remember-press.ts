@@ -22,7 +22,7 @@ import {
   isTrackedFormPage,
 } from "../tabs/helper-tabs";
 import { currentScreenResets } from "../attachments/run-attachments";
-import { updateSendOutcome } from "../sends/update-outcome";
+import { updateSendOutcome } from "./update-outcome";
 
 /** Keep what was sent, on which page and with what result. */
 export function rememberPress(

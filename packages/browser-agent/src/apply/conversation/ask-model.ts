@@ -1,9 +1,9 @@
 import type { AgentLoopModel } from "@nestor/agent-runtime";
-import { refreshAnswers } from "../needs-you/refresh-answers";
 import type { ApplyConversation } from "./apply-conversation";
 import {
   noteSavedAnswerChanges,
   restartAnswerUpdates,
+  refreshAnswers,
 } from "./saved-answer-updates";
 
 /** One turn of the model, with the saved-answer changes since the last one. */

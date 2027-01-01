@@ -8,7 +8,8 @@ import { describeBrowserError } from "@nestor/contracts";
 import type { ApplyAgentResult } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { auxiliaryTab } from "../tabs/helper-tabs";
-import { readPage } from "../page/read-page";
+
+import { readPage } from "../page/observe";
 
 /** The mailed code is now the person's step. */
 export function traceVerificationHandoff(

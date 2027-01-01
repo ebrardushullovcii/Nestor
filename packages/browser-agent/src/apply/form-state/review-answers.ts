@@ -6,8 +6,12 @@ import {
   isApplicantIdentityFieldLabel,
   isCanonicalProfileIdentityValue,
 } from "../send-outcome-state";
-import type { ApplyAgentResult } from "../types";
+import type { ApplyAgentResult, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
+import { safePageUrl } from "../send-page-evidence";
+import { reconcileReviewFormBucket } from "../auxiliary-tab-handoff";
+import { reviewLabel, missingChoiceQuestion, fieldKeyFor } from "./field-keys";
+import { reconcileAttachments } from "../attachments/run-attachments";
 
 export function isPrivateReviewValue(
   run: ApplyRun,
@@ -38,4 +42,23 @@ export function safeReviewFilled(run: ApplyRun): ApplyAgentResult["filled"] {
   return [...run.reviewFilled.values()].filter((entry) =>
     isSafeReviewEntry(run, entry),
   );
+}
+
+export function reconcileReview(
+  run: ApplyRun,
+  next: ApplyFormObservation,
+  options?: { forNewSend?: boolean },
+) {
+  reconcileAttachments(run, next, options);
+  reconcileReviewFormBucket({
+    bucket: run.primaryBucket,
+    next,
+    sendingForm: run.sendingForm,
+    fieldKeyFor: (...args) => fieldKeyFor(run, ...args),
+    reviewLabel: (...args) => reviewLabel(run, ...args),
+    missingChoiceQuestion: (...args) => missingChoiceQuestion(run, ...args),
+    isPrivateReviewValue: (...args) => isPrivateReviewValue(run, ...args),
+    safePageUrl,
+    nowIso: () => run.now().toISOString(),
+  });
 }

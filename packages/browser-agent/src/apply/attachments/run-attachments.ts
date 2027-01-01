@@ -21,6 +21,8 @@ import {
   verificationControl,
   observedVerificationForm,
 } from "../sends/verification-form";
+import { serializeApplicationData } from "../application-facts";
+import { isCoverLetterControl } from "../cover-letter";
 
 export function seedRetainedAttachments(
   run: ApplyRun,
@@ -221,4 +223,23 @@ export function currentScreenResets(run: ApplyRun) {
   return currentScreen
     ? run.uploadResets.filter((reset) => reset.screen === currentScreen)
     : run.uploadResets;
+}
+
+export function describeDocuments(run: ApplyRun) {
+  return serializeApplicationData(
+    run.documentCatalog.map(({ id, label, fileName, mimeType, kind }) => ({
+      id,
+      label,
+      fileName,
+      mimeType,
+      kind,
+    })),
+  );
+}
+
+export function isApplicationLetterOrStatement(
+  run: ApplyRun,
+  control: ApplyFormObservation["controls"][number],
+) {
+  return isCoverLetterControl(control);
 }

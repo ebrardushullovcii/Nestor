@@ -5,13 +5,13 @@ import { createKeyboardTools } from "../../keyboard-tools";
 import { getApplyToolDefinitions, parseApplyProposal } from "../apply-tools";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { storeContextPart } from "../run/notes";
 import { recordInteractionWrites } from "../form-state/record-writes";
 import { tabScreenKey, isTrackedFormPage } from "../tabs/helper-tabs";
 import { capturePreActionSnapshot } from "../sends/pre-press-snapshots";
 import { describeView } from "../page/describe-view";
-import { readPage } from "../page/read-page";
 import { runProposal } from "../actions/run-proposal";
+import { storeContextPart } from "../run/run-records";
+import { readPage } from "../page/observe";
 
 /** The tools that read and change the page, one step at a time. */
 export function createPageActionTools(

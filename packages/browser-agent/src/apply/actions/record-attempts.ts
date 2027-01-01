@@ -5,12 +5,12 @@ import { type ApplyExecutionOutcome, questionPrompt } from "../policy-executor";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { UploadAttemptRecord } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
-import { note } from "../run/notes";
 import {
   auxiliaryTab,
   tabScreenKey,
   isTrackedFormPage,
 } from "../tabs/helper-tabs";
+import { note } from "../run/run-records";
 
 /** A send the page refused counts towards the same-screen attempts. */
 export function noteRefusedSubmit(

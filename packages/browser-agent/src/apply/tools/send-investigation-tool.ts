@@ -9,8 +9,8 @@ import {
 } from "@nestor/contracts";
 import type { ApplyRun } from "../run/apply-run";
 import { auxiliaryTab, isTrackedEmployerAuxTab } from "../tabs/helper-tabs";
-import { saveInvestigation } from "../sends/investigation";
 import { saveProgress } from "../page/save-progress";
+import { saveInvestigation } from "../sends/report-page";
 
 /** Where the model looked to find out what became of a send. */
 export function createSendInvestigationTool(run: ApplyRun): AgentLoopTool {

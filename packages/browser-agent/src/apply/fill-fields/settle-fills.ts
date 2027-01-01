@@ -1,6 +1,5 @@
 import { controlValueFingerprint } from "../form-facts";
 import { recordAgentControlWrite } from "../form-state/record-writes";
-import { readPage } from "../page/read-page";
 import { saveProgress } from "../page/save-progress";
 import {
   isTrackedEmployerAuxTab,
@@ -13,6 +12,7 @@ import {
   type FillBatch,
   type PendingFill,
 } from "./fill-batch";
+import { readPage } from "../page/observe";
 
 const isReadable = (readability: ApplyFormControl["valueReadability"]) =>
   readability !== "opaque" && readability !== "unreadable";

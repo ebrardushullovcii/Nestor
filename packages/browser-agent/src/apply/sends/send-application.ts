@@ -12,7 +12,6 @@ import type {
   ApplyProposal,
 } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { note } from "../run/notes";
 import { safeReviewFilled } from "../form-state/review-answers";
 import { fieldKeyFor } from "../form-state/field-keys";
 import {
@@ -26,12 +25,11 @@ import {
   pressControls,
   isSameForm,
   verificationControl,
-} from "../sends/verification-form";
-import { openSendForPress } from "../sends/open-send";
-import { saveAfterPress } from "../sends/after-press";
-import { settleSendWatch, watchSend } from "../sends/late-requests";
+} from "./verification-form";
+import { openSendForPress } from "./open-send";
+import { saveAfterPress } from "./after-press";
+import { settleSendWatch, watchSend } from "./late-requests";
 import { describeView } from "../page/describe-view";
-import { readPage } from "../page/read-page";
 import { continueOpenSend } from "./continue-open-send";
 import { settleFormBeforeSend, carryVerifiedAttachments } from "./settle-form";
 import { describeSendForm } from "./describe-send-form";
@@ -42,6 +40,8 @@ import {
   tracePress,
   recordSubmitAttempt,
 } from "./remember-press";
+import { note } from "../run/run-records";
+import { readPage } from "../page/observe";
 
 /** Press the send control the model chose, and record what the press did. */
 export async function sendApplication(

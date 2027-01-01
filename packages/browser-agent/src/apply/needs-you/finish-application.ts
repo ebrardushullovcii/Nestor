@@ -11,7 +11,6 @@ import type { PrimaryOutOfBandPrePress } from "../pre-action-snapshots";
 import { executeApplyProposal } from "../policy-executor";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { storeContextPart } from "../run/notes";
 import { isSafeReviewEntry } from "../form-state/review-answers";
 import {
   auxiliaryTab,
@@ -25,9 +24,10 @@ import {
 } from "../sends/pre-press-snapshots";
 import { reportFinishedSend } from "../sends/report-finished-send";
 import { saveProgress } from "../page/save-progress";
-import { readPage } from "../page/read-page";
 import { readHandedOptions } from "./handed-controls";
 import { finish } from "./finish-run";
+import { storeContextPart } from "../run/run-records";
+import { readPage } from "../page/observe";
 
 /** The model says it is done: record what it reports, close helper tabs and end the run. */
 export async function finishApplication(

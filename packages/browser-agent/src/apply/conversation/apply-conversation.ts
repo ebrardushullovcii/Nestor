@@ -3,12 +3,11 @@ import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { accountDraftFacts } from "../../account-credential-tool";
 import { signInSessionFacts } from "../../tab-tools";
 import { createApplySharedGuidance } from "../apply-prompts";
-import { refreshAnswers } from "../needs-you/refresh-answers";
 import type { ApplyRun } from "../run/apply-run";
 import { countPriorOriginFailedSends } from "../send-request-evidence";
 import type { ApplyPageHands } from "../types";
 import { buildTurnFacts, type TurnFacts } from "./turn-facts";
-import { savedAnswerRecords } from "./saved-answer-updates";
+import { savedAnswerRecords, refreshAnswers } from "./saved-answer-updates";
 
 type ReadHistory = NonNullable<ApplyRun["config"]["readApplicationHistory"]>;
 export type HistorySnapshot = Awaited<ReturnType<ReadHistory>> | undefined;

@@ -7,7 +7,6 @@ import {
 } from "../attachment-retention";
 import { evictAuxiliaryTabAttachments } from "../auxiliary-tab-attachments";
 import type { ApplyRun } from "../run/apply-run";
-import { reconcileReview } from "../form-state/reconcile-review";
 import { auxiliaryTab } from "../tabs/helper-tabs";
 import { reconcileAttachments } from "../attachments/run-attachments";
 import {
@@ -15,6 +14,7 @@ import {
   restoreVerificationPress,
 } from "./verification-form";
 import { saveProgress } from "../page/save-progress";
+import { reconcileReview } from "../form-state/review-answers";
 
 export function updateSendOutcome(
   run: ApplyRun,

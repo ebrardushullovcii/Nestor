@@ -20,8 +20,10 @@ import {
 } from "../auxiliary-tab-handoff";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { isPrivateReviewValue } from "../form-state/review-answers";
-import { reconcileReview } from "../form-state/reconcile-review";
+import {
+  isPrivateReviewValue,
+  reconcileReview,
+} from "../form-state/review-answers";
 import {
   reviewLabel,
   missingChoiceQuestion,
@@ -48,6 +50,7 @@ import {
 } from "../sends/verification-form";
 import { saveOpenSendPages } from "../sends/after-press";
 import { updateSendOutcome } from "../sends/update-outcome";
+import { saveProgress } from "./save-progress";
 
 export function observe(
   run: ApplyRun,
@@ -251,4 +254,11 @@ export function observe(
   run.timingRecord.setPage(next);
   // The press itself records the read right after it (afterSend).
   if (!afterSend) saveOpenSendPages(run, next);
+}
+
+export async function readPage(run: ApplyRun, afterSend?: string) {
+  const next = await run.config.hands.observe();
+  observe(run, next, afterSend);
+  saveProgress(run, next);
+  return next;
 }

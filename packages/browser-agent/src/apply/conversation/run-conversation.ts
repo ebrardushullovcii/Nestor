@@ -5,12 +5,9 @@ import {
   createApplyTaskPrompt,
 } from "../apply-prompts";
 import { APPLY_SUPERSEDED_CONTENT_BATCH_CHARS } from "../apply-view-compaction";
-import { describeDocuments } from "../documents/describe-documents";
 import { applicationResumeFactsMessage } from "../model-facts";
 import { describeView } from "../page/describe-view";
-import { readPage } from "../page/read-page";
 import type { ApplyRun } from "../run/apply-run";
-import { APPLY_MODEL_IDLE_TIMEOUT_MS } from "../run/idle-limit";
 import {
   openApplyConversation,
   type ApplyConversation,
@@ -19,6 +16,9 @@ import {
 import { createApplyModel } from "./ask-model";
 import { refreshTurnFacts, restoreAfterCompaction } from "./refresh-facts";
 import { runApplyTool } from "./run-tool";
+import { APPLY_MODEL_IDLE_TIMEOUT_MS } from "../run/run-config";
+import { readPage } from "../page/observe";
+import { describeDocuments } from "../attachments/run-attachments";
 
 function describeIdle(ms: number): string {
   const minutes = ms / 60_000;

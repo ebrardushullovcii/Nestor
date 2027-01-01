@@ -2,10 +2,10 @@ import { traceEvent, traceSafe } from "@nestor/core/run-trace";
 import { ModelTurnTimeoutError, runModelTurn } from "@nestor/agent-runtime";
 import { describeBrowserError } from "@nestor/contracts";
 import type { ApplyRun } from "./apply-run";
-import { APPLY_MODEL_IDLE_TIMEOUT_MS } from "./idle-limit";
 import { currentScreenResets } from "../attachments/run-attachments";
 import { saveLateSendRequestsSafely } from "../sends/late-requests";
 import { sendOutcomeBuckets } from "../sends/send-facts";
+import { APPLY_MODEL_IDLE_TIMEOUT_MS } from "./run-config";
 
 /** A stopped run still leaves its outcome in the trace. */
 export function traceInterruptedRun(run: ApplyRun) {

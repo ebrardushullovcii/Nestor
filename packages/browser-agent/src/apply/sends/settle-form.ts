@@ -11,8 +11,10 @@ import type {
   ApplyAttachedDocument,
 } from "../types";
 import type { ApplyRun } from "../run/apply-run";
-import { isPrivateReviewValue } from "../form-state/review-answers";
-import { reconcileReview } from "../form-state/reconcile-review";
+import {
+  isPrivateReviewValue,
+  reconcileReview,
+} from "../form-state/review-answers";
 import {
   reviewLabel,
   missingChoiceQuestion,

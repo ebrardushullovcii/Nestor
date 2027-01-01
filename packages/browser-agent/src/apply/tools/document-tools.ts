@@ -5,11 +5,11 @@ import {
   letterFormControl,
 } from "../policy-executor";
 import type { ApplyRun } from "../run/apply-run";
-import { note } from "../run/notes";
+import { note } from "../run/run-records";
 import {
   describeDocuments,
   isApplicationLetterOrStatement,
-} from "../documents/describe-documents";
+} from "../attachments/run-attachments";
 
 /** The files this application can attach. */
 export function createListDocumentsTool(run: ApplyRun): AgentLoopTool {

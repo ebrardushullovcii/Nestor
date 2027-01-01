@@ -8,8 +8,6 @@ import type {
   DeferredFillRecord,
 } from "../run/run-records";
 import type { ApplyRun } from "../run/apply-run";
-import { readLatestSelectResult } from "../run/field-action";
-import { storeContextPart } from "../run/notes";
 import {
   recordAgentControlWrite,
   recordInteractionWrites,
@@ -22,10 +20,9 @@ import {
 import { openSendForPress } from "../sends/open-send";
 import { saveAfterPress } from "../sends/after-press";
 import { capturePreActionSnapshot } from "../sends/pre-press-snapshots";
-import { observe } from "../page/observe";
+import { observe, readPage } from "../page/observe";
 import { describeView } from "../page/describe-view";
 import { saveProgress } from "../page/save-progress";
-import { readPage } from "../page/read-page";
 import { readHandedOptions } from "../needs-you/handed-controls";
 import { finish } from "../needs-you/finish-run";
 import { finishApplication } from "../needs-you/finish-application";
@@ -40,7 +37,9 @@ import {
   recordClickAttempt,
   recordOtherAttempt,
 } from "./record-attempts";
-import { sendApplication } from "../sending/send-application";
+import { sendApplication } from "../sends/send-application";
+import { readLatestSelectResult } from "../run/run-config";
+import { storeContextPart } from "../run/run-records";
 
 export async function runProposal(
   run: ApplyRun,

@@ -1,13 +1,19 @@
-import type { AgentLoopToolOutcome } from "@nestor/agent-runtime";
+import type {
+  AgentLoopToolOutcome,
+  AgentLoopTool,
+} from "@nestor/agent-runtime";
 import { finish } from "../needs-you/finish-run";
 import {
   describeBatch,
   finishNotHonored,
   nameEntries,
-  type FillBatch,
+  FillBatch,
 } from "./fill-batch";
 import { fillEntry } from "./fill-entry";
 import { settlePendingFills } from "./settle-fills";
+import { randomUUID } from "node:crypto";
+import { fillFieldsDefinition, parseFillFields } from "../apply-tools";
+import type { ApplyRun } from "../run/apply-run";
 
 /** Runs the entries in order, then says how the page took them. */
 export async function fillFields(
@@ -78,4 +84,23 @@ function newValidationErrors({ run, plannedPage }: FillBatch) {
         `${control.ref} ${control.label.trim() || "(no label)"}: ${control.validationMessage.trim() || "invalid"}`,
     ),
   ];
+}
+
+/** Several answers in one step, with an optional Continue or finish at the end. */
+export function createFillFieldsTool(
+  run: ApplyRun,
+  modelCallIds: Map<string, string[]>,
+): AgentLoopTool {
+  return {
+    definition: fillFieldsDefinition(run.input.earlierQuestionAnswers),
+    execute: async (raw, context) =>
+      run.modelActivity.run(context, async () => {
+        const parsed = parseFillFields(raw);
+        if (!parsed.ok)
+          return { kind: "ok", status: "failed", content: parsed.error };
+        const callId =
+          modelCallIds.get(`fill_fields|${raw}`)?.shift() ?? randomUUID();
+        return fillFields(new FillBatch(run, parsed, callId, context));
+      }),
+  };
 }

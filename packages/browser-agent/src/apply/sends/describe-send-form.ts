@@ -9,7 +9,7 @@ import {
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { fieldKeyFor } from "../form-state/field-keys";
-import { pressControls } from "../sends/verification-form";
+import { pressControls } from "./verification-form";
 
 /** Which remembered fields belong to the form this control sends, and which sit in another form or on another site. */
 export function describeSendForm(

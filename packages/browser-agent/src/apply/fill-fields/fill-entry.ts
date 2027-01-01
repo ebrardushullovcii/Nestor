@@ -6,8 +6,6 @@ import {
   isObservedUploadRejection,
   isPendingUpload,
 } from "../attachments/run-attachments";
-import { readPage } from "../page/read-page";
-import { note } from "../run/notes";
 import type {
   DeferredFillRecord,
   UploadAttemptRecord,
@@ -26,6 +24,8 @@ import {
 } from "./fill-batch";
 import { findRedrawnField } from "./redrawn-field";
 import { settlePendingFills } from "./settle-fills";
+import { note } from "../run/run-records";
+import { readPage } from "../page/observe";
 
 /** One entry of the batch. An answer here ends the batch. */
 export async function fillEntry(

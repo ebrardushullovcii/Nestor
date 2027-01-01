@@ -5,7 +5,7 @@ import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { safeReviewFilled } from "../form-state/review-answers";
 import { auxiliaryTab, parseHttpUrl } from "../tabs/helper-tabs";
-import { saveInvestigation } from "../sends/investigation";
+import { saveInvestigation } from "../sends/report-page";
 
 export function saveProgress(
   run: ApplyRun,
