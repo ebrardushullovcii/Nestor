@@ -218,6 +218,13 @@ export const DOGFOOD_INVARIANTS = Object.freeze([
       "An application with several sends numbers them (Send N of M) in the order they were made",
   },
   {
+    id: "gate_b_board_drag_to_empty_stage",
+    bugRef: "#797",
+    gate: "B",
+    title:
+      "A card dragged onto a folded, empty stage of the Applications board moves there",
+  },
+  {
     id: "gate_b_transition_stability",
     bugRef: "post-install:#4/#5",
     gate: "B",
@@ -6598,6 +6605,106 @@ export function evaluateSendNumbering(entries = []) {
 }
 
 /**
+ * Outcome of `gate_b_board_drag_to_empty_stage`: the Applications board folds
+ * stages with no applications into one strip, and a card dropped on one of
+ * them moves there. `drag` is what the run did: the card, the folded stage it
+ * was dropped on, where the card was shown after (`shownIn`), the stage the
+ * app saved (`savedAs`) and whether it was put back (`restored`).
+ */
+export function evaluateBoardDragOutcome({ drag = null, isSyntheticSeed = true } = {}) {
+  if (!drag?.target) {
+    return {
+      status: isSyntheticSeed ? "FAIL" : "UNEXERCISED",
+      required: isSyntheticSeed,
+      failures: isSyntheticSeed ? ["applications:no_card_and_folded_stage"] : [],
+      detail: `The board had no card to drag to a folded stage${drag?.reason ? `: ${drag.reason}` : ""}`,
+    };
+  }
+  const failures = [
+    ...(drag.shownIn === drag.target ? [] : ["applications:dropped_card_not_shown"]),
+    ...(drag.savedAs === drag.target ? [] : ["applications:dropped_card_not_saved"]),
+    ...(drag.restored ? [] : ["applications:dropped_card_not_put_back"]),
+  ];
+  return {
+    status: failures.length ? "FAIL" : "PASS",
+    required: true,
+    failures,
+    detail: failures.length
+      ? `FAIL: card ${drag.cardId} dropped on ${drag.target}, shown in ${drag.shownIn ?? "no stage"}, saved as ${drag.savedAs ?? "nothing"} (${failures.join(", ")})`
+      : `Card ${drag.cardId} dragged from ${drag.source} to the folded ${drag.target} stage was there in ${drag.ms} ms`,
+  };
+}
+
+/**
+ * Drags one card onto a folded, empty stage of the Applications board with
+ * the mouse, then puts it back. The list is filtered to that one role first,
+ * so every other stage is empty and folded.
+ */
+async function dragCardToEmptyStage(page) {
+  const card = await page.evaluate(async () => {
+    const { rows } = await window.nestor.tracker.run("list_applications", {
+      statuses: ["applied", "replied", "interview"],
+      limit: 200,
+    });
+    const titles = rows.map((row) => row.title);
+    const row = rows.find(
+      ({ title }) => titles.filter((other) => other.includes(title)).length === 1,
+    );
+    return row ? { id: row.id, title: row.title, status: row.status } : null;
+  });
+  if (!card) return { reason: "no sent application with a title of its own" };
+  const view = (label) =>
+    page
+      .locator('main button:visible, main [role="tab"]:visible')
+      .filter({ hasText: label })
+      .first();
+  const filter = page.getByLabel("Find an application").first();
+  const savedStatus = () =>
+    page.evaluate(
+      async (id) =>
+        (
+          await window.nestor.tracker.run("list_applications", { limit: 200, statuses: [] })
+        ).rows.find((row) => row.id === id)?.status ?? null,
+      card.id,
+    );
+  await view(/^Board$/i).click({ timeout: 5_000 });
+  await waitForUiSettled(page, { frames: 2 });
+  await filter.fill(card.title);
+  const target = card.status === "interview" ? "offer" : "interview";
+  const cardOnBoard = page.locator(`[data-board-card-id="${card.id}"]:visible`).first();
+  const folded = page
+    .locator(`[data-board-empty-stages] [data-board-stage="${target}"]:visible`)
+    .first();
+  try {
+    await cardOnBoard.waitFor({ state: "visible", timeout: 10_000 });
+    await folded.waitFor({ state: "visible", timeout: 10_000 });
+    const startedAt = Date.now();
+    await cardOnBoard.dragTo(folded, { timeout: 10_000 });
+    await page
+      .locator(`section[data-board-stage="${target}"] [data-board-card-id="${card.id}"]`)
+      .first()
+      .waitFor({ state: "visible", timeout: 5_000 })
+      .catch(() => {});
+    const ms = Date.now() - startedAt;
+    const shownIn = await cardOnBoard
+      .evaluate((el) => el.closest("[data-board-stage]")?.getAttribute("data-board-stage"))
+      .catch(() => null);
+    const savedAs = await savedStatus();
+    await page.evaluate(
+      ({ id, status }) =>
+        window.nestor.tracker.run("set_status", { selection: { ids: [id] }, status }),
+      { id: card.id, status: card.status },
+    );
+    const restored = (await savedStatus()) === card.status;
+    return { cardId: card.id, source: card.status, target, shownIn, savedAs, restored, ms };
+  } finally {
+    await filter.fill("").catch(() => {});
+    await view(/^List$/i).click({ timeout: 5_000 }).catch(() => {});
+    await waitForUiSettled(page, { frames: 2 }).catch(() => {});
+  }
+}
+
+/**
  * Outcome of `gate_b_application_send_numbering`. `search` is what the app's
  * own read of its applications found: how many it holds (`total`), how many
  * were looked at (`looked`), and the first with more than one send (`found`,
@@ -12432,6 +12539,39 @@ export async function runGateB_ControlCrawler({
         required: true,
         metric: null,
         threshold: sendNumberingThreshold,
+        detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    );
+  }
+
+  // --- Applications board: a card dropped on a folded, empty stage moves there ---
+  const boardDragThreshold =
+    "With the board filtered to one role, its card is dragged with the mouse onto a folded empty stage: the stage opens with the card in it, the app saves the new stage, and the card is put back.";
+  if (runInv("gate_b_board_drag_to_empty_stage"))
+  try {
+    await ensureAssistantClosed(page);
+    await setWindowContentSize(app, page, 1280, 720);
+    await navTo(page, "Applications");
+    await waitForUiSettled(page, { frames: 2 });
+    await ensureApplicationsAllFilter(page);
+    const drag = await dragCardToEmptyStage(page);
+    const outcome = evaluateBoardDragOutcome({ drag, isSyntheticSeed });
+    results.push(
+      makeGateResult("gate_b_board_drag_to_empty_stage", {
+        status: outcome.status,
+        required: outcome.required,
+        metric: { drag, failures: outcome.failures },
+        threshold: boardDragThreshold,
+        detail: outcome.detail,
+      }),
+    );
+  } catch (error) {
+    results.push(
+      makeGateResult("gate_b_board_drag_to_empty_stage", {
+        status: "HARNESS_ERROR",
+        required: true,
+        metric: null,
+        threshold: boardDragThreshold,
         detail: `Error: ${error instanceof Error ? error.message : String(error)}`,
       }),
     );
@@ -24062,10 +24202,46 @@ export async function collectPdfEvidenceBundle({
   return records;
 }
 
+/**
+ * Has the app's own AI write one shortlisted job's resume again and approves
+ * it, which saves its PDF: what the audit below reads. Only for made-up data;
+ * a copy of a real profile is audited on what its own run wrote.
+ */
+export async function writeResumeForAudit(page, jobId, { timeoutMs = 300_000 } = {}) {
+  const read = () =>
+    page.evaluate(async (id) => {
+      const { resume } = await window.nestor.resumes.run("get_resume", { jobId: id });
+      return resume && { state: resume.state, updatedAt: resume.updatedAt, error: resume.error ?? null };
+    }, jobId);
+  const startedAt = Date.now();
+  await page.evaluate(
+    (id) => window.nestor.resumes.run("rewrite_resume", { jobId: id }),
+    jobId,
+  );
+  let resume = await read();
+  while (
+    (resume?.state === "queued" || resume?.state === "writing") &&
+    Date.now() - startedAt < timeoutMs
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    resume = await read();
+  }
+  if (resume?.state !== "ready")
+    throw new Error(
+      `The resume for job ${jobId} was ${resume?.state ?? "missing"} after ${Math.round((Date.now() - startedAt) / 1000)} s${resume?.error ? `: ${resume.error}` : ""}`,
+    );
+  await page.evaluate(
+    ({ id, updatedAt }) =>
+      window.nestor.resumes.run("approve_resume", { jobId: id, expectedUpdatedAt: updatedAt }),
+    { id: jobId, updatedAt: resume.updatedAt },
+  );
+}
+
 export async function runGateE_OutputAudit({
   dataDir,
   outDir,
   runStartedAtMs = 0,
+  writeError = null,
 }) {
   // Audit ONLY app-generated resume PDFs created/modified AFTER this dogfood run started
   // (NEVER imported original CVs like `documents/resumes/<ts>_Name.pdf`!)
@@ -24179,7 +24355,7 @@ export async function runGateE_OutputAudit({
         allFailures.length > 0
           ? `FAIL: ${allFailures.slice(0, 6).map((f) => `${f.file}: ${f.rule} ("${f.excerpt}")`).join("; ")}`
           : freshPdfs.length === 0 || extractedCount === 0
-            ? `UNEXERCISED: 0 fresh app-generated PDFs after run start (${generatedPdfs.length} older generated, ${allPdfs.length - generatedPdfs.length} imported/base ignored)`
+            ? `UNEXERCISED: ${writeError ? `no resume could be written for the audit (${writeError}); ` : ""}0 fresh app-generated PDFs after run start (${generatedPdfs.length} older generated, ${allPdfs.length - generatedPdfs.length} imported/base ignored)`
             : `Scanned ${extractedCount}/${freshPdfs.length} fresh app-generated PDFs (${renderedPageCount} page PNGs); 0 hard failures, 0 ligature splits, ${allFlags.length} council review flag(s)`,
       evidence: samplesPath,
     }),

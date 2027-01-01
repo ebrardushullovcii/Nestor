@@ -2157,6 +2157,7 @@ export async function seedDogfoodWorkspace(input: {
         queuedAt,
         updatedAt,
         error,
+        earlierSend = false,
       }: {
         jobId: number;
         key: string;
@@ -2165,9 +2166,12 @@ export async function seedDogfoodWorkspace(input: {
         queuedAt?: number;
         updatedAt: number;
         error: string;
+        /** The form was sent once before, a day earlier, and did not go in. */
+        earlierSend?: boolean;
       }): number => {
+        const attempt = earlierSend ? 2 : 1;
         const appId = insertApp(jobId, "uncertain", {
-          attempt: 1,
+          attempt,
           ...(queuedAt !== undefined ? { queuedAt } : {}),
           updatedAt,
           error,
@@ -2184,9 +2188,62 @@ export async function seedDogfoodWorkspace(input: {
           authorityRevision: 1,
           runId: `application_run_${appId}`,
           jobId: String(jobId),
-          resultId: `application_${appId}_attempt_1`,
+          resultId: `application_${appId}_attempt_${attempt}`,
           applicationRecordId: `application_${appId}`,
         };
+        if (earlierSend) {
+          const sentAt = new Date(
+            Date.parse(BASE_ISO) - 86_400_000,
+          ).toISOString();
+          const first = {
+            ...lineage,
+            preflightId: `preflight_${key}-first`,
+            idempotencyKey: `${key}-first`,
+            resultId: `application_${appId}_attempt_1`,
+          };
+          const firstReceipt = SubmissionOutcomeRecordSchema.parse({
+            id: `outcome_${key}-first`,
+            ...first,
+            outcome: "not_submitted",
+            attemptedAt: sentAt,
+            verifiedAt: sentAt,
+            evidence: [
+              {
+                id: `ev_${key}-first_1`,
+                kind: "employer_site_state",
+                observedAt: sentAt,
+                destination,
+                artifactRefId: null,
+                summary:
+                  "The employer page showed an error and kept the form open.",
+              },
+            ],
+            retry: { eligible: true, blockReason: null },
+          });
+          const firstKey = SubmissionIdempotencyRecordSchema.parse({
+            id: `send_key_${key}-first`,
+            ...first,
+            status: "resolved",
+            revision: 1,
+            createdAt: sentAt,
+            updatedAt: sentAt,
+            armedAt: sentAt,
+            outcomeId: firstReceipt.id,
+            outcome: "not_submitted",
+            revokedAt: null,
+          });
+          insertSendKeyStmt.run(
+            firstKey.id,
+            firstKey.idempotencyKey,
+            firstKey.preflightId,
+            JSON.stringify(firstKey),
+          );
+          insertSendOutcomeStmt.run(
+            firstReceipt.id,
+            firstReceipt.jobId,
+            JSON.stringify(firstReceipt),
+          );
+        }
         const receipt = SubmissionOutcomeRecordSchema.parse({
           id: `outcome_${key}`,
           ...lineage,
@@ -2881,6 +2938,8 @@ export async function seedDogfoodWorkspace(input: {
           checked,
           queuedAt: ts - 180_000,
           updatedAt: ts,
+          // So "Send N of M" in an application's details has two to number.
+          earlierSend: i === 1,
           error: checked
             ? "AI receipt check remained inconclusive; verify manually."
             : "Network interrupted immediately after pressing Submit.",

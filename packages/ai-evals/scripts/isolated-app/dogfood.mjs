@@ -69,6 +69,7 @@ import {
   runGateC_GeometryVisual,
   runGateD_SmoothnessClip,
   runGateE_OutputAudit,
+  writeResumeForAudit,
   runGateF_RestartPersistence,
   runGateF_ShellAndCompanion,
   runGateW_HumanWorkflows,
@@ -1959,13 +1960,21 @@ export async function runDogfood(argv = process.argv.slice(2)) {
       (!isTargeted || (Array.isArray(populatedAreas) && populatedAreas.includes("shortlisted")))
     ) {
       gates.push(
-        ...(await timePhase("gateE", () =>
-          runGateE_OutputAudit({
+        ...(await timePhase("gateE", async () => {
+          const writeError =
+            !isRealData && seedInfo?.changesSecondJobId
+              ? await writeResumeForAudit(page, seedInfo.changesSecondJobId).then(
+                  () => null,
+                  (error) => String(error?.message ?? error).slice(0, 300),
+                )
+              : null;
+          return runGateE_OutputAudit({
             dataDir,
             outDir,
             runStartedAtMs,
-          }),
-        )),
+            writeError,
+          });
+        })),
       );
     }
 

@@ -107,7 +107,11 @@ export function applyUrls(sitesUrl, count) {
   const port = new URL(sitesUrl).port;
   return Array.from({ length: count }, (_, i) => {
     const site = APPLY_SITES[i % APPLY_SITES.length];
-    return `http://127.0.0.${2 + (i % 11)}:${port}/${site}/apply/${1 + (i % 10)}`;
+    const path = `${site}/apply/${1 + (i % 10)}`;
+    // A Mac answers on 127.0.0.1 only, so there the batch shares one site.
+    return process.platform === "darwin"
+      ? `http://127.0.0.1:${port}/${path}?posting=${i}`
+      : `http://127.0.0.${2 + (i % 11)}:${port}/${path}`;
   });
 }
 
@@ -384,7 +388,7 @@ async function runWork({ app, page, kinds, start, profileDir, memoryDir }) {
 }
 
 // A synthetic persona's resume from the fixtures, for Apply to attach.
-function syntheticResume(dataDir) {
+export function syntheticResume(dataDir) {
   const file = path.join(dataDir, "riley-okafor-resume.pdf");
   copyFileSync(
     path.join(
