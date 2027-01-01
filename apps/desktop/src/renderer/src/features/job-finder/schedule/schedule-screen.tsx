@@ -1,14 +1,14 @@
 import { LockedScreenLayout } from "../shared/layout/locked-screen-layout";
 import { PageHeader } from "../shared/layout/page-header";
-import { ScheduleEventDialog } from "./schedule-event-dialog";
-import { ScheduleScreenBody } from "./schedule-screen-body";
-import { ScheduleTabs, ScheduleToolbar } from "./schedule-toolbar";
+import { ScheduleEventDialog } from "./editing/schedule-event-dialog";
+import { ScheduleScreenBody } from "./agenda/schedule-screen-body";
+import { ScheduleTabs, ScheduleToolbar } from "./agenda/schedule-toolbar";
 import { useSchedule } from "./use-schedule";
 import {
   useScheduleAgendaScroll,
   useScheduleAgendaView,
-} from "./use-schedule-agenda-view";
-import { useScheduleDialogs } from "./use-schedule-dialogs";
+} from "./agenda/use-schedule-agenda-view";
+import { useScheduleDialogs } from "./editing/use-schedule-dialogs";
 
 /**
  * Schedule: every dated interview, assessment and reminder across active

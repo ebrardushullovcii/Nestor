@@ -1,12 +1,12 @@
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
-import { ApplicationDetail } from "../application-detail/application-detail";
-import { BoardDetailSheet } from "../application-detail/board-detail-sheet";
-import { JOB_FINDER_ROUTE_PATHS } from "../shared/navigation/job-finder-route-hrefs";
+import { ApplicationDetail } from "../../application-detail/application-detail";
+import { BoardDetailSheet } from "../../application-detail/board-detail-sheet";
+import { JOB_FINDER_ROUTE_PATHS } from "../../shared/navigation/job-finder-route-hrefs";
 
 import { ScheduleEmptyCard } from "./schedule-agenda";
-import type { ScheduleScope } from "../application-detail/timeline/schedule-model";
+import type { ScheduleScope } from "../../application-detail/timeline/schedule-model";
 
 /** Day 1: no application yet, so no calendar grid either; where to start. */
 export function ScheduleDayOne() {

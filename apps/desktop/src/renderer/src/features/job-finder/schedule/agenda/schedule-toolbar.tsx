@@ -1,7 +1,7 @@
 import type { ScheduleUndatedItem } from "@nestor/contracts";
 
-import { ListSearch, ListSort, ListTools } from "../lists";
-import { PageTabs } from "../shared/layout/page-tabs";
+import { ListSearch, ListSort, ListTools } from "../../lists";
+import { PageTabs } from "../../shared/layout/page-tabs";
 import { AddButton } from "./schedule-agenda";
 import {
   CalendarPopoverButton,
@@ -10,7 +10,7 @@ import {
 import type {
   ScheduleScope,
   ScheduleTypeFilter,
-} from "../application-detail/timeline/schedule-model";
+} from "../../application-detail/timeline/schedule-model";
 
 const TYPE_OPTIONS: readonly { value: ScheduleTypeFilter; label: string }[] = [
   { value: "all", label: "All types" },

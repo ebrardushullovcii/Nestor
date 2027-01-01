@@ -7,7 +7,7 @@ import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { ArrowUpRight } from "lucide-react";
 import { memo, type MouseEvent } from "react";
-import type { ScheduleKind } from "../application-detail/timeline/schedule-model";
+import type { ScheduleKind } from "../../application-detail/timeline/schedule-model";
 import {
   isBehind,
   isScheduleKind,
@@ -16,9 +16,9 @@ import {
   KIND_LABEL,
   rowCue,
   timeCell,
-} from "../application-detail/timeline/schedule-model";
-import { openUrlInJobFinderBrowser } from "../shared/navigation/open-outside-links";
-import { PrepareInterviewButton } from "./prepare-interview-button";
+} from "../../application-detail/timeline/schedule-model";
+import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
+import { PrepareInterviewButton } from "../prepare-interview-button";
 import { ScheduleRowMenu } from "./schedule-row-menu";
 
 import type { ScheduleRowActions } from "./schedule-row-actions";

@@ -1,7 +1,7 @@
 import { LoadingPlaceholder } from "@renderer/components/ui/loading-placeholder";
 import { cn } from "@renderer/lib/cn";
 import { type ReactNode } from "react";
-import { ListReadError } from "../lists";
+import { ListReadError } from "../../lists";
 import { SCHEDULE_CARD_CLASS, ScheduleAgenda } from "./schedule-agenda";
 import { MiniMonth, UndatedDisclosure } from "./schedule-mini-month";
 import {
@@ -9,9 +9,9 @@ import {
   ScheduleDayOne,
   ScheduleDetailSheet,
 } from "./schedule-states";
-import type { useSchedule } from "./use-schedule";
+import type { useSchedule } from "../use-schedule";
 import type { useScheduleAgendaView } from "./use-schedule-agenda-view";
-import type { useScheduleDialogs } from "./use-schedule-dialogs";
+import type { useScheduleDialogs } from "../editing/use-schedule-dialogs";
 
 export function ScheduleScreenBody({
   schedule,

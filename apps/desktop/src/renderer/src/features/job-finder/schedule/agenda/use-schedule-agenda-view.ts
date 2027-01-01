@@ -11,10 +11,10 @@ import {
   startOfMonth,
   type ScheduleScope,
   type ScheduleTypeFilter,
-} from "../application-detail/timeline/schedule-model";
-import { getJobFinderScrollBehavior } from "../shared/navigation/job-finder-scroll-behavior";
+} from "../../application-detail/timeline/schedule-model";
+import { getJobFinderScrollBehavior } from "../../shared/navigation/job-finder-scroll-behavior";
 import { type MiniMonthProps } from "./schedule-mini-month";
-import type { useSchedule } from "./use-schedule";
+import type { useSchedule } from "../use-schedule";
 
 export function useScheduleAgendaView({
   data,

@@ -1,15 +1,15 @@
 import type { TrackerEventStatus } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
 import { useId, useState, type FormEvent } from "react";
-import { useTrackerChangeToast } from "../application-detail/application-detail";
+import { useTrackerChangeToast } from "../../application-detail/application-detail";
 import {
   effectiveEventStatus,
   isTrackedRoundKind,
-} from "../application-detail/timeline/event-outcome";
+} from "../../application-detail/timeline/event-outcome";
 import {
   DEFAULT_TIME,
   type ScheduleApplicationRef,
-} from "../application-detail/timeline/schedule-event-fields";
+} from "../../application-detail/timeline/schedule-event-fields";
 import {
   addDays,
   dayKey,
@@ -22,8 +22,8 @@ import {
   toDateInput,
   toTimeInput,
   type ScheduleKind,
-} from "../application-detail/timeline/schedule-model";
-import { describeError } from "../application-detail/use-application";
+} from "../../application-detail/timeline/schedule-model";
+import { describeError } from "../../application-detail/use-application";
 import type { ScheduleDialogRequest } from "./schedule-dialog-request";
 
 const PLACE_HINT: Partial<Record<ScheduleKind, string>> = {

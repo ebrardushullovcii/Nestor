@@ -1,15 +1,15 @@
 import type { ScheduleEventItem, ScheduleUndatedItem } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { ScheduleApplicationRef } from "../application-detail/timeline/schedule-event-fields";
+import type { ScheduleApplicationRef } from "../../application-detail/timeline/schedule-event-fields";
 import {
   dayKey,
   UNDATED_KIND,
   UNDATED_TITLE,
   type ScheduleKind,
-} from "../application-detail/timeline/schedule-model";
+} from "../../application-detail/timeline/schedule-model";
 import { type ScheduleDialogRequest } from "./schedule-event-dialog";
-import { useScheduleRowActions } from "./use-schedule-actions";
+import { useScheduleRowActions } from "../use-schedule-actions";
 
 /**
  * What another page asked for: "Set a date" for an interview round that has
@@ -78,7 +78,7 @@ export function useScheduleDialogs(
   const closeDialog = () => {
     setDialog((current) => current && { ...current, open: false });
     // Asked once: coming back to this page doesn't open it again.
-    if (asked) void navigate(".", { replace: true, state: null });
+    if (asked) void navigate("..", { replace: true, state: null });
   };
   const openApplication = useCallback(
     (item: ScheduleEventItem) =>
