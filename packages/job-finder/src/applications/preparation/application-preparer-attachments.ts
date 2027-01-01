@@ -17,8 +17,9 @@ import type { createApplyFormPreparer } from "../../applying/preparation/agent-a
 import { buildApplyLetterDependencies } from "../../applying/preparation/agent-application-preparation";
 import type { ApplicationServiceDeps } from "../admission/application-service-deps";
 import type { readApplicationLinkedAnswers } from "./application-linked-answers";
-import type { checkApplicationSiteQuota } from "../admission/application-admission-quota";
+
 import type { verifyApplicationPreparedResume } from "./prepared-resume-verification";
+import type { checkApplicationSiteQuota } from "../admission/application-admission";
 
 type BuildPreparationAttachmentInputInput = {
   earlySiteCooldown: NonNullable<

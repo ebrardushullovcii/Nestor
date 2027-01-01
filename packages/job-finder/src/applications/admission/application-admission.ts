@@ -6,6 +6,8 @@ import {
   type JobDetail,
   type JobFinderSettings,
   type JobSearchPreferences,
+  applicationPageUrl,
+  type SiteQuotaCooldown,
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import type { createResumeStore } from "@nestor/db/job-store";
@@ -14,8 +16,9 @@ import {
   RESUME_WRITER_VERSION,
 } from "../../resumes/write-resume";
 import { AggressiveApprovalInvalidatedError } from "../preparation/application-resume-approval";
-import { checkApplicationSiteQuota } from "./application-admission-quota";
+
 import { checkApplicationEmployerPacing } from "../queue/application-admission-pacing";
+import { formatSiteQuotaPauseReason } from "../queue/pacing-and-quota";
 
 type ReadApplicationAdmissionInput = {
   resume: ReturnType<ReturnType<typeof createResumeStore>["get"]>;
@@ -146,4 +149,44 @@ export function readApplicationAdmission(state: ReadApplicationAdmissionInput) {
     needsOnDemandResume,
     recoverableReadRetry,
   };
+}
+
+export function checkApplicationSiteQuota(state: {
+  job: JobDetail;
+  applications: ApplicationStore;
+  row: ApplicationRow;
+  personSendEarly: boolean;
+  queuedInBulk: boolean;
+}) {
+  const { job, applications, row, personSendEarly, queuedInBulk } = state;
+
+  const earlyTargetOrigin = URL.parse(applicationPageUrl(job))?.origin ?? null;
+  const earlyCandidateOrigins = [
+    ...(earlyTargetOrigin ? [earlyTargetOrigin] : []),
+    ...applications.originsForApplications([row.id]),
+  ];
+  let earlySiteCooldown: SiteQuotaCooldown | null = null;
+  for (const candidateOrigin of earlyCandidateOrigins) {
+    const match = applications.getActiveSiteQuotaCooldown(candidateOrigin, {
+      company: job.company,
+    });
+    if (match) {
+      earlySiteCooldown = match;
+      break;
+    }
+  }
+  if (
+    !personSendEarly &&
+    earlySiteCooldown &&
+    (queuedInBulk ||
+      Date.parse(row.queuedAt) <= Date.parse(earlySiteCooldown.recordedAt))
+  ) {
+    applications.pauseRunningForSiteQuota(
+      row.id,
+      row.attempt,
+      formatSiteQuotaPauseReason(earlySiteCooldown),
+    );
+    return;
+  }
+  return { earlySiteCooldown };
 }

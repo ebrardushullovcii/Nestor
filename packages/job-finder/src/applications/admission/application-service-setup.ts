@@ -7,12 +7,12 @@ import {
   createAccountCheckState,
   createPausedState,
 } from "../queue/application-workers";
-import { createApplicationModelWait } from "../attempts/application-model-wait";
+
 import { createApplicationListingEvidence } from "../posting-review/application-listing-evidence";
 import { createObservedFormSubmission } from "../send-evidence/observed-form-submission";
 import { createApplicationQueueTimers } from "../queue/application-queue-timers";
 import { createLateReceiptCheck } from "../receipts/late-receipt-check";
-import { createActiveApplicationSites } from "./active-application-sites";
+
 import { createRejectedApplyRequests } from "../run/rejected-apply-requests";
 import { createApplicationFactsCutoff } from "../preparation/application-facts-cutoff";
 import { createWaitingFormRecheck } from "../page-handoffs/waiting-form-recheck";
@@ -24,9 +24,18 @@ import { createApplicationNetworkRecovery } from "../page-handoffs/application-n
 import { createApplicationPages } from "../page-handoffs/application-pages";
 import { createApplicationUploadRepair } from "../page-handoffs/application-upload-repair";
 import { createApplicationPickerHistory } from "../send-evidence/application-picker-history";
-import { createApplicationRunMode } from "./application-run-mode";
+
 import { createApplicationAccountSite } from "./application-account-site";
-import { createWaitingApplicationWatchPlan } from "../page-handoffs/waiting-application-watch-plan";
+
+import type {
+  ApplicationAutomationMode,
+  ApplicationRow,
+} from "@nestor/contracts";
+import type { ApplicationStore } from "@nestor/db/applications";
+import {
+  withModelRequestWait,
+  type ModelRequestWait,
+} from "@nestor/ai-providers";
 
 export function createApplicationServiceSetup(
   deps: ApplicationServiceDeps,
@@ -145,4 +154,117 @@ export function createApplicationServiceSetup(
     aiAccount,
     uploads,
   };
+}
+
+export function createActiveApplicationSites({
+  activeRunState,
+  checkingUncertainSiteKeys,
+  wake,
+}: {
+  activeRunState: ReturnType<typeof createApplicationWorkers>["activeRunState"];
+  checkingUncertainSiteKeys: Map<number, string | null>;
+  wake: () => void;
+}) {
+  const occupiedSiteKeys = (): Set<string> => {
+    const keys = new Set<string>();
+    for (const state of activeRunState.values()) {
+      if (state.siteKey) keys.add(state.siteKey);
+    }
+    for (const key of checkingUncertainSiteKeys.values()) {
+      if (key) keys.add(key);
+    }
+    return keys;
+  };
+  const updateActiveSiteKey = (
+    id: number,
+    attempt: number,
+    nextSiteKey: string | null,
+  ) => {
+    const tracker = activeRunState.get(id);
+    if (!tracker || tracker.attempt !== attempt) return;
+    if (tracker.siteKey === nextSiteKey) return;
+    const previousSiteKey = tracker.siteKey;
+    tracker.siteKey = nextSiteKey;
+    if (previousSiteKey !== null) wake();
+  };
+  const updateUncertainCheckSiteKey = (
+    id: number,
+    nextSiteKey: string | null,
+  ) => {
+    if (!checkingUncertainSiteKeys.has(id)) return;
+    const previousSiteKey = checkingUncertainSiteKeys.get(id) ?? null;
+    if (previousSiteKey === nextSiteKey) return;
+    checkingUncertainSiteKeys.set(id, nextSiteKey);
+    if (previousSiteKey !== null) wake();
+  };
+  return { occupiedSiteKeys, updateActiveSiteKey, updateUncertainCheckSiteKey };
+}
+
+export function createApplicationRunMode({
+  applications,
+  deps,
+}: {
+  applications: ApplicationStore;
+  deps: ApplicationServiceDeps;
+}) {
+  async function modeFor(
+    row: ApplicationRow,
+  ): Promise<ApplicationAutomationMode | null> {
+    const instruction = applications.instructionFor(row.id);
+    const requested = instruction
+      ? await deps.instructionMode?.({ ...instruction, jobId: row.jobId })
+      : row.mode;
+    if (!requested) return null;
+    if (requested !== "autonomous_submit") return requested;
+    // A queued attempt may predate a change in Settings or a long resume write.
+    const { settings } = await deps.readInputs();
+    return row.mode === "autonomous_submit" &&
+      settings.applicationAutomationMode === "autonomous_submit"
+      ? "autonomous_submit"
+      : "confirm_before_submit";
+  }
+  return { modeFor };
+}
+
+export function createApplicationModelWait({
+  applications,
+}: {
+  applications: ApplicationStore;
+}) {
+  /**
+   * Shows what Apply's AI request is waiting on while it fills in a form,
+   * and nothing once the model answers, the run ends or it is stopped.
+   */
+  const observeModelWait = async <T>(
+    row: { id: number; attempt: number },
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    let ended = false;
+    const report = (wait: ModelRequestWait | null) => {
+      try {
+        applications.setModelWait(row.id, row.attempt, wait);
+      } catch {
+        // A status line cannot change the run.
+      }
+    };
+    try {
+      return await withModelRequestWait((wait) => {
+        if (!ended) report(wait);
+      }, work);
+    } finally {
+      ended = true;
+      report(null);
+    }
+  };
+  return { observeModelWait };
+}
+
+export function createWaitingApplicationWatchPlan() {
+  /** When each waiting page is read next, and until when it is read closely. */
+  const watchPlan = new Map<number, { next: number; closeUntil: number }>();
+  const watchClosely = (id: number) =>
+    watchPlan.set(id, { next: 0, closeUntil: Date.now() + WATCH_CLOSE_FOR_MS });
+
+  const WATCH_CLOSE_FOR_MS = 120_000;
+  return { watchClosely, watchPlan };
 }

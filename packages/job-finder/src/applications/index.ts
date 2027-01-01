@@ -22,7 +22,7 @@ export {
   ALREADY_RECORDED_SIBLING_SUMMARY,
   personReportSiblingSummary,
   personSendReportSummary,
-} from "./send-records/person-send-report";
+} from "./send-records/application-person-send";
 export {
   listUnsettledApplicationSends,
   readPartitionedApplicationSends,
