@@ -1,3 +1,5 @@
+import { traceEvent } from "@nestor/core/run-trace";
+import { isRecord } from "./model-request-errors";
 const SAFE_DIAGNOSTIC_ERROR_CODE_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/u;
 
 const SECRET_LIKE_CODE_PREFIX_RE =
@@ -53,4 +55,42 @@ export function sanitizeDiagnosticSnippet(
 
 export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function observeModelTraceResponse(traceId: string | null) {
+  let reportedSignature = "";
+  return (payload: unknown) => {
+    if (traceId && isRecord(payload)) {
+      const signature = JSON.stringify({
+        model: payload.model,
+        effort: payload.reasoning_effort ?? payload.reasoning,
+      });
+      if (
+        (payload.model || payload.reasoning_effort || payload.reasoning) &&
+        signature !== reportedSignature
+      ) {
+        reportedSignature = signature;
+        traceEvent("provider_reported", {
+          id: traceId,
+          model: payload.model ?? null,
+          effort:
+            payload.reasoning_effort ??
+            (isRecord(payload.reasoning) ? payload.reasoning.effort : null) ??
+            null,
+        });
+      }
+      const choice: unknown = Array.isArray(payload.choices)
+        ? payload.choices[0]
+        : null;
+      if (
+        (isRecord(choice) && choice.message) ||
+        payload.output ||
+        payload.output_text
+      )
+        traceEvent("provider_response_raw", {
+          id: traceId,
+          response: payload,
+        });
+    }
+  };
 }
