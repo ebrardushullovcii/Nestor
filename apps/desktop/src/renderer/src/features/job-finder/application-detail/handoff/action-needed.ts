@@ -117,7 +117,7 @@ function siteAction(
   return `${reason || fallback} Then press “${CONFIRM_STEP_DONE_ACTION}”${options.onApplication ? here : ""}.`;
 }
 
-export { hostOf, actionSite, captchaFormUrl } from "./action-needed-links";
+export { actionSite, captchaFormUrl } from "./action-needed-links";
 export {
   doneSoFar,
   sentStatus,

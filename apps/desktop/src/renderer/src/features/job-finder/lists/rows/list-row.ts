@@ -45,12 +45,6 @@ const jobFinderListRowClassName = [
 ].join(" ");
 
 /**
- * Find jobs is the only list with a user-chosen density switch. Compact tightens
- * the same box; it never restores a border or a radius.
- */
-const jobFinderListRowCompactClassName = "gap-2 p-3";
-
-/**
  * The region the rows sit in: no list markers, no gutter and — the part that
  * matters — no gap, so consecutive rows meet at their shared divider instead
  * of floating apart as separate cards. Each list adds its own sizing and
@@ -115,7 +109,6 @@ export {
   jobFinderListRegionClassName,
   jobFinderListRowBadgeSlotClassName,
   jobFinderListRowClassName,
-  jobFinderListRowCompactClassName,
   jobFinderListRowLinesClassName,
   jobFinderListRowMetaClassName,
   jobFinderListRowStatusClassName,

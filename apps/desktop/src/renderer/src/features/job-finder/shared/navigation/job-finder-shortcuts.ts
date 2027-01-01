@@ -78,7 +78,6 @@ export {
   isEditableShortcutTarget,
   isImeComposingEvent,
   isInteractiveShortcutTarget,
-  type ShortcutKeyEvent as JobFinderKeyEventLike,
 } from "@renderer/lib/shortcut-events";
 
 /**

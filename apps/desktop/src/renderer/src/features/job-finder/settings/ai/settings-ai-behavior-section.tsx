@@ -10,7 +10,10 @@ import {
   type UpdateAiBehaviorInput,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
-import { ChoiceCards, type ChoiceCardOption } from "../../shared/fields/choice-cards";
+import {
+  ChoiceCards,
+  type ChoiceCardOption,
+} from "../../shared/fields/choice-cards";
 import { ToggleField } from "../../shared/fields/toggle-field";
 import { useAiBehaviorSliceSave } from "./settings-ai-behavior-draft";
 import { SettingsSectionHeading } from "../sections/settings-section-heading";
@@ -81,7 +84,7 @@ function ChoiceField(props: { label: string; children: ReactNode }) {
   );
 }
 
-export const GOOGLE_SIGN_IN_URL = "https://accounts.google.com/";
+const GOOGLE_SIGN_IN_URL = "https://accounts.google.com/";
 
 /**
  * Opens Google sign-in inside Nestor's embedded browser using the existing

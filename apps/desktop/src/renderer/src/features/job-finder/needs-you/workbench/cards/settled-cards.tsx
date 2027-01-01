@@ -4,7 +4,7 @@ import { Button } from "@renderer/components/ui/button";
 import { UNDO_MS } from "../use-triage";
 
 /** A card that just left the Workbench, held in place for a moment. */
-export type Settled = {
+type Settled = {
   label: string;
   undoId: number | null;
   /** The card's height when it left, so nothing below it moves. */

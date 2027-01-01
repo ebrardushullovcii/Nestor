@@ -11,9 +11,6 @@ import {
   type ResumeThemePickerRecommendationContext,
 } from "./resume-theme-picker-helpers";
 
-export type { ResumeThemePickerRecommendationContext } from "./resume-theme-picker-helpers";
-export { buildResumeThemePickerRecommendations } from "./resume-theme-picker-helpers";
-
 interface ResumeThemePickerProps {
   disabled?: boolean;
   labelledBy?: string;
