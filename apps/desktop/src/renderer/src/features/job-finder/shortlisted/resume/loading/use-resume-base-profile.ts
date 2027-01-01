@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ResumeBaseProfile } from "../changes/resume-diff-types";
+import type { ResumeBaseProfile } from "../../changes/resume-diff-types";
 
 export function useResumeBaseProfile() {
   const [baseProfile, setBaseProfile] = useState<ResumeBaseProfile | null>(

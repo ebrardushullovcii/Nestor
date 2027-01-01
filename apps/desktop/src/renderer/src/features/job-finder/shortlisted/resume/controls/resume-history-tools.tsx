@@ -1,6 +1,6 @@
 import { Redo2, Undo2 } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { modShortcut } from "../../lists";
+import { modShortcut } from "../../../lists";
 
 /** Undo and redo for the resume's text, in one place in every view of it. */
 export function ResumeHistoryTools(props: {

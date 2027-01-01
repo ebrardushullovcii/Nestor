@@ -1,10 +1,10 @@
 import { ChevronDown } from "lucide-react";
-import { ActionMenu } from "../../shared/tools/action-menu";
-import type { ResumePaneProps } from "./resume-pane-model";
+import { ActionMenu } from "../../../shared/tools/action-menu";
+import type { ResumePaneProps } from "../resume-pane-model";
 import { Button } from "@renderer/components/ui/button";
 import { cn } from "@renderer/lib/cn";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { LEVEL_LABEL } from "../../shared/resume/resume-format";
+import { LEVEL_LABEL } from "../../../shared/resume/resume-format";
 
 interface ResumeApprovalButtonsProps {
   canApprove: boolean;

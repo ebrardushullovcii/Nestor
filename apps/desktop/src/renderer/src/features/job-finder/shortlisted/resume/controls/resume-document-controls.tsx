@@ -1,10 +1,10 @@
 import type { JobDetail, ResumeDraft } from "@nestor/contracts";
-import type { shortlistedBadge } from "../../shared/resume/resume-format";
-import type { ResumePaneProps } from "./resume-pane-model";
+import type { shortlistedBadge } from "../../../shared/resume/resume-format";
+import type { ResumePaneProps } from "../resume-pane-model";
 import { type StoredResume } from "@nestor/contracts";
 import { RotateCcw } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { ResumeJobMenu } from "../job/resume-job-menu";
+import { ResumeJobMenu } from "../../job/resume-job-menu";
 
 interface ResumeDocumentControlsProps {
   job: JobDetail;

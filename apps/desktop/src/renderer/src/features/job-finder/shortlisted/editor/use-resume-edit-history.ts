@@ -1,8 +1,8 @@
-import type { ResumeEditorState } from "../resume/use-resume-view-state";
+import type { ResumeEditorState } from "../resume/loading/use-resume-view-state";
 import type { ResumeDraft } from "@nestor/contracts";
 import { useCallback } from "react";
-import { invalidateResumeCache } from "../resume/resume-view-cache";
-import { SAVE_DELAY_MS } from "../resume/resume-view-state";
+import { invalidateResumeCache } from "../resume/loading/resume-view-cache";
+import { SAVE_DELAY_MS } from "../resume/loading/resume-view-state";
 
 interface ResumeEditHistoryInput {
   documentActions: ResumeEditorState["documentActions"];

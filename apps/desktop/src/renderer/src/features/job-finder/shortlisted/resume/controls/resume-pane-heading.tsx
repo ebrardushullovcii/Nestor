@@ -1,4 +1,4 @@
-import type { ResumePaneProps, PaneSnapshot } from "./resume-pane-model";
+import type { ResumePaneProps, PaneSnapshot } from "../resume-pane-model";
 import type {
   JobDetail,
   ResumeDraft,
@@ -7,11 +7,11 @@ import type {
 import type { ReactNode } from "react";
 import { type StoredResume } from "@nestor/contracts";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { ResumeJobMenu } from "../job/resume-job-menu";
-import { DetailSheetBack } from "../../lists";
-import type { shortlistedBadge } from "../../shared/resume/resume-format";
-import { ShortlistStatusMark } from "../job/shortlist-status-mark";
-import { ShortlistJobDetailsButton } from "../job/shortlist-job-details";
+import { ResumeJobMenu } from "../../job/resume-job-menu";
+import { DetailSheetBack } from "../../../lists";
+import type { shortlistedBadge } from "../../../shared/resume/resume-format";
+import { ShortlistStatusMark } from "../../job/shortlist-status-mark";
+import { ShortlistJobDetailsButton } from "../../job/shortlist-job-details";
 
 interface ResumePaneHeadingProps {
   props: ResumePaneProps;

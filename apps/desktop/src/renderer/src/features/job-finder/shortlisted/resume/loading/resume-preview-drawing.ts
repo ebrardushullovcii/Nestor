@@ -1,6 +1,6 @@
 import type { ResumeDraft } from "@nestor/contracts";
 import type { DrawingState } from "./resume-view-state";
-import { describeError } from "./resume-command-error";
+import { describeError } from "../notices/resume-command-error";
 
 /** How long after the last edit the preview renders again. */
 export const PREVIEW_DELAY_MS = 250;

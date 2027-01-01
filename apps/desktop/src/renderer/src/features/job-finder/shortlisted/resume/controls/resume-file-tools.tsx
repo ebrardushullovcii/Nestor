@@ -2,8 +2,8 @@ import type { ResumeLevel } from "@nestor/contracts";
 import type { Dispatch, SetStateAction } from "react";
 import { FileText } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import type { useOriginalResumeFile } from "./original-resume";
-import { CoverLetterToggle } from "../cover-letter/shortlisted-cover-letter";
+import type { useOriginalResumeFile } from "../original-resume";
+import { CoverLetterToggle } from "../../cover-letter/shortlisted-cover-letter";
 
 /**
  * Where the tabs would be while a job has no draft of its own: its letter,

@@ -7,7 +7,7 @@ import type {
 import type { useToast } from "@renderer/components/ui/toast";
 import { useCallback } from "react";
 import { NO_SELECTION, plural } from "../../lists";
-import { describeError } from "../resume/resume-command-error";
+import { describeError } from "../resume/notices/resume-command-error";
 
 export function useShortlistMoveBack({
   target,

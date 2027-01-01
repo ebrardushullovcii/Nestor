@@ -1,11 +1,11 @@
-import { ResumePaperSkeleton } from "../../shared/resume/resume-preview";
+import { ResumePaperSkeleton } from "../../../shared/resume/resume-preview";
 import {
   DetailSheetBack,
   EmptyPane,
   ListReadError,
   useListDetailRegionId,
-} from "../../lists";
-import type { ResumePaneProps } from "./resume-pane-model";
+} from "../../../lists";
+import type { ResumePaneProps } from "../resume-pane-model";
 
 export function EmptyResumePane(
   props: ResumePaneProps & { detailId: string | undefined },

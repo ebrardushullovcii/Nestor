@@ -1,5 +1,5 @@
-import type { useResume } from "./use-resume";
-import type { ResumePaneProps } from "./resume-pane-model";
+import type { useResume } from "../use-resume";
+import type { ResumePaneProps } from "../resume-pane-model";
 import type { ResumeViewMode, ResumeLevel } from "@nestor/contracts";
 import {
   type EmployerNeedsYouSummary,
@@ -15,8 +15,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { coverLetterAvailable } from "../cover-letter/cover-letter-bridge";
-import type { PaneSnapshot } from "./resume-pane-model";
+import { coverLetterAvailable } from "../../cover-letter/cover-letter-bridge";
+import type { PaneSnapshot } from "../resume-pane-model";
 
 /**
  * Returns the draft to display for the currently selected level.

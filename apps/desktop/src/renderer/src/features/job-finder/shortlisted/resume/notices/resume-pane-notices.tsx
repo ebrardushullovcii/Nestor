@@ -10,8 +10,8 @@ import {
 } from "@nestor/contracts";
 
 import { Button } from "@renderer/components/ui/button";
-import { STOP_LABEL, type StopReason } from "../job/application-stop-reason";
-import type { CompactNoteItem } from "../changes/compact-note";
+import { STOP_LABEL, type StopReason } from "../../job/application-stop-reason";
+import type { CompactNoteItem } from "../../changes/compact-note";
 import { ResumeNoticeDismissButton } from "./resume-notice-dismissal";
 
 interface BuildResumeNoticeItemsInput {

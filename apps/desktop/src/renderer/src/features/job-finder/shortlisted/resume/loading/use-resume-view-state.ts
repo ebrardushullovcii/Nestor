@@ -1,6 +1,6 @@
 import type { JobDetail, ResumeDraft, StoredResume } from "@nestor/contracts";
 import { useRef, useState } from "react";
-import type { StopReason } from "../job/application-stop-reason";
+import type { StopReason } from "../../job/application-stop-reason";
 import type {
   ResumeTemplates,
   SaveStatus,
@@ -8,7 +8,7 @@ import type {
   CurrentResumeView,
   DisplayedResumeView,
 } from "./resume-view-state";
-import { emptyHistory } from "../editor/resume-edit-history";
+import { emptyHistory } from "../../editor/resume-edit-history";
 
 export function useResumeViewState({ jobId }: { jobId: number | null }) {
   const [job, setJob] = useState<JobDetail | null>(null);

@@ -5,7 +5,7 @@ import type {
   ResumePreviewResult,
   StoredResume,
 } from "@nestor/contracts";
-import type { StopReason } from "../job/application-stop-reason";
+import type { StopReason } from "../../job/application-stop-reason";
 
 /** How long after the last edit the draft saves itself. */
 export const SAVE_DELAY_MS = 800;

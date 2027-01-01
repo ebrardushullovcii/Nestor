@@ -14,7 +14,7 @@ import { showsAnotherJob } from "./shortlist-action-target";
 import { type JobSelectionInput } from "@nestor/contracts";
 import { useCallback } from "react";
 import { NO_SELECTION, plural } from "../../lists";
-import { describeError } from "../resume/resume-command-error";
+import { describeError } from "../resume/notices/resume-command-error";
 
 interface ShortlistApplyInput {
   latest: RefObject<ShortlistActionState>;

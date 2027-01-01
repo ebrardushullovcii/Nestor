@@ -1,6 +1,6 @@
 import type { ShortlistedPage } from "@nestor/contracts";
 import { isSelected } from "../../lists";
-import { describeError } from "../resume/resume-command-error";
+import { describeError } from "../resume/notices/resume-command-error";
 import type { ApprovalResult } from "./shortlist-approval-outcome";
 import type { ShortlistActionState } from "../shortlist-screen-model";
 

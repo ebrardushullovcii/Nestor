@@ -1,12 +1,12 @@
-import type { useResume } from "./use-resume";
+import type { useResume } from "../use-resume";
 import type { useToast } from "@renderer/components/ui/toast";
 import type { JobDetail, ResumeDraft } from "@nestor/contracts";
 import type { Dispatch, SetStateAction } from "react";
 import { type ResumeLevel, type StoredResume } from "@nestor/contracts";
-import { attachUserRewriteNoteToDraft } from "../changes/resume-diff-edits";
-import { LEVEL_LABEL } from "../../shared/resume/resume-format";
-import { describeError } from "./resume-command-error";
-import { savedFileToast } from "../../shared/notices/saved-file-toast";
+import { attachUserRewriteNoteToDraft } from "../../changes/resume-diff-edits";
+import { LEVEL_LABEL } from "../../../shared/resume/resume-format";
+import { describeError } from "../notices/resume-command-error";
+import { savedFileToast } from "../../../shared/notices/saved-file-toast";
 
 interface ResumePaneCommandsInput {
   setBusy: (value: boolean) => void;

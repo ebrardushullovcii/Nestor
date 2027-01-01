@@ -1,13 +1,13 @@
-import type { ResumeEditorState } from "../resume/use-resume-view-state";
+import type { ResumeEditorState } from "../resume/loading/use-resume-view-state";
 import type { ResumeChangeResult } from "@nestor/contracts";
 import type { ResumeDraft, StoredResume } from "@nestor/contracts";
 import { useCallback, useEffect } from "react";
 import {
   writeResumeCache,
   invalidateResumeCache,
-} from "../resume/resume-view-cache";
-import { describeError } from "../resume/resume-command-error";
-import { SAVE_DELAY_MS } from "../resume/resume-view-state";
+} from "../resume/loading/resume-view-cache";
+import { describeError } from "../resume/notices/resume-command-error";
+import { SAVE_DELAY_MS } from "../resume/loading/resume-view-state";
 
 interface ResumeAutosaveInput {
   document: ResumeEditorState["document"];

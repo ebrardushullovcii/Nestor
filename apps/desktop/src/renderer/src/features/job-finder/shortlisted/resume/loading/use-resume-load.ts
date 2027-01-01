@@ -2,7 +2,7 @@ import type { ResumeEditorState } from "./use-resume-view-state";
 import type { ResumeCommandOutputs, ResumeDraft } from "@nestor/contracts";
 import { useCallback } from "react";
 import { renderPreview, reuseDrawing } from "./resume-preview-drawing";
-import { loadStopReason } from "../job/resume-stop-reason";
+import { loadStopReason } from "../../job/resume-stop-reason";
 import { writeResumeCache } from "./resume-view-cache";
 import {
   refreshResumeMetadata,

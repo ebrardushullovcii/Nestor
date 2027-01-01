@@ -13,7 +13,7 @@ import {
 import { type ShortlistedPage, type ShortlistedRow } from "@nestor/contracts";
 import { isSelected, NO_SELECTION, plural } from "../../lists";
 import { runBulkRewriteSelected } from "./shortlisted-bulk-actions";
-import { describeError } from "../resume/resume-command-error";
+import { describeError } from "../resume/notices/resume-command-error";
 
 interface ShortlistMaintenanceActionsInput {
   busy: ShortlistBusyAction;

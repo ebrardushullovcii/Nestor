@@ -3,10 +3,10 @@ import type {
   ResumeDraft,
   StoredResume,
 } from "@nestor/contracts";
-import type { StopReason } from "../job/application-stop-reason";
-import { describeError } from "./resume-command-error";
-import { emptyHistory } from "../editor/resume-edit-history";
-import { sameStopReason } from "../job/resume-stop-reason";
+import type { StopReason } from "../../job/application-stop-reason";
+import { describeError } from "../notices/resume-command-error";
+import { emptyHistory } from "../../editor/resume-edit-history";
+import { sameStopReason } from "../../job/resume-stop-reason";
 import { CONFLICT_ERROR, type DrawingState } from "./resume-view-state";
 import type { ResumeEditorState } from "./use-resume-view-state";
 

@@ -1,10 +1,10 @@
-import { useResumeViewState } from "./use-resume-view-state";
+import { useResumeViewState } from "./loading/use-resume-view-state";
 import { useResumePersistence } from "../editor/use-resume-persistence";
-import { useResumeLoad } from "./use-resume-load";
+import { useResumeLoad } from "./loading/use-resume-load";
 import { useResumeBackgroundSave } from "../editor/use-resume-background-save";
-import { useResumeJobLifecycle } from "./use-resume-job-lifecycle";
+import { useResumeJobLifecycle } from "./loading/use-resume-job-lifecycle";
 import { useResumeAutosave } from "../editor/use-resume-autosave";
-import { useResumePreviewDrawing } from "./use-resume-preview-drawing";
+import { useResumePreviewDrawing } from "./loading/use-resume-preview-drawing";
 import { useResumeEditHistory } from "../editor/use-resume-edit-history";
 import { useResumeFlush } from "../editor/use-resume-flush";
 

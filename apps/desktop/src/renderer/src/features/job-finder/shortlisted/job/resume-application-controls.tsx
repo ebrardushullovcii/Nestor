@@ -5,7 +5,7 @@ import type {
 } from "@nestor/contracts";
 import type { NavigateFunction } from "react-router-dom";
 import type { ResumePaneProps } from "../resume/resume-pane-model";
-import { ResumeApprovalButtons } from "../resume/resume-approval-buttons";
+import { ResumeApprovalButtons } from "../resume/controls/resume-approval-buttons";
 import type { ToastInput } from "@renderer/components/ui/toast";
 import { applicationPageUrl } from "@nestor/contracts";
 import { ExternalLink, RotateCcw } from "lucide-react";
@@ -13,7 +13,7 @@ import { Button } from "@renderer/components/ui/button";
 import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 import { OpenApplicationNeed } from "../../shared/notices/open-application-need";
 import { openPreparedApplication } from "../../application-detail/actions/open-application";
-import { describeError } from "../resume/resume-command-error";
+import { describeError } from "../resume/notices/resume-command-error";
 
 interface ResumeApplicationControlsProps {
   job: JobDetail;

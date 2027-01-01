@@ -1,10 +1,10 @@
 import type { JobDetail, ResumeDraft } from "@nestor/contracts";
-import type { PaneSnapshot } from "./resume-pane-model";
+import type { PaneSnapshot } from "../resume-pane-model";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import type { useOriginalResumeFile } from "./original-resume";
+import type { useOriginalResumeFile } from "../original-resume";
 import { ResumeFileTools } from "./resume-file-tools";
-import type { useResume } from "./use-resume";
-import type { ResumeBaseDiff } from "../changes/resume-diff-types";
+import type { useResume } from "../use-resume";
+import type { ResumeBaseDiff } from "../../changes/resume-diff-types";
 import {
   RESUME_VIEW_MODE_OPTIONS,
   type ResumeViewMode,
@@ -13,15 +13,15 @@ import {
 import { Button } from "@renderer/components/ui/button";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { HintTip } from "@renderer/components/ui/tooltip";
-import { PopoverButton } from "../../shared/tools/popover-button";
-import { FilterOption } from "../../lists/list-tools";
+import { PopoverButton } from "../../../shared/tools/popover-button";
+import { FilterOption } from "../../../lists/list-tools";
 import { cn } from "@renderer/lib/cn";
 import { ResumeHistoryTools } from "./resume-history-tools";
 import {
   LEVEL_CHOICE_HINT,
   LEVEL_LABEL,
   LEVELS,
-} from "../../shared/resume/resume-format";
+} from "../../../shared/resume/resume-format";
 
 interface ResumeViewControlsProps {
   job: JobDetail;

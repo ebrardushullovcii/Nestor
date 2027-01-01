@@ -1,6 +1,6 @@
 import { writesResumesOnShortlist, type ResumeLevel } from "@nestor/contracts";
 import { useState } from "react";
-import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
+import { useEffectWhileKeptRouteShown } from "../../../shared/layout/kept-route-visibility";
 
 /** Until a job has its own level, show the preference the writer will use.
  * Both Apply and rewrite_resume resolve it again in the service. */

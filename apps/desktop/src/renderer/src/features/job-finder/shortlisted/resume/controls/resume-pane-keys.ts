@@ -4,7 +4,7 @@ import {
   ASSISTANT_PANEL,
   isEditableShortcutTarget,
 } from "@renderer/lib/shortcut-events";
-import type { ResumePaneProps } from "./resume-pane-model";
+import type { ResumePaneProps } from "../resume-pane-model";
 
 interface ResumePaneKeys {
   props: ResumePaneProps;

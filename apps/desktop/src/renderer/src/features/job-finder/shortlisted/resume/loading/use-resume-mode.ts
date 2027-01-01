@@ -6,9 +6,9 @@ import {
   type ResumeDraft,
   type ResumeViewMode,
 } from "@nestor/contracts";
-import { useEffectWhileKeptRouteShown } from "../../shared/layout/kept-route-visibility";
-import type { ResumePreviewTarget } from "../../shared/resume/resume-preview";
-import type { ResumeEditorFocusRequest } from "../editor/resume-editor";
+import { useEffectWhileKeptRouteShown } from "../../../shared/layout/kept-route-visibility";
+import type { ResumePreviewTarget } from "../../../shared/resume/resume-preview";
+import type { ResumeEditorFocusRequest } from "../../editor/resume-editor";
 
 export function useResumeMode() {
   // A null preference follows the draft's default, even when the next draft

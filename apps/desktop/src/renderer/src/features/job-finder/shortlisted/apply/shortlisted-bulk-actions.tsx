@@ -10,7 +10,7 @@ import { Dialog } from "@renderer/components/ui/dialog";
 import { isSelected, type ListSelection } from "../../lists";
 import { plural } from "../../shared/triage-format";
 
-import { describeError } from "../resume/resume-command-error";
+import { describeError } from "../resume/notices/resume-command-error";
 import type { ShortlistedSort, Tab } from "../list/use-shortlist-tab";
 
 /**

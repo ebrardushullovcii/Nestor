@@ -6,7 +6,7 @@ import {
   isSupersededPreviewError,
   PREVIEW_DELAY_MS,
 } from "./resume-preview-drawing";
-import { describeError } from "./resume-command-error";
+import { describeError } from "../notices/resume-command-error";
 
 interface ResumePreviewDrawingInput {
   document: ResumeEditorState["document"];
