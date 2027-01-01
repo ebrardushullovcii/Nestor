@@ -10,9 +10,9 @@ import { plainText } from "../../../shared/notices/handoff-text";
 import { stillNeedsLines } from "../../../shared/triage-format";
 import { savesOnClick } from "../fields/instant-answer";
 import { describeError } from "../../task/task-answer-copy";
-import { askingEmployerRoles } from "../../workbench/triage-card-exits";
+import { askingEmployerRoles } from "../../workbench/cards/triage-card-exits";
 import { useRolePicker } from "./use-role-picker";
-import { useWorkbenchDraft } from "../../workbench/use-workbench-draft";
+import { useWorkbenchDraft } from "../../workbench/cards/use-workbench-draft";
 import type { WriteCardProps } from "./write-card-props";
 
 export function useWriteCardDraft({

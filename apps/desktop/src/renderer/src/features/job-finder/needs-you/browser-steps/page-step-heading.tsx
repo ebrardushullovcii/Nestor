@@ -1,7 +1,7 @@
 import type { NeedsYouTask, NeedsYouTriageItem } from "@nestor/contracts";
 import type { Dispatch, SetStateAction } from "react";
 import { handoffText } from "../../shared/notices/handoff-text";
-import { SelectBox } from "../workbench/triage-card-frame";
+import { SelectBox } from "../workbench/cards/triage-card-frame";
 import type { useWaitingApplication } from "../list/use-waiting-application";
 
 export function PageStepHeading({

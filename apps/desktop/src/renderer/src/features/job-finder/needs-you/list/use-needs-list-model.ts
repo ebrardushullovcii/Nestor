@@ -30,7 +30,7 @@ import { useNeedsSiteRows } from "./use-needs-site-rows";
 import { useNeedsTaskPage } from "../task/use-needs-task-page";
 import { useOpenNeedsRow } from "./use-open-needs-row";
 import type { useTriage } from "../workbench/use-triage";
-import { useWalkSelectedNeeds } from "../workbench/use-walk-selected-needs";
+import { useWalkSelectedNeeds } from "../workbench/selection/use-walk-selected-needs";
 
 type Props = NeedsViewProps & { workbench: ReturnType<typeof useTriage> };
 

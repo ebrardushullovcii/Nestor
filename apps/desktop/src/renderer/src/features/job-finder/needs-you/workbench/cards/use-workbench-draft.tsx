@@ -1,6 +1,6 @@
 import type { ProfileAnswerTarget, WorkbenchDraft } from "@nestor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { describeError } from "../task/task-answer-copy";
+import { describeError } from "../../task/task-answer-copy";
 
 /** The card is keyed by task ID. Persist the text and its destination together
  * without confirming either. Save answer waits for outstanding edits. */

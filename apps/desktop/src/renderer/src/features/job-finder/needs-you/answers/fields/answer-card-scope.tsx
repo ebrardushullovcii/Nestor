@@ -1,7 +1,7 @@
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import type { AnswerCardProps } from "./answer-card-props";
-import { CardExits, ProfileTargetNote } from "../../workbench/triage-card-exits";
+import { CardExits, ProfileTargetNote } from "../../workbench/cards/triage-card-exits";
 import type { useAnswerCardDraft } from "./use-answer-card-draft";
 
 export function AnswerCardScope({

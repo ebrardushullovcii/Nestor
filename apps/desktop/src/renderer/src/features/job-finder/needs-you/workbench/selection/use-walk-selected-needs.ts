@@ -1,13 +1,13 @@
 import type { NeedsYouTask } from "@nestor/contracts";
 import type { Dispatch, SetStateAction } from "react";
 import { useEffect, useState } from "react";
-import type { ListSelection } from "../../lists";
-import { isSelected, NO_SELECTION } from "../../lists";
-import { describeFailure } from "../../shared/notices/describe-failure";
-import { workThrough } from "../../shared/notices/work-through";
-import type { Item, SiteRow } from "../list/needs-list-items";
-import { readEveryMatchingTask, toWorkItem } from "../list/needs-list-items";
-import type { useNeedsTaskPage } from "../task/use-needs-task-page";
+import type { ListSelection } from "../../../lists";
+import { isSelected, NO_SELECTION } from "../../../lists";
+import { describeFailure } from "../../../shared/notices/describe-failure";
+import { workThrough } from "../../../shared/notices/work-through";
+import type { Item, SiteRow } from "../../list/needs-list-items";
+import { readEveryMatchingTask, toWorkItem } from "../../list/needs-list-items";
+import type { useNeedsTaskPage } from "../../task/use-needs-task-page";
 
 export function useWalkSelectedNeeds({
   selection,

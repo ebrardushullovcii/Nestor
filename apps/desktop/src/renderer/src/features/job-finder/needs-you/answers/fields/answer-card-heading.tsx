@@ -2,8 +2,8 @@ import { plural, waitingBadge } from "../../../shared/triage-format";
 import type { AnswerCardProps } from "./answer-card-props";
 import { PriorDecisions } from "../../profile-answers/prior-decisions";
 import { QuestionVersions } from "../../profile-answers/question-versions";
-import { StillNeeds } from "../../workbench/triage-card-exits";
-import { SelectBox } from "../../workbench/triage-card-frame";
+import { StillNeeds } from "../../workbench/cards/triage-card-exits";
+import { SelectBox } from "../../workbench/cards/triage-card-frame";
 import type { useAnswerCardDraft } from "./use-answer-card-draft";
 
 export function AnswerCardHeading({

@@ -86,7 +86,7 @@
   "apps/desktop/src/renderer/src/features/job-finder/shared/job-finder-utils.ts": {"exports": ["formatDuration"]},
   "apps/desktop/src/renderer/src/features/job-finder/settings/ai/settings-ai-behavior-section.tsx": {"exports": ["GOOGLE_SIGN_IN_URL"]},
   "apps/desktop/src/renderer/src/features/job-finder/lists/index.ts": {"exports": ["allLoadedSelected", "readErrorText", "selectAll"], "types": ["FitLevel"]},
-  "apps/desktop/src/renderer/src/features/job-finder/needs-you/workbench/settled-cards.tsx": {"types": ["Settled"]},
+  "apps/desktop/src/renderer/src/features/job-finder/needs-you/workbench/cards/settled-cards.tsx": {"types": ["Settled"]},
   "apps/desktop/src/renderer/src/features/job-finder/shared/triage-format.ts": {"exports": ["DAY_MS"]},
   "apps/desktop/src/renderer/src/features/job-finder/shared/resume/resume-format.ts": {"exports": ["describeResume"]},
   "apps/desktop/src/renderer/src/features/job-finder/shortlisted/job/shortlist-job-details.tsx": {"exports": ["formatEmploymentType"]},

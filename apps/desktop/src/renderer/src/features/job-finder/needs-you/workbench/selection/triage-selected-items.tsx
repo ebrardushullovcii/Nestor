@@ -1,6 +1,6 @@
 import type { NeedsYouTriage } from "@nestor/contracts";
 import type { Dispatch, SetStateAction } from "react";
-import type { TriageUnit } from "./triage-card-order";
+import type { TriageUnit } from "../cards/triage-card-order";
 
 export function triageSelectedItems({
   setSelected,

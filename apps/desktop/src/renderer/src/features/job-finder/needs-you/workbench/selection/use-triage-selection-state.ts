@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { OlderResult } from "../list/older-waiting";
+import type { OlderResult } from "../../list/older-waiting";
 
 export function useTriageSelectionState() {
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());

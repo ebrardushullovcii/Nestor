@@ -14,7 +14,7 @@ import { companiesLine, stillNeedsLines } from "../../../shared/triage-format";
 import type { AnswerCardProps } from "./answer-card-props";
 import { savesOnClick } from "./instant-answer";
 import { useRolePicker } from "../role-answers/use-role-picker";
-import { useWorkbenchDraft } from "../../workbench/use-workbench-draft";
+import { useWorkbenchDraft } from "../../workbench/cards/use-workbench-draft";
 
 export function useAnswerCardDraft({
   props,

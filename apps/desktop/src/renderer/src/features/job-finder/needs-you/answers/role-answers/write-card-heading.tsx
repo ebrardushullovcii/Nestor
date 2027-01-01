@@ -6,8 +6,8 @@ import {
 } from "../../../shared/triage-format";
 import { PriorDecisions } from "../../profile-answers/prior-decisions";
 import { QuestionVersions } from "../../profile-answers/question-versions";
-import { StillNeeds } from "../../workbench/triage-card-exits";
-import { SelectBox } from "../../workbench/triage-card-frame";
+import { StillNeeds } from "../../workbench/cards/triage-card-exits";
+import { SelectBox } from "../../workbench/cards/triage-card-frame";
 import type { useRolePicker } from "./use-role-picker";
 import type { useWriteCardDraft } from "./use-write-card-draft";
 import type { WriteCardProps } from "./write-card-props";

@@ -3,7 +3,7 @@ import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import type { ReactNode } from "react";
 import { companiesLine, plural } from "../../../shared/triage-format";
-import { CARD_CLASS, SelectBox } from "../../workbench/triage-card-frame";
+import { CARD_CLASS, SelectBox } from "../../workbench/cards/triage-card-frame";
 
 type ReviewGroup = {
   formText: string;

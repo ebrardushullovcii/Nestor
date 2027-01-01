@@ -2,7 +2,7 @@ import type {
   NeedsYouTriageCommandOutput,
   NeedsYouTriageItem,
 } from "@nestor/contracts";
-import { plural, shortItem } from "../../shared/triage-format";
+import { plural, shortItem } from "../../../shared/triage-format";
 
 // An Undo can resurface after several later saves. Only report what this
 // edit did. The cards and AnswerProgress show what still needs attention.

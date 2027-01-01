@@ -2,20 +2,20 @@ import type { NeedsYouTriage } from "@nestor/contracts";
 import { type ReactNode } from "react";
 import { type AnswerFollowUp } from "../progress/answer-progress";
 import { useOpenPageTasks } from "../browser-steps/page-steps";
-import { useSettledCards } from "./settled-cards";
-import { triageAnswerActions } from "./triage-answer-actions";
-import { triageCardRenderers } from "./triage-card-renderers";
+import { useSettledCards } from "./cards/settled-cards";
+import { triageAnswerActions } from "./selection/triage-answer-actions";
+import { triageCardRenderers } from "./cards/triage-card-renderers";
 import {
   triageBulkActions,
   triageSelectionActions,
   triageSkipAction,
-} from "./triage-queue-actions";
+} from "./selection/triage-queue-actions";
 import { triageSectionJumps } from "./triage-section-jumps";
-import { triageSelectedItems } from "./triage-selected-items";
+import { triageSelectedItems } from "./selection/triage-selected-items";
 import { useRunUndo, useUndoableAction } from "./use-triage";
 import { useTriageFocus } from "./use-triage-focus";
 import { useTriageGroups } from "./use-triage-groups";
-import { useTriageSelectionState } from "./use-triage-selection-state";
+import { useTriageSelectionState } from "./selection/use-triage-selection-state";
 
 /** A double click can land on a different employer after the first answer saves. */
 

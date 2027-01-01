@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { Button } from "@renderer/components/ui/button";
-import { UNDO_MS } from "./use-triage";
+import { UNDO_MS } from "../use-triage";
 
 /** A card that just left the Workbench, held in place for a moment. */
 export type Settled = {

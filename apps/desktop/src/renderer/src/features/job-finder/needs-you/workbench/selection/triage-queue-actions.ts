@@ -1,11 +1,11 @@
 import type { NeedsYouTriage, NeedsYouTriageItem } from "@nestor/contracts";
 import type { Dispatch, SetStateAction } from "react";
-import { plural } from "../../shared/triage-format";
-import type { OlderAction } from "../list/older-waiting";
-import type { useSettledCards } from "./settled-cards";
+import { plural } from "../../../shared/triage-format";
+import type { OlderAction } from "../../list/older-waiting";
+import type { useSettledCards } from "../cards/settled-cards";
 import { recheckLine, stopLine } from "./triage-command-copy";
-import type { useUndoableAction } from "./use-triage";
-import { runTriage } from "./use-triage";
+import type { useUndoableAction } from "../use-triage";
+import { runTriage } from "../use-triage";
 
 export function triageSelectionActions({
   setTriage,

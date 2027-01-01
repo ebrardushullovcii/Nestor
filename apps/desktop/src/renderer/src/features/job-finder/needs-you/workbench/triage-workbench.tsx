@@ -1,7 +1,7 @@
 import { AnswerTogether } from "../answers/shared-answers/answer-together";
 import { ParkedNeedsItems } from "../list/parked-needs-items";
-import { TriageQuickActions } from "./triage-quick-actions";
-import { TriageSelectedActions } from "./triage-selected-actions";
+import { TriageQuickActions } from "./selection/triage-quick-actions";
+import { TriageSelectedActions } from "./selection/triage-selected-actions";
 
 /** A double click can land on a different employer after the first answer saves. */
 
@@ -9,7 +9,7 @@ import { TriageSelectedActions } from "./triage-selected-actions";
  * Show shared questions first, followed by employer-specific decisions,
  * browser steps and any writing or files the person still needs to supply.
  */
-import { TriageBuckets } from "./triage-buckets";
+import { TriageBuckets } from "./cards/triage-buckets";
 import {
   useTriageWorkbench,
   type TriageWorkbenchProps,

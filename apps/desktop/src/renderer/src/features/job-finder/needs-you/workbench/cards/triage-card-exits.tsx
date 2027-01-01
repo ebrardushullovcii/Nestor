@@ -7,8 +7,8 @@ import { Button } from "@renderer/components/ui/button";
 import { HintTip } from "@renderer/components/ui/tooltip";
 import { cn } from "@renderer/lib/cn";
 import { Link } from "react-router-dom";
-import type { StillNeedsLine } from "../../shared/triage-format";
-import { applicationStepsRoute, plural } from "../../shared/triage-format";
+import type { StillNeedsLine } from "../../../shared/triage-format";
+import { applicationStepsRoute, plural } from "../../../shared/triage-format";
 
 /** The waiting roles at the employer of the first (asking) role. */
 export function askingEmployerRoles(

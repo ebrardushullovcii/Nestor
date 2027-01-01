@@ -13,14 +13,14 @@ import {
   eligibilityAlwaysToast,
   plural,
   shortItem,
-} from "../../shared/triage-format";
-import type { AnswerFollowUp } from "../progress/answer-progress";
-import type { ScopedAnswer } from "../answers/shared-answers/scoped-answer";
-import type { useSettledCards } from "./settled-cards";
-import { writeKey } from "./triage-card-order";
+} from "../../../shared/triage-format";
+import type { AnswerFollowUp } from "../../progress/answer-progress";
+import type { ScopedAnswer } from "../../answers/shared-answers/scoped-answer";
+import type { useSettledCards } from "../cards/settled-cards";
+import { writeKey } from "../cards/triage-card-order";
 import { answerReceipt } from "./triage-command-copy";
-import type { useUndoableAction } from "./use-triage";
-import { runTriage } from "./use-triage";
+import type { useUndoableAction } from "../use-triage";
+import { runTriage } from "../use-triage";
 
 export function triageAnswerActions({
   act,

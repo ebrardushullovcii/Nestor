@@ -1,4 +1,4 @@
-import { CARD_CLASS, holdWhileSettling } from "../../workbench/triage-card-frame";
+import { CARD_CLASS, holdWhileSettling } from "../../workbench/cards/triage-card-frame";
 import { useWriteCardDraft } from "./use-write-card-draft";
 import { WriteCardActions } from "./write-card-actions";
 import { WriteCardHeading } from "./write-card-heading";

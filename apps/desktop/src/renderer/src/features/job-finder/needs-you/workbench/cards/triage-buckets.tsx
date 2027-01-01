@@ -1,6 +1,6 @@
-import { CONFIRM_STEP_DONE_ACTION } from "../../shared/navigation/job-finder-browser-handoff-copy";
-import { EMPLOYER_ANSWER_SCOPE } from "../../shared/triage-format";
-import { OlderWaiting } from "../list/older-waiting";
+import { CONFIRM_STEP_DONE_ACTION } from "../../../shared/navigation/job-finder-browser-handoff-copy";
+import { EMPLOYER_ANSWER_SCOPE } from "../../../shared/triage-format";
+import { OlderWaiting } from "../../list/older-waiting";
 import { Bucket } from "./triage-card-frame";
 import { writeKey } from "./triage-card-order";
 
@@ -10,7 +10,7 @@ import { writeKey } from "./triage-card-order";
  * Show shared questions first, followed by employer-specific decisions,
  * browser steps and any writing or files the person still needs to supply.
  */
-import type { TriageWorkbenchModel } from "./use-triage-workbench";
+import type { TriageWorkbenchModel } from "../use-triage-workbench";
 export function TriageBuckets({ model }: { model: TriageWorkbenchModel }) {
   const { groups, editor, picked, bulk, render, sections, runUndo } = model;
   const {

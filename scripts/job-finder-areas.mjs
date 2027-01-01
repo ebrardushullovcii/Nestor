@@ -64,6 +64,8 @@ export const JOB_FINDER_AREA_PARTS = {
     "cover-letter",
   ],
   "needs-you": [
+    "workbench/cards",
+    "workbench/selection",
     "answers/shared-answers",
     "answers/role-answers",
     "answers/fields",
