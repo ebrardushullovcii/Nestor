@@ -10,6 +10,7 @@ import { Button } from "@renderer/components/ui/button";
 import { desktopPlatform } from "@renderer/components/workspace/platform";
 import { Dialog } from "@renderer/components/ui/dialog";
 import { Spinner } from "@renderer/components/ui/spinner";
+import { pasteAddress } from "@renderer/lib/paste-address";
 import { Problem, useAttempt } from "../shared/attempt";
 import { SettingRow, ChoiceSetting } from "../shared/setting-fields";
 
@@ -232,10 +233,12 @@ function Step({
   children,
   action,
   open,
+  note,
 }: {
   children: ReactNode;
   action: string;
   open: (() => void) | undefined;
+  note?: string | undefined;
 }) {
   return (
     <li className="text-(length:--text-small) leading-5 text-foreground">
@@ -250,6 +253,11 @@ function Step({
           >
             {action}
           </Button>
+        ) : null}
+        {note ? (
+          <span role="status" className="text-foreground-soft">
+            {note}
+          </span>
         ) : null}
       </div>
     </li>
@@ -270,15 +278,16 @@ function Steps({
     profiles.find(({ key }) => key === chosen) ??
     profiles.find((item) => item.isDefaultSystemBrowser) ??
     profiles[0];
+  const [copied, setCopied] = useState<string>();
   const page = () =>
-    void attempt(() =>
-      opened(
-        companion()?.launchProfile({
-          profileKey: profile!.key,
-          openExtensionsPage: true,
-        }),
-      ),
-    );
+    void attempt(async () => {
+      const result = companion()?.launchProfile({
+        profileKey: profile!.key,
+        openExtensionsPage: true,
+      });
+      await opened(result);
+      setCopied((await result)?.copiedAddress);
+    });
   const folder = () =>
     void attempt(() => opened(companion()?.revealExtensionFolder()));
   return (
@@ -301,7 +310,11 @@ function Steps({
         hint="Nestor usually connects automatically after the second step."
         footer={
           <ol className="grid list-decimal gap-3 pl-5">
-            <Step action="Open the Extensions page" open={profile && page}>
+            <Step
+              action="Open the Extensions page"
+              open={profile && page}
+              note={copied && pasteAddress(copied)}
+            >
               In Chrome or Edge, turn on Developer mode at the top right. Leave
               it on, or the browser turns Nestor off.
             </Step>

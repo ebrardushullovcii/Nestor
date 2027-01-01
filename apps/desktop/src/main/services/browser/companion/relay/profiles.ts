@@ -86,6 +86,13 @@ export async function launchProfile(
 ): Promise<CompanionLaunchResult> {
   if (!relay.profiles.size) await refreshProfiles(relay);
   const id = input.browserId ?? getPinnedState(relay).pinnedBrowserId;
+  if (
+    input.openExtensionsPage &&
+    !input.profileKey &&
+    id &&
+    (await openInExtension(relay, id))
+  )
+    return { launched: true, detail: "Opened the extensions page." };
   const descriptor = input.profileKey
     ? relay.profiles.get(input.profileKey)
     : findProfileDescriptor(relay, id ? resolveLaunchTarget(relay, id) : null);
@@ -94,7 +101,37 @@ export async function launchProfile(
       launched: false,
       detail: "Select an installed browser profile.",
     };
-  return relay.launch(descriptor, { ...input, background: false });
+  const result = await relay.launch(descriptor, { background: false });
+  const { copyText } = relay.options;
+  if (!input.openExtensionsPage || !result.launched || !copyText) return result;
+  const copiedAddress = extensionsPage(descriptor.profile.family);
+  await copyText(copiedAddress);
+  return { ...result, copiedAddress };
+}
+
+const extensionsPage = (family: ExternalBrowserFamily | null | undefined) =>
+  family === "edge" ? "edge://extensions" : "chrome://extensions";
+
+/**
+ * Chrome and Edge open an empty tab when another program asks for their
+ * extensions page. Only an extension that runs there can open it.
+ */
+async function openInExtension(relay: RelayState, browserId: string) {
+  const connection = relay.connections.get(browserId);
+  if (!connection) return false;
+  try {
+    const { tabId } = await connection.request("tabs.create", {
+      url: extensionsPage(relay.store.get(browserId)?.browser.browserFamily),
+      personalHandoff: true,
+      muted: false,
+      group: false,
+      separateWindow: false,
+    });
+    await connection.request("tabs.focus", { tabId });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function revealExtensionFolder(

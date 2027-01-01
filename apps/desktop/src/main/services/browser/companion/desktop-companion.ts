@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { app, safeStorage, shell } from "electron";
+import { app, clipboard, safeStorage, shell } from "electron";
 import {
   externalBrowserPreferenceOf,
   type CompanionLaunchResult,
@@ -104,6 +104,7 @@ export async function startDesktopCompanion() {
     extensionAvailable,
     expectedBuildInfo: expectedExtensionBuildInfo,
     revealExtensionFolder,
+    copyText: async (text) => clipboard.writeText(text),
     ...(usedFallback
       ? {}
       : { placeOffer: (offer) => placeOffer(directory, offer) }),

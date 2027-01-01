@@ -41,6 +41,7 @@ export interface RelayOptions {
   extensionAvailable?: () => boolean;
   expectedBuildInfo?: () => CompanionBuildInfo | null;
   revealExtensionFolder?: () => CompanionLaunchResult;
+  copyText?: (text: string) => Promise<void>;
   /** Hands the open pairing to the extension; null when it closes. */
   placeOffer?: (offer: CompanionOffer | null) => void;
 }
