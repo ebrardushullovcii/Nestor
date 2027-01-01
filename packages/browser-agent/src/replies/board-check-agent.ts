@@ -23,12 +23,12 @@ import {
   withReasoningTask,
   type LLMClient,
 } from "../agent/contracts";
-import { describeObservation } from "../apply/apply-prompts";
 import { TEXT_RETENTION_MS, textRetentionError } from "../apply/text-retention";
 import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import { KEYBOARD_INSTRUCTIONS } from "../keyboard-instructions";
 import { createKeyboardTools } from "../keyboard-tools";
 import type { ReplyCheckTrackedApplication } from "./reply-check-agent";
+import { describeObservation } from "../apply/page/page-changes";
 
 export const boardCheckStatusValues = [
   "available",
@@ -1042,7 +1042,9 @@ export async function runBoardCheckAgent(
     timeZone: input.timeZone,
     boardUrl: sanitizeRecordedUrl(input.boardUrl),
     ...(savedHistoryUrl ? { savedHistoryUrl } : {}),
-    ...(input.siteSignInState ? { siteSignInState: input.siteSignInState } : {}),
+    ...(input.siteSignInState
+      ? { siteSignInState: input.siteSignInState }
+      : {}),
     ...(input.previousCheck ? { previousCheck: input.previousCheck } : {}),
     candidate: {
       name: input.candidateName,

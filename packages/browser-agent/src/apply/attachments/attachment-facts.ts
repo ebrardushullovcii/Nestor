@@ -1,5 +1,5 @@
 import type { ApplicationAttemptProgress } from "@nestor/contracts";
-import { holdsAnswer, observedAttachmentLifecycle } from "../form-facts";
+import { holdsAnswer } from "../form-state/field-answers";
 
 export { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
 import { screenKey } from "../form-replay";
@@ -16,6 +16,7 @@ import {
   pageUrlFromFieldKey,
   uploadedFrom,
 } from "./tracked-attachment";
+import { observedAttachmentLifecycle } from "./upload-state";
 
 function originOf(url: string | undefined): string | undefined {
   return url === undefined ? undefined : URL.parse(url)?.origin;

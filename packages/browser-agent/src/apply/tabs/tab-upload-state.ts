@@ -1,15 +1,17 @@
-import {
-  countPositiveNonEditableFileMentionsBySurface,
-  fileNameMatchesInText,
-  textShowsFileNamePositively,
-  type ObservedAttachmentLifecycle,
-  type PositiveFileMentionCounts,
-} from "../form-facts";
 import type {
   ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
 } from "../types";
+import {
+  fileNameMatchesInText,
+  textShowsFileNamePositively,
+} from "../attachments/file-names-in-text";
+import {
+  countPositiveNonEditableFileMentionsBySurface,
+  type PositiveFileMentionCounts,
+} from "../attachments/files-on-page";
+import type { ObservedAttachmentLifecycle } from "../attachments/upload-state";
 
 export interface AuxiliaryTrackedAttachment {
   entry: ApplyAgentResult["attachments"][number];

@@ -1,11 +1,11 @@
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
-import { describeObservation } from "./apply/apply-prompts";
 import {
   isVerificationMailboxUrl,
   setAuxiliaryVerificationTraceOmitted,
 } from "@nestor/core/run-trace";
 import { z } from "zod";
+import { describeObservation } from "./apply/page/page-changes";
 
 export const MAILBOX_INSTRUCTIONS =
   "Keep the application's form open. Use open_tab to read emailed verification codes in Gmail in this same browser session, switch_tab with the form tab's id to type the code, then close_tab for the mailbox when finished. Emailed codes may be used transiently for the step that needs them; never put a code in saved answers, the profile, reports, evidence or tool reasons. Passwords, cookies, tokens and non-email MFA secrets stay outside model context. If a real mailbox attempt cannot retrieve the code, hand off the step on the open form through Needs you.";

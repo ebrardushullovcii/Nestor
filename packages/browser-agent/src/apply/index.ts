@@ -20,14 +20,14 @@ export {
 } from "./apply-tools";
 
 export {
-  applyObservationView,
-  applyStepShape,
   createApplySharedGuidance,
   createApplySystemPrompt,
   createApplyTaskPrompt,
   createApplyUserPrompt,
-  describeObservation,
-} from "./apply-prompts";
+} from "./prompts/apply-prompts";
+
+export { applyStepShape, describeObservation } from "./page/page-changes";
+export { applyObservationView } from "./page/page-view";
 
 export {
   inferActionKind,
@@ -45,11 +45,11 @@ export {
   type CoverLetterRequest,
 } from "./documents/cover-letter";
 
+export { createApplyPageHands } from "./page/page-hands";
 export {
   buildApplyFormObservation,
-  createApplyPageHands,
   readStepPosition,
-} from "./page-hands";
+} from "./page/build-observation";
 
 export { buildPendingQuestion } from "./needs-you/pending-question";
 export {
@@ -62,11 +62,14 @@ export {
 export { executeApplyProposal } from "./actions/execute-proposal";
 export { questionPrompt } from "./question-text";
 export {
-  fileUploadProblems,
   STEP_HANDOVER_QUESTION_ID,
   UPLOAD_REPAIR_QUESTION_ID,
+} from "./form-state/field-answers";
+
+export {
+  fileUploadProblems,
   type FileUploadProblem,
-} from "./form-facts";
+} from "./attachments/upload-state";
 
 export {
   completeTaskLocalSignIn,

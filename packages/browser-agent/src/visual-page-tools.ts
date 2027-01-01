@@ -10,7 +10,7 @@ import {
   type BrowserPointerInput,
 } from "@nestor/contracts";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
-import { describeObservation } from "./apply/apply-prompts";
+import { describeObservation } from "./apply/page/page-changes";
 
 export interface VisualPageToolHooks {
   onScreenshot?: (

@@ -2,7 +2,7 @@ import type { AgentLoopTool } from "@nestor/agent-runtime";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { accountDraftFacts } from "../../account-credential-tool";
 import { signInSessionFacts } from "../../tab-tools";
-import { createApplySharedGuidance } from "../apply-prompts";
+import { createApplySharedGuidance } from "../prompts/apply-prompts";
 import type { ApplyRun } from "../run/apply-run";
 import { countPriorOriginFailedSends } from "../send-request-evidence";
 import type { ApplyPageHands } from "../types";

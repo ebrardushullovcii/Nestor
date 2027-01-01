@@ -1,4 +1,4 @@
-import { controlValueFingerprint } from "../form-facts";
+import { controlValueFingerprint } from "../form-state/field-answers";
 import type { ApplyExecutionOutcome } from "./execution";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
 import type { DeferredFillRecord } from "../run/run-records";

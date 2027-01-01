@@ -1,7 +1,6 @@
 import { onProposalStart, onProposalOutcome } from "../timing/apply-clock";
 import { randomUUID } from "node:crypto";
 import type { AgentLoopToolOutcome } from "@nestor/agent-runtime";
-import { applyStepShape } from "../apply-prompts";
 import { executeApplyProposal } from "./execute-proposal";
 import type { ApplyProposal } from "../types";
 import type {
@@ -41,6 +40,7 @@ import {
 import { sendApplication } from "../sends/send-application";
 import { readLatestSelectResult } from "../run/run-config";
 import { storeContextPart } from "../run/run-records";
+import { applyStepShape } from "../page/page-changes";
 
 export async function runProposal(
   run: ApplyRun,

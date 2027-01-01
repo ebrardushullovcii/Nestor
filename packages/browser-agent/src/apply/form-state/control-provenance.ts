@@ -1,5 +1,5 @@
 import { normalizeFormQuestionPrompt } from "@nestor/contracts";
-import { controlValueFingerprint } from "../form-facts";
+import { controlValueFingerprint } from "./field-answers";
 import type { ApplyFormControl, ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import { reviewLabel, stablePickerAlias, fieldKeyFor } from "./field-keys";

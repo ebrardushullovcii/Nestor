@@ -1,8 +1,8 @@
 import { recordFullView } from "./view-history";
-import { formatApplyObservationView } from "../apply-prompts";
 import { observedFormUrl, type ApplyConversation } from "./apply-conversation";
 import { restartAnswerUpdates } from "./saved-answer-updates";
 import { buildTurnFacts } from "./turn-facts";
+import { formatApplyObservationView } from "../page/page-changes";
 
 /**
  * Replace the complete history projection before context paging. Appending

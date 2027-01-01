@@ -1,4 +1,4 @@
-import { controlValueFingerprint } from "../form-facts";
+import { controlValueFingerprint } from "../form-state/field-answers";
 import { recordAgentControlWrite } from "../form-state/record-writes";
 import { saveProgress } from "../page/save-progress";
 import {

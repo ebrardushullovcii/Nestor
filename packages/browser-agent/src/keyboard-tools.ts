@@ -7,13 +7,13 @@ import {
   rememberVerificationSecret,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { describeObservation } from "./apply/apply-prompts";
 import { observedCommittedCallingCode } from "./apply/phone-answer";
 import {
   formatBoundedOptionList,
   type StoreContextPart,
 } from "./apply/picker-options";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
+import { describeObservation } from "./apply/page/page-changes";
 
 export const KEYBOARD_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
   {

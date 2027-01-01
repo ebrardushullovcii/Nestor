@@ -12,7 +12,6 @@ import { createApplyTiming } from "../timing/apply-clock";
 import { createVerificationLookupTrace } from "../apply-access-trace";
 import { createApplyModelActivity } from "../model-activity";
 import { buildCanonicalProfileIdentity } from "../send-outcome-state";
-import type { ApplyObservationView } from "../apply-prompts";
 import { createPrimaryUploadObservationTracker } from "../attachment-receipt";
 import type { OwnBrowserAuxiliaryHandoffSnapshot } from "../tabs/own-browser-handoff";
 import type {
@@ -52,6 +51,7 @@ import type {
 } from "../attachments/tracked-attachment";
 import type { ReviewFormBucket } from "../tabs/review-form";
 import type { AuxiliaryTabFormState } from "../tabs/tab-form";
+import type { ApplyObservationView } from "../page/page-view";
 
 /** What one application was started with. */
 class ApplyRunStart {

@@ -1,7 +1,6 @@
 import type { AgentLoopMessage } from "@nestor/agent-runtime";
 import type { ApplyFormObservation } from "../../apply/types";
 import { createViewLedger } from "../../superseded-views";
-import { collapseBlankRuns } from "../../apply/apply-prompts";
 import type { AnnotatedKnownView } from "../shared/known-postings";
 import { searchObservationDelta } from "./observation-delta";
 import {
@@ -9,6 +8,7 @@ import {
   compactSearchObservation,
   formatCompactedSearchObservation,
 } from "./compact-observation";
+import { collapseBlankRuns } from "../../apply/page/page-view";
 
 /**
  * Values most visible page entries share, stated once in every full view

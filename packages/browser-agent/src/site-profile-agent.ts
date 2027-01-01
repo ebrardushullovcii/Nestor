@@ -28,7 +28,6 @@ import {
   withReasoningTask,
   type LLMClient,
 } from "./agent/contracts";
-import { describeObservation } from "./apply/apply-prompts";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
 import {
   describeBrowserPermissions,
@@ -38,6 +37,7 @@ import { KEYBOARD_INSTRUCTIONS } from "./keyboard-instructions";
 import { createPageTools, type PageTools } from "./page-tools";
 import { signInSessionFacts } from "./tab-tools";
 import { reportText, siteProfileReportTool } from "./site-profile-report";
+import { describeObservation } from "./apply/page/page-changes";
 
 export interface SiteProfileAgentInput {
   hands: ApplyPageHands;

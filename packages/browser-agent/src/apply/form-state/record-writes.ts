@@ -1,4 +1,4 @@
-import { controlValueFingerprint } from "../form-facts";
+import { controlValueFingerprint } from "./field-answers";
 import { questionPrompt } from "../question-text";
 import {
   isApplicantAnswerControl,

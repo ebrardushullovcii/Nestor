@@ -36,12 +36,12 @@ import {
   withReasoningTask,
   type LLMClient,
 } from "../agent/contracts";
-import { describeObservation } from "../apply/apply-prompts";
 import { TEXT_RETENTION_MS, textRetentionError } from "../apply/text-retention";
 import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import { KEYBOARD_INSTRUCTIONS } from "../keyboard-instructions";
 import { createKeyboardTools } from "../keyboard-tools";
 import { KNOWN_WEBMAIL, KNOWN_WEBMAIL_ORIGINS } from "./webmail";
+import { describeObservation } from "../apply/page/page-changes";
 
 export interface ReplyCheckTrackedApplication {
   jobId: number;
@@ -150,7 +150,10 @@ const URL_WITH_SCHEME_RE = /^https?:\/\/\S+$/iu;
 function originOf(url: string | null | undefined): string | null {
   if (!url) return null;
   const parsed = URL.parse(url);
-  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+  ) {
     return null;
   }
   return parsed.origin.toLowerCase();
@@ -186,7 +189,10 @@ function stripPrivateUrls(
 
 function isPlaceholderOnly(value: string): boolean {
   const cleaned = value
-    .replace(/\[(?:mailbox text|mailbox address|code|secret|link) omitted\]/giu, "")
+    .replace(
+      /\[(?:mailbox text|mailbox address|code|secret|link) omitted\]/giu,
+      "",
+    )
     .replace(/[\s.,;:!?()[\]"'—–-]+/gu, "");
   return cleaned.length === 0;
 }
@@ -302,7 +308,10 @@ function sanitizeMeetingPlace(
       return parsed.origin;
     }
     const traced = String(traceSafe(safeUrl));
-    if (traced.includes("[secret omitted]") || traced.includes("[code omitted]")) {
+    if (
+      traced.includes("[secret omitted]") ||
+      traced.includes("[code omitted]")
+    ) {
       return parsed.origin;
     }
     return traced;
@@ -491,7 +500,10 @@ function createReadOnlyMailboxTools(
             `${url} would not open: ${moved.error}\n\nThe page now:\n\n${describe(await observe())}`,
           );
         }
-        return ok(`Opened ${moved.url}.\n\nThe page now:\n\n${describe(await observe())}`, true);
+        return ok(
+          `Opened ${moved.url}.\n\nThe page now:\n\n${describe(await observe())}`,
+          true,
+        );
       },
     },
     {
@@ -534,7 +546,10 @@ function createReadOnlyMailboxTools(
             `That link left the mailbox, so reply checking returned to the mailbox.\n\nThe page now:\n\n${describe(await observe())}`,
           );
         }
-        return ok(`Opened mailbox link.\n\nThe page now:\n\n${describe(obs)}`, true);
+        return ok(
+          `Opened mailbox link.\n\nThe page now:\n\n${describe(obs)}`,
+          true,
+        );
       },
     },
     {
@@ -655,7 +670,8 @@ function createReadOnlyMailboxTools(
       isWait: true,
       execute: async (raw) => {
         const requested = parseToolArguments(raw).milliseconds;
-        const ms = typeof requested === "number" ? Math.max(0, requested) : 1_000;
+        const ms =
+          typeof requested === "number" ? Math.max(0, requested) : 1_000;
         await hands.wait(ms);
         return ok(
           `Waited ${Math.round(ms)}ms.\n\nThe page now:\n\n${describe(await observe())}`,
@@ -678,7 +694,10 @@ function createReadOnlyMailboxTools(
             `Could not go back: ${back.error}\n\nThe page now:\n\n${describe(await observe())}`,
           );
         }
-        return ok(`Went back.\n\nThe page now:\n\n${describe(await observe())}`, true);
+        return ok(
+          `Went back.\n\nThe page now:\n\n${describe(await observe())}`,
+          true,
+        );
       },
     },
   ];
@@ -698,7 +717,9 @@ function createReadOnlyMailboxTools(
 }
 
 /** A check time alone says nothing about when the last message arrived. */
-function latestMailboxEventAt(app: ReplyCheckTrackedApplication): string | null {
+function latestMailboxEventAt(
+  app: ReplyCheckTrackedApplication,
+): string | null {
   let latest: { ms: number; iso: string } | null = null;
   for (const event of app.events) {
     if (event.source !== "mailbox" || event.atPrecision === "unknown") continue;
@@ -738,7 +759,8 @@ function createReplyApplicationTool(
       type: "function",
       function: {
         name: "read_reply_applications",
-        description: "Get application and event history for any job IDs in trackedApplications, including all roles that could match a reply. For statusAtPrecision and event atPrecision, 'day' means only the calendar day in timeZone is known. With 'unknown', statusAt or at is only when Nestor recorded the update. The employer's timing is unknown.",
+        description:
+          "Get application and event history for any job IDs in trackedApplications, including all roles that could match a reply. For statusAtPrecision and event atPrecision, 'day' means only the calendar day in timeZone is known. With 'unknown', statusAt or at is only when Nestor recorded the update. The employer's timing is unknown.",
         parameters: {
           type: "object",
           properties: { jobIds: { type: "array", items: { type: "integer" } } },
@@ -750,39 +772,49 @@ function createReplyApplicationTool(
     execute: (raw) => {
       const ids = parseToolArguments(raw).jobIds;
       const requested = new Set(Array.isArray(ids) ? ids : []);
-      const details = applications.filter((app) => requested.has(app.jobId)).map((app) => ({
-        jobId: app.jobId,
-        company: app.company,
-        title: app.title,
-        location: app.location,
-        postingUrl: sanitizeRecordedUrl(app.url),
-        applicationUrl: app.applyUrl ? sanitizeRecordedUrl(app.applyUrl) : null,
-        status: app.status,
-        statusSource: app.statusSource,
-        appliedAt: app.appliedAt,
-        statusAt: app.statusAt,
-        statusAtPrecision: app.statusAtPrecision,
-        manualStatusAt: app.manualStatusAt,
-        archived: app.archivedAt !== null,
-        existingEvents: app.events.map((event) => ({
-          id: event.id,
-          kind: event.kind,
-          at: event.at,
-          title: event.title,
-          ...(event.kind === "assessment" || event.kind === "interview"
-            ? { eventStatus: event.eventStatus ?? (event.doneAt
-                ? event.kind === "assessment" ? "submitted" : "completed"
-                : "open") }
-            : {}),
-          notes: sanitizeReplyText(event.body, mailboxOrigins),
-          dueAt: event.dueAt,
-          doneAt: event.doneAt,
-          place: event.place,
-          source: event.source ?? "manual",
-          editedByPerson: Boolean(event.editedAt),
-          ...(event.atPrecision ? { atPrecision: event.atPrecision } : {}),
-        })),
-      }));
+      const details = applications
+        .filter((app) => requested.has(app.jobId))
+        .map((app) => ({
+          jobId: app.jobId,
+          company: app.company,
+          title: app.title,
+          location: app.location,
+          postingUrl: sanitizeRecordedUrl(app.url),
+          applicationUrl: app.applyUrl
+            ? sanitizeRecordedUrl(app.applyUrl)
+            : null,
+          status: app.status,
+          statusSource: app.statusSource,
+          appliedAt: app.appliedAt,
+          statusAt: app.statusAt,
+          statusAtPrecision: app.statusAtPrecision,
+          manualStatusAt: app.manualStatusAt,
+          archived: app.archivedAt !== null,
+          existingEvents: app.events.map((event) => ({
+            id: event.id,
+            kind: event.kind,
+            at: event.at,
+            title: event.title,
+            ...(event.kind === "assessment" || event.kind === "interview"
+              ? {
+                  eventStatus:
+                    event.eventStatus ??
+                    (event.doneAt
+                      ? event.kind === "assessment"
+                        ? "submitted"
+                        : "completed"
+                      : "open"),
+                }
+              : {}),
+            notes: sanitizeReplyText(event.body, mailboxOrigins),
+            dueAt: event.dueAt,
+            doneAt: event.doneAt,
+            place: event.place,
+            source: event.source ?? "manual",
+            editedByPerson: Boolean(event.editedAt),
+            ...(event.atPrecision ? { atPrecision: event.atPrecision } : {}),
+          })),
+        }));
       return Promise.resolve<AgentLoopToolOutcome>({
         kind: "ok",
         content: JSON.stringify(details),
@@ -823,12 +855,16 @@ function createMessageProcessedTool(
     execute: (raw) => {
       const args = parseToolArguments(raw);
       const jobId = typeof args.jobId === "number" ? args.jobId : NaN;
-      const outcome = replyCheckOutcomeValues.find((value) => value === args.outcome);
+      const outcome = replyCheckOutcomeValues.find(
+        (value) => value === args.outcome,
+      );
       const subjectKey = asNonBlank(args.subjectKey);
       const messageDate = asNonBlank(args.messageDate);
       if (!validJobIds.has(jobId) || !outcome || !subjectKey || !messageDate) {
         return Promise.resolve(
-          ok("was_message_processed needs a tracked jobId, an outcome, subjectKey and messageDate."),
+          ok(
+            "was_message_processed needs a tracked jobId, an outcome, subjectKey and messageDate.",
+          ),
         );
       }
       const timestamp = (value: unknown) => {
@@ -910,12 +946,13 @@ function createFinishReplyCheckTool(
                   key: {
                     type: "string",
                     description:
-                      "Short label unique within this check (e.g. \"f1\") so later findings can refer to this one.",
+                      'Short label unique within this check (e.g. "f1") so later findings can refer to this one.',
                   },
                   completeEventId: {
                     type: ["integer", "null"],
                     minimum: 1,
-                    description: "For assessment_completed, the exact open assessment id in existingEvents.",
+                    description:
+                      "For assessment_completed, the exact open assessment id in existingEvents.",
                   },
                   stageChange: {
                     type: "string",
@@ -923,7 +960,8 @@ function createFinishReplyCheckTool(
                   },
                   keepCurrentStatus: {
                     type: "boolean",
-                    description: "Record the event but keep the current stage for historical or informational messages.",
+                    description:
+                      "Record the event but keep the current stage for historical or informational messages.",
                   },
                   rescheduleEventId: {
                     type: ["integer", "null"],
@@ -1001,7 +1039,14 @@ function createFinishReplyCheckTool(
                     additionalProperties: false,
                   },
                 },
-                required: ["candidateJobIds", "company", "reason", "outcome", "title", "messageRef"],
+                required: [
+                  "candidateJobIds",
+                  "company",
+                  "reason",
+                  "outcome",
+                  "title",
+                  "messageRef",
+                ],
                 additionalProperties: false,
               },
             },
@@ -1030,8 +1075,14 @@ function createFinishReplyCheckTool(
               items: {
                 type: "object",
                 properties: {
-                  from: { type: "string", description: "First sent date, YYYY-MM-DD." },
-                  to: { type: "string", description: "Last sent date, YYYY-MM-DD." },
+                  from: {
+                    type: "string",
+                    description: "First sent date, YYYY-MM-DD.",
+                  },
+                  to: {
+                    type: "string",
+                    description: "Last sent date, YYYY-MM-DD.",
+                  },
                 },
                 required: ["from", "to"],
                 additionalProperties: false,
@@ -1081,16 +1132,23 @@ function createFinishReplyCheckTool(
       const sanitizedAmbiguous = data.ambiguous
         .map((entry) => {
           const filteredIds = [
-            ...new Set(entry.candidateJobIds.filter((id) => validJobIds.has(id))),
+            ...new Set(
+              entry.candidateJobIds.filter((id) => validJobIds.has(id)),
+            ),
           ];
           if (filteredIds.length === 0) return null;
           const knownFacts = filteredIds.flatMap((id) => {
             const app = byJobId.get(id);
             return app ? [app.company, app.title, app.location] : [];
           });
-          const title = sanitizeVisibleReplyText(entry.title, mailboxOrigins, knownFacts) ??
+          const title =
+            sanitizeVisibleReplyText(entry.title, mailboxOrigins, knownFacts) ??
             (entry.outcome ? FALLBACK_TITLE_BY_OUTCOME[entry.outcome] : null);
-          const summary = sanitizeVisibleReplyText(entry.summary, mailboxOrigins, knownFacts);
+          const summary = sanitizeVisibleReplyText(
+            entry.summary,
+            mailboxOrigins,
+            knownFacts,
+          );
           const place = sanitizeMeetingPlace(entry.place, mailboxOrigins);
           return {
             candidateJobIds: filteredIds,
@@ -1117,14 +1175,31 @@ function createFinishReplyCheckTool(
       const receiptsByJob = new Map<number, ReplyCheckReceipt>();
       for (const { jobId, receivedAt } of data.receipts) {
         if (byJobId.get(jobId)?.mailboxReceipt == null) continue;
-        receiptsByJob.set(jobId, { jobId, result: "receipt_observed", receivedAt });
+        receiptsByJob.set(jobId, {
+          jobId,
+          result: "receipt_observed",
+          receivedAt,
+        });
       }
       // A miss is recorded only for mail the model says it read to the end.
       for (const { jobId, appliedAt, mailboxReceipt } of applications) {
         const sentOn = localDay(appliedAt, timeZone);
-        if (mailboxReceipt !== "awaiting" || !sentOn || receiptsByJob.has(jobId)) continue;
-        if (data.receiptDatesRead.some(({ from, to }) => from <= sentOn && sentOn <= to))
-          receiptsByJob.set(jobId, { jobId, result: "no_receipt_observed", receivedAt: null });
+        if (
+          mailboxReceipt !== "awaiting" ||
+          !sentOn ||
+          receiptsByJob.has(jobId)
+        )
+          continue;
+        if (
+          data.receiptDatesRead.some(
+            ({ from, to }) => from <= sentOn && sentOn <= to,
+          )
+        )
+          receiptsByJob.set(jobId, {
+            jobId,
+            result: "no_receipt_observed",
+            receivedAt: null,
+          });
       }
 
       const sanitizedResult: ReplyCheckAgentResult = {
@@ -1132,7 +1207,9 @@ function createFinishReplyCheckTool(
         statusNote: sanitizeVisibleReplyText(data.statusNote, mailboxOrigins),
         findings: sanitizedFindings,
         ambiguous: sanitizedAmbiguous,
-        ...(receiptsByJob.size ? { receipts: [...receiptsByJob.values()] } : {}),
+        ...(receiptsByJob.size
+          ? { receipts: [...receiptsByJob.values()] }
+          : {}),
       };
 
       return {
@@ -1188,7 +1265,9 @@ export async function runReplyCheckAgent(
       mailboxOrigins.add(openingOrigin);
     }
 
-    const pending = input.applications.filter((app) => app.mailboxReceipt === "awaiting");
+    const pending = input.applications.filter(
+      (app) => app.mailboxReceipt === "awaiting",
+    );
     const pendingBySentDate = new Map<string, number>();
     const pendingBySite = new Map<string, number>();
     const count = (
@@ -1228,7 +1307,12 @@ export async function runReplyCheckAgent(
         ),
       },
       applicationColumns: [
-        "jobId", "company", "role", "status", "appliedDate", "lastMailboxEventDate",
+        "jobId",
+        "company",
+        "role",
+        "status",
+        "appliedDate",
+        "lastMailboxEventDate",
         "mailboxReceipt",
       ],
       trackedApplications: input.applications.map((app) => [
@@ -1242,9 +1326,10 @@ export async function runReplyCheckAgent(
       ]),
     };
 
-    const systemContent = [REPLY_CHECK_SYSTEM_PROMPT, KEYBOARD_INSTRUCTIONS].join(
-      "\n",
-    );
+    const systemContent = [
+      REPLY_CHECK_SYSTEM_PROMPT,
+      KEYBOARD_INSTRUCTIONS,
+    ].join("\n");
     const factsJson = JSON.stringify(facts);
 
     try {
@@ -1269,7 +1354,12 @@ export async function runReplyCheckAgent(
           ...page.tools,
           createReplyApplicationTool(input.applications, mailboxOrigins),
           ...(input.isMessageProcessed
-            ? [createMessageProcessedTool(validJobIds, input.isMessageProcessed)]
+            ? [
+                createMessageProcessedTool(
+                  validJobIds,
+                  input.isMessageProcessed,
+                ),
+              ]
             : []),
           createFinishReplyCheckTool(
             input.applications,

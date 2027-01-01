@@ -17,10 +17,9 @@ import {
   rememberVerificationSecret,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-
-import { describeObservation } from "./apply/apply-prompts";
 import { TEXT_RETENTION_MS, textRetentionError } from "./apply/text-retention";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
+import { describeObservation } from "./apply/page/page-changes";
 
 /**
  * The ordinary powers a person has in a browser, as tools.
@@ -62,7 +61,10 @@ export interface PageTools {
   /** Reads the page and remembers it as what the model has seen. */
   observe: () => Promise<ApplyFormObservation>;
   /** The same verified edit for individual writes and model-selected batches. */
-  typeField: (ref:string,text:string) => Promise<{ ok:boolean; content:string }>;
+  typeField: (
+    ref: string,
+    text: string,
+  ) => Promise<{ ok: boolean; content: string }>;
 }
 
 function asString(value: unknown): string | null {
@@ -97,17 +99,28 @@ export function createPageTools(
   const observe = async (): Promise<ApplyFormObservation> =>
     remember(await hands.observe());
 
-  const typeField = async (ref:string,text:string) => {
-    const before = state.observation ?? await observe();
-    const control = before.controls.find((entry)=>entry.ref===ref);
-    if (control?.credentialRole === "one_time_code" || wasObservedInPrivateMailbox(text))
+  const typeField = async (ref: string, text: string) => {
+    const before = state.observation ?? (await observe());
+    const control = before.controls.find((entry) => entry.ref === ref);
+    if (
+      control?.credentialRole === "one_time_code" ||
+      wasObservedInPrivateMailbox(text)
+    )
       rememberVerificationSecret(text);
-    const written = await hands.fillText(ref,text);
-    if (!written.ok) return {ok:false,content:`The field would not take that: ${written.error}`};
+    const written = await hands.fillText(ref, text);
+    if (!written.ok)
+      return {
+        ok: false,
+        content: `The field would not take that: ${written.error}`,
+      };
     await hands.wait(TEXT_RETENTION_MS);
-    const after=await observe();
-    const error=control ? textRetentionError(before,after,control,text) : "The field is no longer on this page.";
-    return error ? {ok:false,content:`The field would not take that: ${error}`} : {ok:true,content:`Typed into ${ref}.`};
+    const after = await observe();
+    const error = control
+      ? textRetentionError(before, after, control, text)
+      : "The field is no longer on this page.";
+    return error
+      ? { ok: false, content: `The field would not take that: ${error}` }
+      : { ok: true, content: `Typed into ${ref}.` };
   };
 
   /**
@@ -233,7 +246,8 @@ export function createPageTools(
               url: { type: "string" },
               fresh: {
                 type: "boolean",
-                description: "Open this address with a fresh GET even if already there. The default keeps current edits. A fresh read discards unsaved edits.",
+                description:
+                  "Open this address with a fresh GET even if already there. The default keeps current edits. A fresh read discards unsaved edits.",
               },
               reason: {
                 type: "string",
@@ -395,7 +409,7 @@ export function createPageTools(
         const ref = asString(args.ref);
         const text = typeof args.text === "string" ? args.text : null;
         if (!ref || text === null) return ok("type needs ref and text.");
-        const written = await typeField(ref,text);
+        const written = await typeField(ref, text);
         if (!written.ok) return ok(written.content);
         return ok(
           `${written.content} The page now:\n\n${describe(state.observation!)}`,

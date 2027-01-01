@@ -9,7 +9,6 @@ import {
   setVerificationPagePrivate,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import { describeObservation } from "../apply-prompts";
 import { normalizeObservationRoute } from "../attachment-receipt";
 import { evictClosedAuxiliaryTabAttachments } from "../tabs/tab-attachments";
 import type { ApplyFormObservation } from "../types";
@@ -52,6 +51,7 @@ import {
 import { reconcileReviewFormBucket } from "../tabs/read-review-form";
 import { resetAuxiliaryTabFormForRouteChange } from "../tabs/tab-form";
 import { isSameAuxiliaryApplicationRoute } from "../tabs/tab-upload-state";
+import { describeObservation } from "./page-changes";
 
 export function observe(
   run: ApplyRun,

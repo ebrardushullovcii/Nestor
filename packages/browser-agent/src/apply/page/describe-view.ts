@@ -3,10 +3,6 @@ import {
   recordFullView,
   recordDeltaView,
 } from "../conversation/view-history";
-import {
-  applyObservationView,
-  formatApplyObservationView,
-} from "../apply-prompts";
 import type { ApplyFormObservation } from "../types";
 import type { ApplyRun } from "../run/apply-run";
 import {
@@ -22,6 +18,8 @@ import {
 import { describeBrowserError } from "@nestor/contracts";
 import { unresolvedSendsFact, actionLineageFact } from "../sends/send-facts";
 import { readPage } from "./observe";
+import { applyObservationView } from "./page-view";
+import { formatApplyObservationView } from "./page-changes";
 
 export function describeView(
   run: ApplyRun,

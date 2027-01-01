@@ -4,7 +4,7 @@ import { verificationIsPrivate } from "@nestor/core/run-trace";
 import {
   createApplySystemPrompt,
   createApplyTaskPrompt,
-} from "../apply-prompts";
+} from "../prompts/apply-prompts";
 import { APPLY_SUPERSEDED_CONTENT_BATCH_CHARS } from "./view-history";
 import { describeView } from "../page/describe-view";
 import type { ApplyRun } from "../run/apply-run";

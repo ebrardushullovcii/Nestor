@@ -2,10 +2,6 @@ import {
   normalizeFormQuestionPrompt,
   normalizedPostingScopeSegments,
 } from "@nestor/contracts";
-import {
-  isFileNameVisiblyPresentOnForm,
-  observedAttachmentLifecycle,
-} from "../form-facts";
 import { screenKey } from "../form-replay";
 import { questionPrompt } from "../question-text";
 import type {
@@ -21,6 +17,8 @@ import {
 } from "./tracked-attachment";
 import { isRejectedInObservationUploads } from "./upload-invalidations";
 import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
+import { isFileNameVisiblyPresentOnForm } from "./files-on-page";
+import { observedAttachmentLifecycle } from "./upload-state";
 
 /**
  * True when a cross-attempt receipt belongs to the same origin AND, whenever a

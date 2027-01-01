@@ -13,7 +13,6 @@ import {
 } from "@nestor/core/run-trace";
 import { expect, test } from "vitest";
 import { reviewFieldKey } from "./form-replay";
-import { buildApplyFormObservation } from "./page-hands";
 import { questionPrompt } from "./question-text";
 import {
   buildCanonicalProfileIdentity,
@@ -22,6 +21,7 @@ import {
 } from "./send-outcome-state";
 import { createStepReceiptTracker } from "./step-receipts";
 import type { ApplyFormObservation } from "./types";
+import { buildApplyFormObservation } from "./page/build-observation";
 
 // The native case-2 shape (council D1): a three-step wizard that removes each
 // step's controls before a control-free review step listing dt/dd rows.

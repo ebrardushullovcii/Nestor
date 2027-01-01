@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { readStepPosition } from "./page-hands";
+import { readStepPosition } from "./page/build-observation";
 
 test("a progress bar that names every step is read at its current step", () => {
   // Workday's (R8 J.D. Power): every step was reported as "Step 1 of 5".

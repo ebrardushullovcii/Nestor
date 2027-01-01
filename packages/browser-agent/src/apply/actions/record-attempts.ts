@@ -5,7 +5,6 @@ import {
 import { noteStallWait } from "../attempts/note-stall-input";
 import { screenKey } from "../form-replay";
 import { currentUploadControl } from "../attachments/attachment-facts";
-import { observedAttachmentLifecycle } from "../form-facts";
 import { type ApplyExecutionOutcome } from "./execution";
 import { questionPrompt } from "../question-text";
 import type { ApplyFormObservation, ApplyProposal } from "../types";
@@ -25,6 +24,7 @@ import {
   noteStallControl,
 } from "../attempts/note-stall-press";
 import { noteChallengeClick } from "../attempts/note-challenge-press";
+import { observedAttachmentLifecycle } from "../attachments/upload-state";
 
 /** A send the page refused counts towards the same-screen attempts. */
 export function noteRefusedSubmit(

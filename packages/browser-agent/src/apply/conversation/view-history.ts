@@ -1,5 +1,5 @@
-import type { ApplyObservationView } from "../apply-prompts";
 import type { ApplyFormObservation } from "../types";
+import type { ApplyObservationView } from "../page/page-view";
 
 /**
  * Deterministic checkpoint batch size (in wire UTF-16 chars, ~14.5K tokens)

@@ -2,12 +2,6 @@ import {
   resumeDocumentReference,
   type ApplicationUploadInvalidation,
 } from "@nestor/contracts";
-import {
-  isFileNameVisiblyPresentOnForm,
-  observedAttachmentLifecycle,
-  textShowsFileNamePositively,
-  type SameNameReplacementBaseline,
-} from "../form-facts";
 import type {
   ApplyAgentResult,
   ApplyDocument,
@@ -24,6 +18,12 @@ import {
   uploadedFrom,
 } from "./tracked-attachment";
 import { isRejectedInObservationUploads } from "./upload-invalidations";
+import { textShowsFileNamePositively } from "./file-names-in-text";
+import { isFileNameVisiblyPresentOnForm } from "./files-on-page";
+import {
+  observedAttachmentLifecycle,
+  type SameNameReplacementBaseline,
+} from "./upload-state";
 
 export function buildSameNameReplacementBaseline(input: {
   before: ApplyFormObservation;

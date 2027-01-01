@@ -1,8 +1,4 @@
 import type { ApplicationUploadInvalidation } from "@nestor/contracts";
-import {
-  observedAttachmentLifecycle,
-  textShowsFileNamePositively,
-} from "../form-facts";
 import { screenKey } from "../form-replay";
 import { questionPrompt } from "../question-text";
 import type {
@@ -18,6 +14,8 @@ import {
   type RetainedAttachmentSeen,
   type TrackedAttemptedAttachment,
 } from "./tracked-attachment";
+import { textShowsFileNamePositively } from "./file-names-in-text";
+import { observedAttachmentLifecycle } from "./upload-state";
 
 export interface UploadCheckInput {
   observation: ApplyFormObservation;

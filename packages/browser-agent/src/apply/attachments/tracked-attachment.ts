@@ -3,13 +3,11 @@ import {
   type ApplicationUploadInvalidation,
 } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
-import type {
-  PositiveFileMentionCounts,
-  SameNameReplacementBaseline,
-} from "../form-facts";
 import type { AuxiliaryAttachmentReceiptMeta } from "../tabs/tab-attachments";
 import type { ApplyAgentResult, PriorUploadReceipt } from "../types";
 import { sanitizeUploadPageUrl } from "../tabs/tab-upload-state";
+import type { PositiveFileMentionCounts } from "./files-on-page";
+import type { SameNameReplacementBaseline } from "./upload-state";
 
 export interface PendingReplacedUpload {
   invalidations: ApplicationUploadInvalidation[];
