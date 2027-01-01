@@ -250,7 +250,7 @@
   "packages/job-finder/src/shared/change-diff.ts": {"exports": ["deepEqual"], "types": ["ChangeEntry"]},
   "packages/job-finder/src/assistant/host-entry.ts": {"exports": ["checkGrantTargets", "narrowGrant"], "types": ["AssistantBrowserLease", "AssistantPersonalState", "AssistantWorkspaceCommands", "RunAssistantReadCommand"]},
   "packages/job-finder/src/assistant/index.ts": {"exports": ["JOB_FINDER_ACTIONS", "buildAssistantToolCatalog", "checkGrantTargets", "createScriptedAssistantModel", "diffValues", "executeJobFinderAction", "listAllAssistantToolNames", "narrowGrant", "undoChangeEntries"], "types": ["ActionInventoryEntry", "AssistantCatalogMode", "AssistantModelHandle", "AssistantPersonalState", "AssistantReadCommand", "AssistantReadInput", "AssistantReadOutput", "AssistantToolDefinition", "JobFinderActionId", "JobSourceProbeResult", "ProbeJobSourcesInput", "RunAssistantReadCommand"]},
-  "packages/job-finder/src/assistant/tools/format.ts": {"exports": ["compactJob", "fitLabel", "jobEvidence", "localDateTime"]},
+  "packages/job-finder/src/assistant/tools/job-and-tool-display.ts": {"exports": ["localDateTime"]},
   "packages/job-finder/src/daily-run/index.ts": {"exports": ["startOfLocalDayMs"]},
   "packages/job-finder/src/daily-run/scheduler.ts": {"exports": ["startOfLocalDayMs"]},
   "packages/job-finder/src/job-sites/discovery-cpu.ts": {"exports": ["preparePublicProviderFeed"]},
