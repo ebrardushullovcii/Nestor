@@ -69,10 +69,12 @@ import type * as LiveAssistantHost from "./live-assistant/live-assistant-host";
 import { followWorkspace } from "./live-assistant/windows/window-protection";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
-registerDesktopProcessTrace(
-  app,
-  path.join(currentDir, "..", ".verify-build.json"),
-);
+if (hasSingleInstanceLock) {
+  registerDesktopProcessTrace(
+    app,
+    path.join(currentDir, "..", ".verify-build.json"),
+  );
+}
 
 function recordStartupDiagnostic(message: string, error?: unknown) {
   if (!startupDiagnosticsPath || process.env.ELECTRON_ENABLE_LOGGING !== "1") {

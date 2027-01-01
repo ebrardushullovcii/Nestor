@@ -27,6 +27,7 @@ export function buildJobFinderDiagnosticExport(input: {
   facts: JobFinderDiagnosticFacts;
   build: JobFinderDiagnosticExport["build"];
   generatedAt?: string;
+  lastDesktopCrash?: JobFinderDiagnosticExport["lastDesktopCrash"];
 }): JobFinderDiagnosticExport {
   const { facts } = input;
   const applicationTotal = Object.values(facts.applications).reduce<number>(
@@ -51,6 +52,7 @@ export function buildJobFinderDiagnosticExport(input: {
     schemaVersion: 1,
     generatedAt: input.generatedAt ?? new Date().toISOString(),
     build: input.build,
+    lastDesktopCrash: input.lastDesktopCrash,
     state: {
       profileSetupStatus: facts.profileSetupStatus,
       browserStatus: facts.browserStatus,

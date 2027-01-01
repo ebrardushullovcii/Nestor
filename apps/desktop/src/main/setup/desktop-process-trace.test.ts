@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
+import { readDesktopCrashRecord } from "./desktop-crash-record";
 import { registerDesktopProcessTrace } from "./desktop-process-trace";
 
 test("a traced desktop run records process starts, failures and ordinary exit", () => {
@@ -143,6 +144,26 @@ test("unexpected main-process errors always append redacted lines to main-errors
     expect(lines[1]).toContain("[unhandledRejection]");
     expect(lines[1]).toContain("https://[secret omitted]@example.test/job");
     expect(lines[1]).not.toContain("user:pass");
+    expect(readDesktopCrashRecord(dir)?.kind).toBe("unhandledRejection");
+
+    app.emit("render-process-gone", {}, {}, { reason: "oom", exitCode: 9 });
+    app.emit("render-process-gone", {}, {}, { reason: "clean-exit", exitCode: 0 });
+    expect(readDesktopCrashRecord(dir)).toMatchObject({
+      kind: "renderer-gone",
+      reason: "oom",
+      exitCode: 9,
+    });
+
+    app.emit("quit", {}, 0);
+    registerDesktopProcessTrace(app, "", desktopProcess, {
+      errorLogFile: join(dir, "main-errors.log"),
+    });
+    expect(readDesktopCrashRecord(dir)?.kind).toBe("renderer-gone");
+
+    registerDesktopProcessTrace(app, "", desktopProcess, {
+      errorLogFile: join(dir, "main-errors.log"),
+    });
+    expect(readDesktopCrashRecord(dir)?.kind).toBe("previous-run-interrupted");
   } finally {
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });

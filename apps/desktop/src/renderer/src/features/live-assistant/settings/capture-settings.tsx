@@ -88,7 +88,7 @@ export function CaptureSettings(props: {
       </SettingsSection>
       <SettingsSection
         title="Transcription"
-        detail="Turns English speech into text. Your voice and the call’s sound never leave this computer. Of what is said, your AI provider gets only the words."
+        detail="Transcribes English speech on this computer. Your AI provider gets text for answers and summaries. It gets clips with answers when you attach them or choose audio under Question input."
       >
         <SpeechModel ready={status.transcription.ready} />
         <AdvancedSettings

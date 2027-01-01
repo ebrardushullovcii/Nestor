@@ -9,9 +9,37 @@ import {
 
 const CountSchema = z.number().int().nonnegative();
 
+export const DesktopCrashRecordSchema = z
+  .object({
+    recordedAt: IsoDateTimeSchema,
+    kind: z.enum([
+      "uncaughtException",
+      "unhandledRejection",
+      "renderer-gone",
+      "child-oom",
+      "main-exit",
+      "previous-run-interrupted",
+    ]),
+    reason: z
+      .enum([
+        "abnormal-exit",
+        "killed",
+        "crashed",
+        "oom",
+        "launch-failed",
+        "integrity-failure",
+        "memory-eviction",
+      ])
+      .optional(),
+    exitCode: z.number().int().min(-2147483648).max(4294967295).optional(),
+  })
+  .strict();
+export type DesktopCrashRecord = z.infer<typeof DesktopCrashRecordSchema>;
+
 export const JobFinderDiagnosticExportSchema = z
   .object({
     schemaVersion: z.literal(1),
+    lastDesktopCrash: DesktopCrashRecordSchema.optional(),
     generatedAt: IsoDateTimeSchema,
     build: z
       .object({

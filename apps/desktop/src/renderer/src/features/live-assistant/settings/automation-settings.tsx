@@ -43,7 +43,7 @@ export function AutomationSettings(props: {
       <ChoiceSetting
         label="Write up calls"
         hint={
-          "A summary when the call ends. After interviews also how you answered and what to practice." +
+          "Sends the transcript and notes to your AI when a call is written up. Interviews also get practice tips." +
           (afterCall !== "interviews" || own
             ? ""
             : " This needs your own words, so it starts by itself only with “Send what I say” on.")

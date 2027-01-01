@@ -116,15 +116,17 @@ export function FirstCall(
           {answerModeHint(props.settings.questions.mode)} Change this anytime in
           the popup.
         </Part>
-        <Part title="Stays on this computer">
+        <Part title="Saved on this computer">
           Nestor transcribes on this computer and keeps the transcript until you
           delete it. It saves no recording.{" "}
           {PICTURES[props.settings.keepPictures]}
         </Part>
         <Part title="Goes to your AI provider">
-          Your AI gets their words, your notes, selected Prep material and
-          screenshots you send. In Ask first and Automatic, it can check unclear
-          speech as text before you press Answer. Audio clips are optional.
+          For answers, your AI gets call text, your notes, selected Prep
+          material and any screenshots or audio you send. In Ask first and
+          Automatic, it can check unclear speech as text before you press
+          Answer. When Nestor writes a summary, it sends the full transcript
+          and your notes.
         </Part>
         <Choices {...choices} />
         <p className="text-xs text-foreground-soft">
