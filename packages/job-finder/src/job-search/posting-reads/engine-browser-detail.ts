@@ -1,5 +1,5 @@
 import { listingFactsFromPosting } from "./browser-listing-read";
-import { cardDateFields } from "./engine-card-date";
+
 import {
   modelConversationKeys,
   parseUsageSiteId,
@@ -21,6 +21,7 @@ import {
   type ListingSearchEngineDeps,
   type SearchModel,
 } from "../discovery/engine-dependencies";
+import { cardDateFields } from "../inventory/engine-inventory-cards";
 
 type ReadInput = Parameters<JobSearchEngine["readListings"]>[0];
 type BrowserDiscovery = Awaited<ReturnType<typeof readListingInBrowser>>;

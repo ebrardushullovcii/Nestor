@@ -1,5 +1,5 @@
 import { listingFactsFromPosting } from "../posting-reads/browser-listing-read";
-import { cardDateFields } from "../posting-reads/engine-card-date";
+
 import { createHash } from "node:crypto";
 import {
   type JobDiscoveryTarget,
@@ -62,4 +62,11 @@ export function toInventoryCards(
       : markBrowserExtractedCard(card);
   });
   // The browser collector merges the fallback's cards and coverage. Keep
+}
+
+export function cardDateFields(job: JobPosting) {
+  const quote = postingDateEvidenceOf(job)?.card;
+  return quote
+    ? { postedAtText: quote.text, postedAtObservedAt: quote.observedAt }
+    : {};
 }
