@@ -1,7 +1,5 @@
 import {
-  type ChatCompletionsPayload,
   type ModelApiMode,
-  type ResponsesPayload,
   normalizeModelPayload,
 } from "../openai-compatible-transport";
 import type { ModelStreamEvent } from "./model-request-options";
@@ -20,6 +18,10 @@ import {
   NON_WHITESPACE_RE,
   buildChatPayloadFromStream,
 } from "./chat-stream-folding";
+import type {
+  ChatCompletionsPayload,
+  ResponsesPayload,
+} from "./model-protocol-payloads";
 
 /**
  * Reads a server-sent-event body to completion and returns the normalized

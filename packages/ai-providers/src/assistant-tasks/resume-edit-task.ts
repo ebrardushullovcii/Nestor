@@ -23,14 +23,15 @@ import {
   createModelAdapter,
   zodIssues,
 } from "./assistant-model-adapter";
+
 import {
   ContentInputSchema,
   ResumePatchInputSchema,
   ResumeSectionTextInputSchema,
   ResumeBulletTextInputSchema,
   ResumeBulletIncludedInputSchema,
-} from "./resume-generation-task";
-import { EmptyInputSchema } from "../agent-capabilities";
+  EmptyInputSchema,
+} from "./resume-task-inputs";
 
 /**
  * What each patch operation must carry to be appliable. The patch schema
@@ -278,9 +279,8 @@ export async function runResumeEditAgentTask(input: {
     "recentConversation holds the last turns of this thread, oldest first, with each proposal's changes and status (waiting_for_review, accepted, rejected). Read the new request against it: 'do it', 'yes', 'go ahead', 'the second one' or 'that' refer to what was just said or proposed. When the person agrees to changes you described in words, make those changes now. When they pick some of several changes, propose only those. Never answer a follow-up by asking what they meant when the conversation already says it.",
     "Prefer replace_resume_section_text for section prose, replace_resume_entry_summary for a role's summary line, update_resume_bullet for one bullet (top-level or in an entry), insert_resume_bullet to add a bullet or skill, move_resume_bullet to reorder bullets or skills, and set_resume_item_included to hide or show a bullet, a skill, or a whole entry such as a role. A second change to the same text replaces your first one; remove_resume_patch drops a change. Use add_resume_patch only when no dedicated tool fits. You cannot reorder whole entries, change dates, or switch templates.",
     aggressive
-      ? (describeAggressiveResumeEditPolicy(
-          input.request.tailoringStrength,
-        ) ?? "")
+      ? (describeAggressiveResumeEditPolicy(input.request.tailoringStrength) ??
+        "")
       : "This is a Light or Tailored resume: never state a fact, metric, employer, tool, or date that the saved evidence does not carry. Job-only wording is not candidate evidence. If part of a request asks for one, do the grounded part and say plainly in the response which part you did not do and why.",
     "The person's own statements in this conversation are evidence. Use them alongside the saved records and selected tailoring level. Resolve unsupported wording in your proposal and explain any part of the request you couldn't support. Never ask the person to certify individual lines.",
     "Use asOfDate and draftTimeline (including each role's status and datedSkillSpans) when checking durations and verb tense: separate whole-career experience from time in a specific role, task, or tool (never attach a whole-career year count to a tool named only in a narrower role span), use past tense for every bullet and summary in ended roles (status 'ended' / isCurrent false), preserve distinct prior achievements and hard numbers when tightening, keep methods technically coherent, and keep real metrics tied to the recorded action that produced them.",

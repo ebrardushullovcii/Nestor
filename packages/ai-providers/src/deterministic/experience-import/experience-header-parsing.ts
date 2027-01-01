@@ -8,6 +8,7 @@ import {
   isStandaloneTitle,
   looksLikeCompanyHeader,
   normalizeHeadlineText,
+  isLocationOnlyLine,
 } from "./experience-header-text";
 import {
   parseDateRange,
@@ -18,8 +19,6 @@ import {
   isCompanyTenureHeaderLine,
   parseCompanyMarker,
 } from "./experience-company-markers";
-
-import { isLocationOnlyLine } from "./experience-entry-import";
 
 export function parseExperienceHeader(
   line: string,

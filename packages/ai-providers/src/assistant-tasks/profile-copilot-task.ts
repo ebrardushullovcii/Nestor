@@ -33,8 +33,8 @@ import {
   findBulletsOnTwoCards,
   withFormattedProofBank,
 } from "./resume-writer-outline";
-import { ContentInputSchema } from "./resume-generation-task";
-import { EmptyInputSchema } from "../agent-capabilities";
+
+import { ContentInputSchema, EmptyInputSchema } from "./resume-task-inputs";
 
 function profileOperationInputSchema<T extends z.ZodTypeAny>(fields: T) {
   return z.object({

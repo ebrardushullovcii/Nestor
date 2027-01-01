@@ -11,6 +11,7 @@ import {
 import {
   selectGroundedResumeText,
   selectGroundedResumeBullets,
+  type ResumeRewriteContext,
 } from "./resume-grounded-prose";
 
 type FallbackExperienceEntry = TailoredResumeDraft["experienceEntries"][number];
@@ -18,21 +19,6 @@ type FallbackExperienceEntry = TailoredResumeDraft["experienceEntries"][number];
 export interface CanonicalExperienceEvidence {
   summary: string | null;
   bullets: readonly string[];
-}
-
-export interface ResumeGenerationQualityAccumulator {
-  proposedRewriteCount: number;
-  acceptedRewriteCount: number;
-  /** Accepted on the model's wording alone, without a matched line of evidence. */
-  unverifiedRewriteCount: number;
-  rejectedRewriteCount: number;
-  acceptedRewriteCharacters: number;
-  acceptedInferredRewriteCount: number;
-}
-
-/** What one draft completion counts while it keeps the model's lines. */
-export interface ResumeRewriteContext {
-  quality: ResumeGenerationQualityAccumulator;
 }
 
 function entryMatchesFallback(

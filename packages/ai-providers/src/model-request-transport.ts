@@ -30,11 +30,7 @@ import {
  *   `stream: true` and answers with JSON still works.
  */
 
-import {
-  type ChatCompletionsPayload,
-  type ResponsesPayload,
-  normalizeModelPayload,
-} from "./openai-compatible-transport";
+import { normalizeModelPayload } from "./openai-compatible-transport";
 import type { ModelRequestUsage } from "@nestor/contracts";
 import { createModelRequestUsage } from "./model-request-usage";
 import { OPENCODE_SESSION_HEADER } from "./model-request-identity";
@@ -113,6 +109,10 @@ import {
   releaseProviderSlot,
   originOf,
 } from "./transport/model-provider-route";
+import type {
+  ChatCompletionsPayload,
+  ResponsesPayload,
+} from "./transport/model-protocol-payloads";
 
 export { DEFAULT_MODEL_IDLE_TIMEOUT_MS };
 

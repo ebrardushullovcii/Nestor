@@ -21,13 +21,13 @@ import type { ModelTurnStreamEvent } from "@nestor/agent-runtime";
 import type { ModelImageInput } from "@nestor/contracts";
 import { modelOutputLimit } from "./model-output-limit";
 import { splitPromptCachePrefix } from "./prompt-cache-prefix";
+import type { ModelReasoningEffort } from "./default-model-route";
 import type {
   ChatCompletionsPayload,
   CompatibleMessage,
   CompatibleTool,
-  ModelReasoningEffort,
   ModelUsagePayload,
-} from "./openai-compatible-transport";
+} from "./transport/model-protocol-payloads";
 
 /**
  * Anthropic's own Messages API, beside the OpenAI-compatible routes.

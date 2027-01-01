@@ -21,7 +21,7 @@ import {
   modelReasoningEfforts,
   type ModelReasoningTask,
 } from "../openai-compatible-transport";
-import type { ModelStreamEvent } from "../model-request-transport";
+import type { ModelStreamEvent } from "../transport/model-request-options";
 import type {
   AdjudicateResumeImportCandidatesInput,
   ResumeImportAdjudicationResult,

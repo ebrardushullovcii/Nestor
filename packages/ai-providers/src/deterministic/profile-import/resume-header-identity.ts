@@ -3,6 +3,7 @@ import { cleanLine } from "../utils";
 import {
   trimTrailingContactFragments,
   isLikelyHeaderLocation,
+  stripHeaderMarkdown,
 } from "./resume-header-location";
 
 const nonNamePhrasePattern =
@@ -32,13 +33,6 @@ function hasNearbyHeaderSignal(
 
 function isLikelyNameToken(value: string): boolean {
   return /^[A-Z][A-Za-z.'-]*$/.test(value) || /^[A-Z]{2,}$/.test(value);
-}
-
-export function stripHeaderMarkdown(value: string): string {
-  return cleanLine(value)
-    .replace(/^#+\s*/, "")
-    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)$/, "$1")
-    .trim();
 }
 
 function isLikelyHeaderName(value: string): boolean {

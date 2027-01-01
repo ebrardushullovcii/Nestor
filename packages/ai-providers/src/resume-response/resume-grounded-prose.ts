@@ -6,8 +6,6 @@ import {
 } from "./resume-proposal-fields";
 import { normalizeComparableText } from "./resume-canonical-dates";
 
-import type { ResumeRewriteContext } from "./resume-experience-entries";
-
 function findCanonicalProse(
   generated: string | null | undefined,
   canonicalCandidates: readonly string[],
@@ -130,4 +128,19 @@ export function selectCanonicalStringList(
   );
 
   return selectedValues.length > 0 ? selectedValues : [...fallbackValues];
+}
+
+export interface ResumeGenerationQualityAccumulator {
+  proposedRewriteCount: number;
+  acceptedRewriteCount: number;
+  /** Accepted on the model's wording alone, without a matched line of evidence. */
+  unverifiedRewriteCount: number;
+  rejectedRewriteCount: number;
+  acceptedRewriteCharacters: number;
+  acceptedInferredRewriteCount: number;
+}
+
+/** What one draft completion counts while it keeps the model's lines. */
+export interface ResumeRewriteContext {
+  quality: ResumeGenerationQualityAccumulator;
 }

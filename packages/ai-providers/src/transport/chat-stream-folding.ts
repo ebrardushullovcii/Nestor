@@ -1,9 +1,9 @@
+import type { ModelStreamEvent } from "./model-request-options";
+import { isRecord } from "./model-request-errors";
 import type {
   ChatCompletionsPayload,
   ModelUsagePayload,
-} from "../openai-compatible-transport";
-import type { ModelStreamEvent } from "./model-request-options";
-import { isRecord } from "./model-request-errors";
+} from "./model-protocol-payloads";
 
 export type ToolCallAccumulator = {
   id: string;

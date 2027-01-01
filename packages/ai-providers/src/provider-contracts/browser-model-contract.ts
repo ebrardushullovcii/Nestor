@@ -1,6 +1,6 @@
 import { BrowserVisualObservationSetSchema } from "@nestor/contracts";
 import { z } from "zod";
-import type { ModelStreamEvent } from "../model-request-transport";
+import type { ModelStreamEvent } from "../transport/model-request-options";
 
 export interface ExtractJobsFromPageInput {
   /** URLs already returned from this same page part. */

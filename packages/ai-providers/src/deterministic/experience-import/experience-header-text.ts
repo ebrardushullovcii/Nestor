@@ -1,13 +1,4 @@
-import { dateRangePattern } from "../constants";
-import {
-  cleanLine,
-  normalizeLocationLabel,
-  splitInlineBulletLine,
-} from "../utils";
-
-import { isCompanyMarkerLine } from "./experience-company-markers";
-import { parseExperienceHeader } from "./experience-header-parsing";
-import { isLocationOnlyLine } from "./experience-entry-import";
+import { cleanLine, normalizeLocationLabel, stripBulletPrefix } from "../utils";
 
 export const roleTitlePattern =
   /\b(engineer|developer|designer|manager|director|analyst|consultant|specialist|architect|officer|lead|support|administrator|scientist|qa|agent|intern|internship|co-op|coordinator|assistant|clerk|representative|teacher|student|supervisor|associate|technician)\b/i;
@@ -192,65 +183,23 @@ export function normalizeHeadlineText(value: string): string {
     .join(" ");
 }
 
-function splitEmbeddedExperienceLine(line: string): string[] {
-  const cleaned = cleanLine(
-    line
-      .replace(/(?<=[A-Za-z%])(?=\.NET\b)/g, " ")
-      .replace(/([.!?])(?=\.NET\b)/g, "$1 "),
+// "Lisbon, Portugal", "Remote", "Berlin, Germany · Hybrid": a line that names
+// only a place. Under a role's dates it is the role's location, never its
+// summary; as a summary it reached the tailored resume as "Lisbon, Portugal".
+const LOCATION_ONLY_LINE_PATTERN =
+  /^(?:(?:remote|hybrid|on-?site)|[\p{L}][\p{L}\s.'’-]{1,30}(?:,\s*[\p{L}][\p{L}\s.'’-]{1,30}){1,2}(?:\s*(?:[·|/•-]|\(|,)\s*(?:remote|hybrid|on-?site)\)?)?)$/iu;
+
+const COMPANY_ENTITY_HINT_PATTERN =
+  /\b(?:inc|llc|l\.l\.c|ltd|gmbh|ag|se|sa|bv|nv|plc|corp|corporation|company|group|labs|systems|studio|studios|technologies|solutions|consulting|services|holdings|partners|interactive|analytics|ventures)\b\.?/i;
+
+export function isLocationOnlyLine(line: string): boolean {
+  const trimmed = stripBulletPrefix(cleanLine(line));
+  return (
+    trimmed.length > 0 &&
+    trimmed.length <= 80 &&
+    !roleTitlePattern.test(trimmed) &&
+    !COMPANY_ENTITY_HINT_PATTERN.test(trimmed.split(",")[0] ?? "") &&
+    trimmed.split(/\s+/u).length <= 6 &&
+    LOCATION_ONLY_LINE_PATTERN.test(trimmed)
   );
-
-  if (!cleaned || !dateRangePattern.test(cleaned)) {
-    return cleaned ? [cleaned] : [];
-  }
-
-  const tokens = cleaned.split(/\s+/).filter(Boolean);
-
-  const looksLikeSplitPrefix = (value: string): boolean => {
-    const prefix = cleanLine(value.replace(/[.]+$/g, ""));
-
-    return (
-      /[.!?]$/.test(value) ||
-      isCompanyMarkerLine(prefix) ||
-      /^[A-Z][A-Z\s.'-]+,\s*[A-Z][A-Z\s.'-]+\.?$/i.test(value)
-    );
-  };
-
-  for (let index = 0; index < tokens.length; index += 1) {
-    const header = cleanLine(tokens.slice(index).join(" "));
-
-    if (!header || !dateRangePattern.test(header)) {
-      continue;
-    }
-
-    const parsedHeader = parseExperienceHeader(header, header, null);
-    const tokenCount = header.split(/\s+/).length;
-
-    if (!parsedHeader.title || !looksLikeRoleTitle(parsedHeader.title)) {
-      continue;
-    }
-
-    if (tokenCount < 2 || tokenCount > 18) {
-      continue;
-    }
-
-    const prefix = cleanLine(tokens.slice(0, index).join(" "));
-
-    if (prefix && !looksLikeSplitPrefix(prefix)) {
-      continue;
-    }
-
-    if (!prefix || header === cleaned) {
-      continue;
-    }
-
-    return [prefix, header].filter(Boolean);
-  }
-
-  return [cleaned];
-}
-
-export function normalizeExperienceSectionLines(lines: readonly string[]): string[] {
-  return lines
-    .flatMap((line) => splitInlineBulletLine(line))
-    .flatMap((line) => splitEmbeddedExperienceLine(line));
 }

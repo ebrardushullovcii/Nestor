@@ -1,7 +1,3 @@
-import { z } from "zod";
-
-export const EmptyInputSchema = z.object({});
-
 export {
   findBulletsOnTwoCards,
   buildWriterProfileOutline,

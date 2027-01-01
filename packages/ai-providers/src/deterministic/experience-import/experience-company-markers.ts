@@ -5,9 +5,8 @@ import {
   stripMarkdownEmphasis,
   cleanCompanyName,
   normalizeHeadlineText,
+  isLocationOnlyLine,
 } from "./experience-header-text";
-
-import { isLocationOnlyLine } from "./experience-entry-import";
 
 export function parseDateRange(line: string) {
   const match = line.match(dateRangePattern);
@@ -160,7 +159,10 @@ export function isCompanyTenureHeaderLine(
     return false;
   }
   const withoutDates = stripTrailingCompanyTenureDates(line);
-  if (!withoutDates || withoutDates === cleanLine(stripMarkdownEmphasis(line))) {
+  if (
+    !withoutDates ||
+    withoutDates === cleanLine(stripMarkdownEmphasis(line))
+  ) {
     return false;
   }
   return (

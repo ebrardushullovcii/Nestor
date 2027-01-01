@@ -21,11 +21,11 @@ import {
   selectGroundedResumeText,
   selectGroundedResumeBullets,
   selectCanonicalStringList,
+  type ResumeGenerationQualityAccumulator,
+  type ResumeRewriteContext,
 } from "./resume-grounded-prose";
 import {
   type CanonicalExperienceEvidence,
-  type ResumeGenerationQualityAccumulator,
-  type ResumeRewriteContext,
   collectWriterHiddenRecordIds,
   normalizeExperienceEntries,
 } from "./resume-experience-entries";

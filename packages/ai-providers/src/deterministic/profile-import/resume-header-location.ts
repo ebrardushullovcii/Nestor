@@ -4,7 +4,6 @@ import {
   isResumeSectionHeading,
   normalizeLocationLabel,
 } from "../utils";
-import { stripHeaderMarkdown } from "./resume-header-identity";
 
 function stripLocationLabelPrefix(value: string): string {
   return cleanLine(value.replace(/^(?:Address|Location)\s*:\s*/i, ""));
@@ -149,7 +148,9 @@ export function inferCurrentLocation(
     0,
     firstSectionIndex >= 0 ? Math.min(firstSectionIndex, 8) : 8,
   );
-  const addressLine = lines.find((line) => /^(?:Address|Location)\s*:/i.test(line));
+  const addressLine = lines.find((line) =>
+    /^(?:Address|Location)\s*:/i.test(line),
+  );
 
   if (addressLine) {
     const cleaned = cleanLine(
@@ -217,4 +218,11 @@ export function inferCurrentLocation(
   );
 
   return normalizeLocationLabel(fallbackLine ?? null);
+}
+
+export function stripHeaderMarkdown(value: string): string {
+  return cleanLine(value)
+    .replace(/^#+\s*/, "")
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)$/, "$1")
+    .trim();
 }

@@ -6,8 +6,8 @@ import { normalizeComparableText } from "./resume-canonical-dates";
 import {
   selectGroundedResumeText,
   selectGroundedResumeBullets,
+  type ResumeRewriteContext,
 } from "./resume-grounded-prose";
-import type { ResumeRewriteContext } from "./resume-experience-entries";
 
 type FallbackProjectEntry = TailoredResumeDraft["projectEntries"][number];
 
