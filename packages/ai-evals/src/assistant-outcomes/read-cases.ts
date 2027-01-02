@@ -61,7 +61,7 @@ export function readOutcomeCases(): BuiltAppBatch[] {
     "tracker",
     "resumes",
     "readyToApply",
-    "applyWorking",
+    "applications",
     "needsYou",
     "interviewsThisWeek",
     "followUpsDue",
@@ -81,7 +81,7 @@ export function readOutcomeCases(): BuiltAppBatch[] {
         // move while the chat reads.
         for (let tries = 0; ; tries += 1) {
           beforeHome = await home(page, utcOffsetMinutes);
-          if (!beforeHome.applyWorking && !beforeHome.tracker.applying) break;
+          if (!beforeHome.tracker.applying) break;
           if (tries === 60) throw Error("An application never stopped filling");
           await page.waitForTimeout(1_000);
         }
