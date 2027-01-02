@@ -12,6 +12,11 @@ export async function openSelectMode(page: Page) {
   const select = page
     .getByRole("main")
     .getByRole("button", { name: "Select", exact: true });
+  // A list that was just filtered shows neither until its rows are read.
+  await select
+    .or(page.locator("main [data-selection-bar]:visible"))
+    .first()
+    .waitFor();
   if (await select.isVisible()) await select.click();
 }
 
