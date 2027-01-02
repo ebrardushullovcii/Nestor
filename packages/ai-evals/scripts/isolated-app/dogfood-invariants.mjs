@@ -9832,12 +9832,14 @@ export async function runGateB_ControlCrawler({
         .waitFor({ state: "visible", timeout: applyRequested ? 1_200 : 400 })
         .then(() => true)
         .catch(() => false);
-      await page
-        .locator("main [data-job-detail-id] summary:visible")
-        .filter({ hasText: /^\s*Resume/i })
-        .first()
-        .click({ timeout: 3_000 })
-        .catch(() => {});
+      // A form that is ready to send shows its Resume fold open already.
+      if (!(await page.locator("main [data-open-resume]:visible").count()))
+        await page
+          .locator("main [data-job-detail-id] summary:visible")
+          .filter({ hasText: /^\s*Resume/i })
+          .first()
+          .click({ timeout: 3_000 })
+          .catch(() => {});
       await waitForUiSettled(page, { frames: 2 });
       const hasResume =
         (await page.locator("main [data-open-resume]:visible").count()) > 0;

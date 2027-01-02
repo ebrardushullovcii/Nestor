@@ -320,11 +320,11 @@ function OpenInShortlisted({ jobId }: { jobId: number }) {
       data-open-resume
       onClick={() => void navigate(savedJobHref(jobId, "shortlisted"))}
       size="toolbar"
-      title="Open resume and cover letter in Shortlisted"
+      title="Read or edit the resume and cover letter in Shortlisted"
       type="button"
       variant="soft"
     >
-      Open in Shortlisted
+      View resume
     </Button>
   );
 }

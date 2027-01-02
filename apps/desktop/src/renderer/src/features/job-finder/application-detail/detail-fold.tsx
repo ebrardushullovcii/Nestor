@@ -3,14 +3,14 @@ import type { LucideIcon } from "lucide-react";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 
 /**
- * The folds the person opened in one application. A run that moves on swaps
- * the sections around them, and an opened fold must stay open through that.
+ * The folds the person opened or closed in one application. A run that moves
+ * on swaps the sections around them, and each must stay as they left it.
  */
-const OpenFolds = createContext<Set<string> | null>(null);
+const OpenFolds = createContext<Map<string, boolean> | null>(null);
 
-/** Give it the application's id as `key`, so each starts with its folds shut. */
+/** Give it the application's id as `key`, so each starts with its own folds. */
 export function DetailFolds(props: { children: ReactNode }) {
-  const [opened] = useState(() => new Set<string>());
+  const [opened] = useState(() => new Map<string, boolean>());
   return (
     <OpenFolds.Provider value={opened}>{props.children}</OpenFolds.Provider>
   );
@@ -20,16 +20,18 @@ export function DetailFold(props: {
   icon: LucideIcon;
   summary: string;
   meta?: string | undefined;
+  /** Open until the person closes it: what they have to read right now. */
+  startsOpen?: boolean;
   children: ReactNode;
 }) {
   const opened = useContext(OpenFolds);
+  const startsOpen = props.startsOpen ?? false;
   return (
     <Disclosure
-      defaultOpen={opened?.has(props.summary) ?? false}
-      onOpenChange={(open) => {
-        if (open) opened?.add(props.summary);
-        else opened?.delete(props.summary);
-      }}
+      // A form that becomes ready while it is on screen opens then.
+      key={String(startsOpen)}
+      defaultOpen={opened?.get(props.summary) ?? startsOpen}
+      onOpenChange={(open) => opened?.set(props.summary, open)}
       className="border-t border-(--surface-panel-border) py-1"
       contentClassName="grid min-w-0 gap-3 px-2 pb-3"
       summaryClassName="flex w-full [&>svg:first-child]:order-last"

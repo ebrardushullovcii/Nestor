@@ -211,9 +211,7 @@ export function RecordedAnswers({
             </label>
           ) : null}
         </>
-      ) : (
-        recordedFieldsNote
-      )}
+      ) : null}
       {!matching.length ? (
         <p role="status" className="py-2 text-sm text-foreground-soft">
           No matching answers.
@@ -238,6 +236,7 @@ export function RecordedAnswers({
           ))}
         </dl>
       )}
+      {sent ? null : recordedFieldsNote}
     </section>
   );
 }

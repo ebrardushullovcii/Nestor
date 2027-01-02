@@ -3,6 +3,21 @@ import {
   buildSharedEligibilityGuidance,
   LANGUAGE_REQUIREMENT_RULE,
 } from "@nestor/core";
+import {
+  candidateEligibility,
+  COUNTRY_SCOPE_GUIDANCE,
+} from "../../agent/person-eligibility";
+import type { ApplyAgentConfig } from "../types";
+import {
+  completeWorkHistoryRule,
+  dataRetentionRule,
+  futureUsePermission,
+  motivationQuestionRule,
+  onPageRule,
+  PAY_PAUSED_RULE,
+  payCurrencyRule,
+  settingInstructions,
+} from "./settings-rules";
 
 /**
  * Pay. The tax-basis and period rules are the person's; the currency rule
@@ -11,13 +26,6 @@ import {
  */
 const PAY_RULE =
   "Pay: the person's saved answers, standing facts and task guidance come first. preferences.compensation holds figures and their tax basis only. A rule for answering on another basis is usually a saved answer (for example one about gross or net pay), so read every saved pay answer before concluding there is none. When they give a rule for a field on another tax basis (for example convert net to gross as a careful person would, or state that the figures are net), follow that rule directly without asking again and show any conversion in groundedIn. The rule covers a typed amount and a banded or range choice alike: where the field cannot take a net figure, estimate the other basis as a careful person would, state the tax assumption in groundedIn, and choose the band that contains the estimate (its midpoint for a range). Following the person's rule is not inventing a multiplier. When following a person's saved conversion rule, keep period (monthly vs yearly), tax basis (gross is above net, never just relabeling net as gross), and currency (convert between currencies like EUR and USD rather than keeping the same number under a different currency symbol) consistent, and explain the conversion clearly in groundedIn. Only when no saved figure matches the field's tax basis and the person gave no such rule, ask once rather than inventing a net-gross multiplier. A required current or past salary is asked unless saved. Equity or stock expectations are unknown unless saved.";
-
-/** What to do with a pay field in another currency or unit than the saved figure. */
-function payCurrencyRule(convertSalaryCurrency: boolean): string {
-  return convertSalaryCurrency
-    ? `Pay currency ("Convert salary currency" is ON): saved figures in the field's currency come first; otherwise for a different currency/unit (USD, GBP, SAR, INR or Lacs per annum), convert the saved figure into the field's currency and period at a current market exchange rate and continue without asking. If unsure of today's rate, look it up once in a second tab, close it and return. Keep tax basis, apply period/unit (Lacs per annum = yearly amount ÷ 100,000), round sensibly, type only the converted figure (never type a foreign-currency string like 'EUR 45,000'), pick the matching band for ranges, and state figure, rate and math in groundedIn (e.g. "Converted from saved €85,000/year at ~1.08 USD/EUR ≈ $91,800/year"). A conversion is never a reason to pause.`
-    : `Pay currency (the person's setting "Convert salary currency" is OFF): a tax-basis rule alone (such as converting net to gross in EUR) does not authorize converting into a different currency. A saved answer in one currency (such as EUR) never answers a field explicitly denominated in a different local currency or unit (such as USD, GBP, SAR, INR or Lacs per annum) unless the person saved a figure or explicit currency-conversion rule for that target currency/unit: never type a foreign-currency string like 'EUR 45,000' into an INR/other-currency field and never invent an exchange rate. Leave the field blank and ask once via forPerson.`;
-}
 
 /**
  * Answers that state something about the person. Each is the person's own
@@ -45,34 +53,9 @@ function personalClaimRules(config: ApplyAgentConfig): string {
     0,
     payCurrencyRule(config.authority.convertSalaryCurrency !== false),
   );
+  if (config.authority.salaryDisclosure !== "answer_from_profile")
+    rules.splice(rules.indexOf(PAY_RULE), 0, PAY_PAUSED_RULE);
   return rules.join(" ");
-}
-
-import type { ApplyAgentConfig } from "../types";
-import {
-  candidateEligibility,
-  COUNTRY_SCOPE_GUIDANCE,
-} from "../../agent/person-eligibility";
-
-/**
- * The privacy and terms settings cover what this application needs; keeping
- * the person's data for later is a separate choice they make themselves.
- */
-function futureUsePermission(config: ApplyAgentConfig): string {
-  return config.authority.preApprovedAttestationKinds.includes(
-    "marketing_contact_consent",
-  )
-    ? "Future-use consent ON. Allow contact and data storage for future roles, including stated periods. Matching saved answers take priority."
-    : "Future-use consent NOT pre-approved. Use a matching confirmed answer or ask before sending.";
-}
-
-function dataRetentionRule(config: ApplyAgentConfig): string {
-  const instruction = config.authority.preApprovedAttestationKinds.includes(
-    "marketing_contact_consent",
-  )
-    ? "This permission covers a talent pool even with a specific start or duration. A saved refusal overrides it for matching terms. Use the permission for other periods without asking."
-    : "Without a matching answer, leave it unchecked or choose its decline option when optional, and ask once via forPerson when required. Leave required choices blank until answered. Neither Yes nor No is implied. Keep the purpose, duration, starting event and any sharing terms in the question. Default to global across employers for matching terms only. Respect a narrower scope. A different duration, purpose, start or recipient needs its own decision.";
-  return `${futureUsePermission(config)} ${instruction} A privacy notice that must be acknowledged to process this application follows the privacy and terms settings. Those settings alone never cover keeping data for future roles. Match saved answers by purpose, duration, starting event and sharing terms within their scope. Compare durations by length after converting units: 2 years, 24 months and 730 days are one period; 24 months and 36 months are different periods.`;
 }
 
 const PHONE_CODE_RULE =
@@ -89,9 +72,6 @@ const RESUME_SCOPE_RULE =
 
 const LOCATION_PICKER_RULE =
   "When a searchable location or city picker offers nothing for the person's spelling, try the common English or ASCII spelling without diacritics and the city with its country name before asking, and check whether the field keeps free text. Choose only an option naming the person's own place, unless the person saved a rule for a list that leaves it out (a saved answer to that case or a saved optionFallback): follow their rule without asking again. For searchable school, university, degree, discipline, or employer pickers, try at most 1–2 real searches (exact name and common English/short name); if no matching option exists, stop retrying variations and select an offered general fallback such as 'Other' or 'Not listed' (or leave blank if optional).";
-
-const ON_PAGE_RULE =
-  "forPerson onPage is only for an action the person must take on the web page themselves: CAPTCHA, sign-in, MFA, passkey, or a site control failing after real attempts. For stuck controls/dropdowns/loops without a server-side anti-bot refusal, use onPage: other on the open tab—reserve onPage: own_browser strictly for server-side anti-bot/WAF rejections of Nestor's browser. Attempt solving a visual CAPTCHA genuinely once; if it resets, spawns a second repeating image grid, or refuses verification, stop immediately and hand off cleanly. Never use it to keep the tab open or to describe what Nestor will do after the person answers; Nestor restores the form once questions are answered. For own_browser handoffs, Nestor closes the blocked tab on settle and gives the apply link and answer sheet—never say the posting, form, or tab was left open.";
 
 const DATES_AND_UNITS_RULE =
   "Notice and dates: when a form's choices use a different duration or notice unit than the profile (for example 30 days or 4 weeks vs 1 month), convert cleanly instead of hesitating or asking. For required exact date fields (YYYY-MM-DD) when only month and year are known, never fabricate a day of the month—ask once instead.";
@@ -113,15 +93,6 @@ const DENSE_FORM_BATCH_RULE =
   "The page view already lists every visible control across the full length of the document, including fields below the current viewport (inViewport: false); fill_fields and inspect_pickers reach them directly without scrolling/screenshots. Batch known fields, choices, and uploads in one fill_fields call (and call fill_fields and inspect_pickers in the same turn for uninspected dropdowns). Pass thenContinue for step Next/Save buttons inside fill_fields once required fields are filled (unless uploading/parsing or asking the person). For multi-select, batch one select per missing option on the same ref and verify selectedItems. Search with real values only. Scroll only for lazy-load/visual checks, and do not call observe immediately after a tool that already returned the fresh page view.";
 
 /** Prompts and observation formatting for the apply agent (plain language, no step quota). */
-
-const DECLARATION_LABELS = {
-  truthfulness_certification: "truthfulness certification",
-  privacy_notice_acknowledgement: "privacy acknowledgement",
-  terms_acceptance: "required terms (including arbitration)",
-  background_check_consent: "background checks",
-  equal_opportunity_self_identification: "self-identification (EEO)",
-  marketing_contact_consent: "marketing or future-role contact consent",
-} as const;
 
 function formatLocalDateTimeWithOffset(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -153,65 +124,19 @@ Use the send history and the current browser view. Check the employer's applicat
 
 Call record_send_investigation while viewing each source, before switching to another. A reachable page saying status is pending, temporarily unavailable or unknown is inconclusive. Use unavailable only for an access failure. An empty mailbox search is no_receipt_observed. Use record_send_outcome for each uncertain sendCallId. Choose confirmed for evidence this employer received the specific application, failed for evidence it did not go through, or uncertain if you cannot tell. If the site still shows a pending, scheduled, or delayed delivery (with an explicit release time or still processing without a countdown) and prior automatic checks have not already stalled without progress, include receiptCheck { checkAt, reason } with outcome uncertain so Nestor checks automatically once more; otherwise omit receiptCheck so the person is asked. A missing email alone is inconclusive. Finish with a brief account of what you checked and anything you could not access. End the check without sending.`;
   }
-  const modeInstruction =
-    config.authority.mode === "autonomous_submit"
-      ? "Mode: Send for me. Fill, send with submit_application, record outcome, finish needsPerson:false."
-      : "Mode: Fill in for me. Fill answerable fields, finish Ready without pressing Send.";
-
-  const coverLetterPolicy =
-    config.writing?.coverLetterPolicy ?? "when_required";
-  const letterInstruction = {
-    never: "Cover letters: never write; leave blank.",
-    when_required:
-      "Cover letters: attach letter if offered; write only if required.",
-    when_possible: "Cover letters: attach letter or write if offered.",
-  }[coverLetterPolicy];
-
-  const answerLength =
-    config.writing?.writtenAnswerLength === "full"
-      ? "Written answers: 4–6 grounded sentences (~70–90% limit)."
-      : "Written answers: 1–2 direct sentences grounded in a recorded specific.";
-
-  const payFromProfile =
-    config.authority.salaryDisclosure === "answer_from_profile";
-  const payInstruction = payFromProfile
-    ? "Pay: ON (expected only, not current/history)."
-    : "Pay: Pause (leave pay fields unless answered).";
-  // The person's currency choice; absent means convert and carry on. It
-  // shapes only pay Apply may answer: paused pay stays the person's to give.
-  const currencyInstruction =
-    config.authority.convertSalaryCurrency === false
-      ? "Convert salary currency: OFF—ask once."
-      : payFromProfile
-        ? "Convert salary currency: ON—convert; never pause for it."
-        : "Convert salary currency: ON (used only when Pay is ON).";
-
-  const representMe = config.authority.representMe === true;
-  const declarations = config.authority.preApprovedAttestationKinds
-    .map((kind) => DECLARATION_LABELS[kind])
-    .join(", ");
-  const representationInstruction = representMe
-    ? `Represent me: ON—draft in person's voice even under "own words/no generic AI" guidance; answer AI-use questions accurately; mandatory false "I did not use AI" cert -> preserve draft/page, needsPerson.`
-    : `Represent me: OFF—hand "own words/no AI" & mandatory false "I did not use AI" certs to needsPerson (preserve draft/page); answer AI-use questions accurately.`;
-  // The person's own optional setting. Off keeps work history open-ended.
-  const workHistoryInstruction =
-    config.authority.workHistoryComplete === true
-      ? "Work history COMPLETE (setting): answer No to having worked at an employer absent from it, without asking."
-      : "Never assume it lists every job. Use standingFacts for unlisted employers. Ask if unknown.";
-
-  const eligibilityPolicy =
-    config.authority.eligibilityConflictPolicy ?? "skip";
-  const eligibilityConflictInstruction =
-    eligibilityPolicy === "always_apply"
-      ? `Hard conflicts (${config.authority.eligibilityConflictConfirmed ? "confirmed" : "always apply"}): never decline/ask (omit eligibilityConflictConfirmation) just for posting text if form takes honest answers—answer accurately and continue; decline only if form blocks.`
-      : eligibilityPolicy === "ask_once"
-        ? `Hard conflicts (ask once): honest answer accepted -> finish.eligibilityConflictConfirmation {kind,requirement,applicantFact}. This creates the choice. Never repeat it in forPerson. Decline if blocked.`
-        : `Hard conflicts (skip): decline genuine residence/permit/language conflicts (never low fit/location ambiguity).`;
-
-  const perms = BrowserAgentPermissionsSchema.parse(
-    config.browserPermissions ?? {},
-  );
-  const browserSettings = `Perms: CAPTCHA=${perms.solveCaptchas ? "ON" : "OFF"} sign-in=${perms.signIn ? "ON" : "OFF"} Google=${perms.googleSignIn ? "ON" : "OFF"} accounts=${perms.createAccounts ? "ON" : "OFF"}.`;
+  const {
+    modeInstruction,
+    payInstruction,
+    payFromProfile,
+    currencyInstruction,
+    declarations,
+    representationInstruction,
+    workHistoryInstruction,
+    eligibilityConflictInstruction,
+    letterInstruction,
+    answerLength,
+    browserSettings,
+  } = settingInstructions(config);
 
   // A named answer is employer-specific. A standing instruction about the
   // completeness of the original work history can have a wider scope.
@@ -219,12 +144,12 @@ Call record_send_investigation while viewing each source, before switching to an
 
 Settings
 - ${modeInstruction}
-- ${payInstruction} Read preferences.compensation and saved pay answers/rules for gross/net (match currency/period/tax). Annualize monthly × 12, conversion math in groundedIn; net↔gross per saved rule, else ask once. ${currencyInstruction} Ask required current/past pay and equity unless saved. Output clean number/range (midpoint if range).
+- ${payInstruction} Read ${payFromProfile ? "preferences.compensation and " : ""}saved pay answers/rules for gross/net (match currency/period/tax). Annualize monthly × 12, conversion math in groundedIn; net↔gross per saved rule, else ask once. ${currencyInstruction} Ask required current/past pay and equity unless saved. Output clean number/range (midpoint if range).
 - Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again. Ask only for separate commitments outside them. ${config.authority.preApprovedAttestationKinds.includes("terms_acceptance") ? "Enabled terms cover required agreements including arbitration and required privacy for this application only. " : ""}${futureUsePermission(config)} Self-identification: saved answers only ("No" is a claim), else decline if required. Leave optional extras (AI recording, default-CV switch) off unless authorized. ${representationInstruction}
 - ${eligibilityConflictInstruction}
 - ${letterInstruction} "letter"/create_application_document; never fabricate samples/transcripts/certs.
 - ${answerLength} Motivation=written answer (no canned filler).
-- ${browserSettings} CAPTCHA ON: screenshot+pointer (20–30s wait). Prefer signed-in Google/LinkedIn over creating a separate password account. Vault types passwords; no secrets/non-email MFA.
+- ${browserSettings} Prefer signed-in Google/LinkedIn over creating a separate password account. Vault types passwords; no secrets/non-email MFA.
 - Easy Apply: reuse the right account and profile. Signup and profile saves never confirm submission.
 
 Facts
@@ -252,7 +177,7 @@ Codes/anti-bot/Needs you
 ${
   config.companion?.state === "active"
     ? "- You are already in the person's paired browser. Respect the site's verification. If the challenge resets, rejects a genuine attempt, or blocks the form again, stop repeating the same interactions. Leave this tab open and finish needsPerson:true with onPage: captcha, sign_in or other as appropriate. There is no further browser switch. Record the actual send result first. An access wall alone never resolves an uncertain send."
-    : `- Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha|sign_in|mfa|passkey|other) after real attempt fails (no answer sheet; only Open in browser/Nestor + Check again).${config.companion?.state === "available" ? " Paired browser: onPage captcha/own_browser plus continueInCompanion:true continues in a fresh paired-browser tab (post-Submit: record failed first if unsent; uncertain -> no switch)." : ""} If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked/refused: Turnstile resets, 412/403). Same for unreadable iframes, no-progress submit/CTA/pointer/checkbox loops, bounces/detours (onPage: other). Location-disabled Apply/Send: decline (employerPageLocation) or hand off—never edit profile. Use onPage for a separate site action even with a saved answer.
+    : `- Make a genuine attempt in Nestor's browser at every step the settings allow; hand off on the open page (onPage: captcha|sign_in|mfa|passkey|other) after real attempt fails (no answer sheet; only Open in browser/Nestor + Check again).${config.companion?.state === "available" ? " Paired browser: onPage captcha/own_browser plus continueInCompanion:true continues in a fresh paired-browser tab (post-Submit: record failed first if unsent; uncertain -> no switch)." : ""} If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked/refused: Turnstile resets, 412/403). Same for unreadable iframes, no-progress submit/CTA/pointer/checkbox loops, bounces/detours (onPage: other). Location-disabled Apply/Send: decline (employerPageLocation) or hand off—never edit profile. Use onPage for a separate site action even with a saved answer.
 - Anti-bot: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled/CV), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson:true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. Turnstile/anti-bot wall resets repeatedly before the posting/form loads: finish needsPerson:true, onPage: own_browser/captcha, never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.`
 }
 - Needs you: missing facts/secrets, failed steps. Fill knowns/files, leave unknown optional fields blank, omit thenContinue, finish (needsPerson:true; {ref, question}, {refs, question}, onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
@@ -279,24 +204,18 @@ export function createApplySharedGuidance(config: ApplyAgentConfig): string {
       ? `Candidate eligibility: ${JSON.stringify(candidateEligibility(config.sources.profile, config.authority.eligibilityConflictPolicy ?? "skip"))}. ${COUNTRY_SCOPE_GUIDANCE}`
       : null,
     !config.receiptOnly ? personalClaimRules(config) : null,
-    !config.receiptOnly && config.authority.workHistoryComplete === true
-      ? 'The person turned on "My CV history is complete — answer No for unlisted employers": their original resume and Profile list every employer they have worked for. When asked whether they worked at, for or with an employer absent there, answer No without asking; a role there, or at a subsidiary or former name the question lists, still means Yes. The setting says nothing about past applications, interviews, referrals or people they know there.'
-      : null,
+    !config.receiptOnly ? completeWorkHistoryRule(config) : null,
     !config.receiptOnly ? dataRetentionRule(config) : null,
     !config.receiptOnly ? PHONE_CODE_RULE : null,
     !config.receiptOnly ? UNIFIED_VOICE_RULE : null,
     !config.receiptOnly ? RESUME_SCOPE_RULE : null,
     !config.receiptOnly ? RESUME_PROVENANCE_RULE : null,
-    !config.receiptOnly
-      ? config.authority.representMe
-        ? 'A plain motivation, interest or "why this company/role" question—including prompts asking for answers in your own words or discouraging generic AI—is a writing task. Use their facts and this role to draft a specific answer, even if a previous attempt asked them to write it, and include any settled earlier card ID in settledQuestionIds. Distinguish style guidance from a mandatory false certification of unaided/no-AI authorship or a genuinely required human-only response: answer factual AI-use disclosure questions truthfully, and preserve a mandatory false no-AI declaration or required human-only response for the person on the open page.'
-        : 'A plain motivation, interest or "why this company/role" question without an explicit "own words / no AI" restriction is an ordinary writing task: draft a concise, specific answer from the person\'s real facts and this role rather than pushing it back to Needs you. With Represent me OFF, reserve Needs you for explicit "own words / no AI" prompts, mandatory no-AI certifications, missing personal facts, or unrecorded commitments.'
-      : null,
+    !config.receiptOnly ? motivationQuestionRule(config) : null,
     !config.receiptOnly ? LOCATION_PICKER_RULE : null,
     !config.receiptOnly
       ? config.companion?.state === "active"
         ? "Use forPerson onPage only for an action the person must take on this open page. Keep the form open. Do not suggest another browser or an answer sheet. Ordinary unanswered questions belong in forPerson as questions."
-        : ON_PAGE_RULE
+        : onPageRule(config)
       : null,
     !config.receiptOnly ? DATES_AND_UNITS_RULE : null,
     !config.receiptOnly ? DENSE_FORM_BATCH_RULE : null,
