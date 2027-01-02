@@ -137,13 +137,6 @@ export function createDynamicStageRoutedJobFinderAiClient(
     reviseCandidateProfile: (input) =>
       clientFor("assistant").reviseCandidateProfile(input),
     tailorResume: (input) => clientFor("writing").tailorResume(input),
-    assessJobFit: (input) => clientFor("fit").assessJobFit(input),
-    judgeJobFits: (input) => {
-      const target = clientFor("fit");
-      return target.judgeJobFits
-        ? target.judgeJobFits(input)
-        : Promise.resolve([]);
-    },
     checkResumeClaims: (input) => {
       const target = clientFor("writing");
       return target.checkResumeClaims

@@ -1,5 +1,11 @@
-import { PERSON_FACING_VOICE_INSTRUCTION } from "../fit-assessment/fit-model-instructions";
 import type { ResumeClaimCheckInput, ResumeClaimCheckResult } from "../shared";
+
+/**
+ * Every sentence a model writes for the person to read speaks to them. A fit
+ * note once called the person "he": a name says nothing about pronouns.
+ */
+const PERSON_FACING_VOICE_INSTRUCTION =
+  "Write every sentence the person will read to them, as you and your. Never refer to the person as he, she, they, his, her, their or the candidate, and never guess their gender, even when their name is given.";
 
 /**
  * The model checks resume lines against the person's own evidence (ADR 0041).

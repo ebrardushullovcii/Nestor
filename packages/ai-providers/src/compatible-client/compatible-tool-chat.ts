@@ -1,5 +1,6 @@
 import type { AgentMessage } from "../shared";
 import type { Tool } from "@nestor/contracts";
+import type { ModelApiMode } from "../provider-routing/default-model-route";
 import { normalizeModelUsage } from "../model-requests/model-token-usage";
 import type { ChatWithToolsOptions, ChatWithToolsResult } from "../shared";
 import { buildModelRequestBody } from "../transport/model-request-body";
@@ -15,7 +16,19 @@ import {
 import type { CompatibleClientState } from "./compatible-client-state";
 import { normalizeTimeoutLikeError } from "./provider-timeouts";
 import { SEARCH_SOCKET_IDLE_TIMEOUT_MS } from "./compatible-listing-extraction";
-import { isStableFitRoute } from "./environment-fit-and-browser";
+
+/** Sampling support was verified on this route, not on arbitrary models. */
+function isStableFitRoute(route: {
+  model: string;
+  baseUrl: string;
+  apiMode: ModelApiMode;
+}): boolean {
+  return (
+    route.apiMode === "responses" &&
+    route.model === "muse-spark-1.3-contributor" &&
+    isOpenCodeBaseUrl(route.baseUrl)
+  );
+}
 
 const parsedContinuationCache = new WeakMap<
   object,

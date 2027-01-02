@@ -38,14 +38,6 @@ export {
 } from "./provider-contracts/resume-draft-contract";
 
 export {
-  JobFitAssessmentSchema,
-  type JobFitAssessment,
-  type AssessJobFitInput,
-  type JobFitJudgmentResult,
-  type JudgeJobFitsInput,
-} from "./provider-contracts/fit-assessment-contract";
-
-export {
   OpenAiCompatibleJobFinderAiClientOptionsSchema,
   type ModelTurnUsage,
   type AgentMessage,
