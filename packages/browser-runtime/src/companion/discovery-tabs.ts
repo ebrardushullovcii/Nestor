@@ -4,10 +4,8 @@ import type {
   AgentDiscoveryOptions,
   BrowserSessionRuntime,
 } from "../shared/runtime-types";
-import {
-  createCompanionCdpPage,
-  type CompanionCdpPage,
-} from "./companion-cdp-page";
+import type { CompanionCdpPage } from "./companion-cdp-page";
+import { assertPinned, openTaskTab } from "./open-task-tab";
 import type {
   CompanionTransport,
   CompanionPinnedState,
@@ -49,13 +47,7 @@ export function createDiscoveryTabs(
     tab.controller.abort();
     await tab.page.dispose(close);
   };
-  const assertPin = (browserId: string) => {
-    const pin = transport.getPinnedState();
-    if (!pin.connected || pin.pinnedBrowserId !== browserId)
-      throw new Error(
-        "Reconnect the selected browser profile to continue this search.",
-      );
-  };
+  const assertPin = (browserId: string) => assertPinned(transport, browserId);
   const tabs: NonNullable<BrowserSessionRuntime["discoveryTabs"]> = {
     has: (id) => pages.has(id),
     async focus(id) {
@@ -93,49 +85,14 @@ export function createDiscoveryTabs(
     signal?: AbortSignal,
   ) => {
     if (!url) throw new Error("Choose a job site to search.");
-    const target = new URL(url);
-    if (
-      !["https:", "http:"].includes(target.protocol) ||
-      target.username ||
-      target.password
-    )
-      throw new Error("Only website pages can be read.");
-    signal?.throwIfAborted();
     const id = randomUUID();
     const controller = new AbortController();
-    const pending = transport.createTab({
+    const page = await openTaskTab(transport, {
       browserId,
       url,
-      keepOpen: true,
-    });
-    const { tabId } = signal
-      ? await whileActive(signal, () => pending).catch((error) => {
-          // Creating a tab can finish after Stop. Release only that late tab.
-          void pending
-            .then((tab) => transport.closeTab(browserId, tab.tabId))
-            .catch(() => undefined);
-          throw error;
-        })
-      : await pending;
-    try {
-      signal?.throwIfAborted();
-      assertPin(browserId);
-    } catch (error) {
-      await transport.closeTab(browserId, tabId).catch(() => undefined);
-      throw error;
-    }
-    const page = await createCompanionCdpPage({
-      transport,
-      browserId,
-      tabId,
-      signal: signal
-        ? AbortSignal.any([controller.signal, signal])
-        : controller.signal,
-      onDetach(event) {
-        if (event.tabId !== tabId) return;
-        controller.abort();
-        void release(id, false).catch(() => undefined);
-      },
+      signal,
+      controller,
+      onDetach: () => void release(id, false).catch(() => undefined),
     });
     const tab: DiscoveryTab = {
       id,

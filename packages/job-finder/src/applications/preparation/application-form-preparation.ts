@@ -55,6 +55,7 @@ export function buildExecutionFormInput(
         job.company,
       ),
       relatedPostings: job.relatedPostings,
+      earlierApplications: job.earlierApplications,
       onProgress: () => {
         captureMailboxProvenance();
         persistProgressAndConfirmedUsage();

@@ -196,7 +196,7 @@ export const FINISH_TOOLS: readonly ApplyToolDefinition[] = [
           alreadyApplied: {
             type: "object",
             description:
-              "The employer's site shows an existing submission for this posting. Quote its evidence and include the displayed application date if shown. Use this even when the local history has no application ID.",
+              "The employer's site, or a sentOutsideNestor record, shows an existing submission for this posting. Quote its evidence and include the application date if shown. Use this even when the local history has no application ID.",
             properties: {
               evidence: { type: "string", minLength: 1, pattern: "\\S" },
               appliedDate: { type: "string", minLength: 1, pattern: "\\S" },

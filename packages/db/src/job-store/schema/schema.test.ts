@@ -161,6 +161,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   tracker_reply_assigned_undo:
     "undo_id ambiguous_id recorded_at outcome title summary at at_precision at_day due_at place candidates_json",
   tracker_events: "id job_id kind at title body due_at done_at place",
+  earlier_applications: "employer_key title applied_on company recorded_at",
   tracker_reply_checks:
     "id status started_at finished_at checked_applications updated_applications added_events updated_events ambiguous_count undo_id availability summary error mailbox_url full_check_started_at",
   tracker_reply_dedupe: "fingerprint job_id event_id kind recorded_at",

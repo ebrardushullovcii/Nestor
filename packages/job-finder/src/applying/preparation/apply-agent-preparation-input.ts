@@ -74,6 +74,7 @@ export interface AgentApplicationPreparationInput {
   reusableAnswers?: CandidateReusableAnswer[];
   history?: CandidateApplicationHistory;
   relatedPostings?: JobDetail["relatedPostings"];
+  earlierApplications?: JobDetail["earlierApplications"];
   uploadsConfirmedByPerson?: readonly string[];
   earlierAttachments?: Parameters<
     typeof runApplyAgent

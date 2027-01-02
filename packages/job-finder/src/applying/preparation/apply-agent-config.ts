@@ -193,6 +193,7 @@ export function applyRunSources(
   return {
     ...(input.history ? { history: input.history } : {}),
     relatedPostings: input.relatedPostings,
+    earlierApplications: input.earlierApplications,
     profile: executionInput.profile,
     ...(executionInput.listingDiscovery
       ? { listingDiscovery: executionInput.listingDiscovery }

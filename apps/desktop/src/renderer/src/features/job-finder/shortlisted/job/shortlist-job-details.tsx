@@ -14,6 +14,7 @@ import {
   PostingDates,
   RelatedPostings,
 } from "../../lists/job-evidence";
+import { EarlierApplications } from "../../lists/earlier-applications";
 import {
   EXCLUSION_KIND_LABEL,
   POSTING_LABEL,
@@ -156,6 +157,7 @@ export function ShortlistJobDetails({
         <JobEligibilityNotice job={job} {...(onAsk ? { onAsk } : {})} />
       )}
       <PostingDates job={job} showPublished />
+      <EarlierApplications job={job} />
       <RelatedPostings
         job={job}
         key={job.id}

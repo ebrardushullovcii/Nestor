@@ -9,6 +9,7 @@ import {
   PostingDates,
   RelatedPostings,
 } from "../../lists/job-evidence";
+import { EarlierApplications } from "../../lists/earlier-applications";
 import { openUrlInJobFinderBrowser } from "../../shared/navigation/open-outside-links";
 import type { describeJobDetail } from "./describe-job-detail";
 import type { JobDetailPaneProps } from "./job-detail-props";
@@ -61,6 +62,7 @@ export function renderJobDetailBody(input: {
             : `Hidden by the search: ${job.stageNote}`}
         </p>
       ) : null}
+      {loaded ? <EarlierApplications job={loaded} /> : null}
       {loaded?.relatedPostings?.length ? (
         <RelatedPostings
           job={loaded}

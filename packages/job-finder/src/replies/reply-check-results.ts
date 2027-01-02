@@ -27,6 +27,8 @@ function summarizeCheckResult(input: {
   earlierWaiting: number;
   /** Sent applications whose receipt email this check newly found. */
   receiptsFound?: number;
+  /** Applications sent outside Nestor this check newly found. */
+  earlierFound?: number;
 }): string {
   const { updates, ambiguous, statusNote, earlierWaiting } = input;
   const receiptsFound = input.receiptsFound ?? 0;
@@ -46,18 +48,22 @@ function summarizeCheckResult(input: {
       `${plural(earlierWaiting, "earlier reply", "earlier replies")} still ${earlierWaiting === 1 ? "needs" : "need"} a role.`,
     );
   }
-  const receipts =
+  const found = [
     receiptsFound > 0
       ? `Found receipts for ${plural(receiptsFound, "sent application")}.`
-      : null;
+      : null,
+    input.earlierFound
+      ? `Found ${plural(input.earlierFound, "application")} you sent outside Nestor.`
+      : null,
+  ].filter((part) => part !== null);
   if (updates.length === 0 && ambiguous.length === 0 && statusNote) {
     return [
       statusNote,
       ...(earlierWaiting > 0 ? [parts.at(-1)] : []),
-      ...(receipts ? [receipts] : []),
+      ...found,
     ].join(" ");
   }
-  if (receipts) parts.push(receipts);
+  parts.push(...found);
   return parts.join(" ");
 }
 
@@ -106,6 +112,7 @@ export function recordReplyCheckResult(
     startedAt,
     timeZone,
     lastMailboxUrl,
+    earlierFound,
     resolvedMailboxUrl,
     finishUnavailable,
   }: {
@@ -116,6 +123,7 @@ export function recordReplyCheckResult(
     startedAt: string;
     timeZone: string;
     lastMailboxUrl: string | null;
+    earlierFound: number;
     resolvedMailboxUrl: string;
     finishUnavailable: ReturnType<typeof createUnavailableReplyResult>;
   },
@@ -179,6 +187,7 @@ export function recordReplyCheckResult(
     statusNote: agentResult.statusNote,
     earlierWaiting: Math.max(0, waiting - ambiguous.length),
     receiptsFound,
+    earlierFound,
   });
 
   const state = persistState({

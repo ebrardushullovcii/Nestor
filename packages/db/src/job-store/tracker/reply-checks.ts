@@ -1,4 +1,6 @@
 import type {
+  EarlierApplication,
+  MailDateRange,
   ReplyCheckAmbiguous,
   ReplyCheckFinding,
   ReplyCheckState,
@@ -27,6 +29,12 @@ import {
   eligibleApplicationsForReplyCheck,
   recordMailboxReceipts,
 } from "./replies/eligible-applications";
+import {
+  readEarlierApplications,
+  readEarlierMailRead,
+  recordEarlierApplications,
+  saveEarlierMailRead,
+} from "../shared/earlier-applications";
 import {
   readAssignedPossibleMatchUndo,
   restoreAssignedPossibleMatch,
@@ -154,6 +162,34 @@ export function createTrackerReplyChecks(
       fullCheckStartedAt: string | null;
     }): void {
       saveReplyCheckMemory(store, input);
+    },
+
+    /** Applications sent outside this copy of Nestor, and the days whose mail was read for them. */
+    earlierApplications() {
+      return {
+        known: readEarlierApplications(sql),
+        mailRead: readEarlierMailRead(sql),
+      };
+    },
+
+    /** Keeps applications the mailbox shows were sent elsewhere; returns how many were new. */
+    recordEarlierApplications(
+      applications: readonly EarlierApplication[],
+      mailRead: readonly MailDateRange[],
+      now: number,
+    ): number {
+      const added = store.transaction(() => {
+        saveEarlierMailRead(sql, mailRead);
+        return recordEarlierApplications(sql, applications, now);
+      });
+      if (added > 0)
+        store.notify({
+          cause: "tracker",
+          stages: ["found", "shortlisted", "resume"],
+          ids: null,
+          searchId: null,
+        });
+      return added;
     },
 
     isReplyMessageProcessed(

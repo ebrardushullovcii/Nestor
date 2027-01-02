@@ -170,6 +170,7 @@ export function createReceiptCheckBrowserFlow(
                     { includeOpenQuestions: false },
                   ),
                   relatedPostings: job.relatedPostings,
+                  earlierApplications: job.earlierApplications,
                   executionInput: flowFacts,
                   applicationRecordId: identity.applicationRecordId,
                   searchPreferences,

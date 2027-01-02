@@ -121,6 +121,9 @@ export function applicationModelFactsMessages(
       url: sanitizeRecordedUrl(url) ?? undefined,
     })),
     alreadySentToEmployer: history.alreadySentToEmployer,
+    sentOutsideNestor: sources.earlierApplications?.length
+      ? sources.earlierApplications
+      : undefined,
     unresolvedPriorSends: history.unresolvedPriorSends,
     currentApplication: history.currentApplication,
     sameEmployerHistory: history.sameEmployerHistory,
@@ -229,6 +232,9 @@ export function applicationModelFactsMessages(
       : null,
     hasEmployerHistory
       ? "alreadySentToEmployer lists confirmed submissions; sameEmployerHistory includes full application and tracker records for this employer, posting, site origin or related job. Prior review and send choices describe what was entered for roleLocation, never proof of residence or work authorization for this posting. Before filling or sending, compare these records and send outcomes with the employer's requisition IDs, form destinations and receipts (check samePostingUrl, sharedPostingNumber, sameTitle, and employer quotas/duplicate rules). For a confirmed prior application to the same opening, finish without sending with duplicateOfApplication."
+      : null,
+    sources.earlierApplications?.length
+      ? "sentOutsideNestor lists applications to this employer that the person's mailbox shows they already sent from somewhere else (title null: the mail did not name the role). If one is this same opening, finish without sending with alreadyApplied, giving the role and date from that record as evidence; wording of a title can differ slightly between the mail and the posting. A different role at this employer, or an old application to a role that was clearly posted anew, is no reason to stop: carry on, and count it toward any limit this employer sets. If the form asks whether the person applied here before, this is the answer."
       : null,
     history.sameEmployerHistory.some(
       (record) => "openSteps" in record && record.openSteps?.length,

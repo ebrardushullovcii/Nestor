@@ -408,6 +408,28 @@ export const JobListingFactsSchema = z.object({
 export type JobListingFacts = z.infer<typeof JobListingFactsSchema>;
 export type JobListingFactsInput = z.input<typeof JobListingFactsSchema>;
 
+/**
+ * An application the mailbox shows was sent outside this copy of Nestor: on
+ * another computer, or by the person on the employer's site. Only the employer,
+ * the role and the day are kept, never mail text, subjects or addresses.
+ */
+export const EarlierApplicationSchema = z
+  .object({
+    company: z.string().trim().min(1).max(200),
+    /** Null when the mail does not name the role. */
+    title: z.string().trim().min(1).max(300).nullable().default(null),
+    /** The day the receipt arrived, YYYY-MM-DD. */
+    appliedOn: z.string().date(),
+  })
+  .strict();
+export type EarlierApplication = z.infer<typeof EarlierApplicationSchema>;
+
+/** Days, YYYY-MM-DD, both included. */
+export interface MailDateRange {
+  from: string;
+  to: string;
+}
+
 export const JobDetailSchema = JobRowSchema.extend({
   url: z.string(),
   applyUrl: z.string().nullable(),
@@ -449,6 +471,8 @@ export const JobDetailSchema = JobRowSchema.extend({
       }),
     )
     .optional(),
+  /** Applications to this employer sent outside this copy of Nestor, from the mailbox. */
+  earlierApplications: z.array(EarlierApplicationSchema).optional(),
 });
 export type JobDetail = z.infer<typeof JobDetailSchema>;
 

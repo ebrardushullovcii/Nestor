@@ -53,9 +53,13 @@ export async function executeReplyCheck(
   );
 
   const eligible = tracker.eligibleApplicationsForReplyCheck(options.jobIds);
+  // A check of the whole mailbox also collects applications sent elsewhere,
+  // which a new copy of Nestor has before it sent any of its own.
+  const wholeMailbox = !options.jobIds?.length;
   const availability = checkReplyPrerequisites(
     deps,
     eligible,
+    wholeMailbox && trigger === "manual",
     finishUnavailable,
   );
   if ("result" in availability) return availability.result;
@@ -73,7 +77,9 @@ export async function executeReplyCheck(
     ambiguousCount: 0,
     undoId: null,
     availability: null,
-    summary: `Checking replies for ${plural(eligible.length, "application")}…`,
+    summary: eligible.length
+      ? `Checking replies for ${plural(eligible.length, "application")}…`
+      : "Looking for applications you sent before…",
     error: null,
   });
 
@@ -95,6 +101,7 @@ export async function executeReplyCheck(
       memory.mailboxUrl ||
       webmailUrlForEmail(candidateEmail);
     let lastMailboxUrl: string | null = null;
+    let earlierFound = 0;
 
     const { timeZone, candidateName } = describeReplyCandidate(profile);
     // Reply checks run on the apply model but are their own work in usage.
@@ -119,6 +126,25 @@ export async function executeReplyCheck(
               nowIso: new Date(now()).toISOString(),
               timeZone,
               lastCompletedCheckAt: memory.lastCompletedCheckAt,
+              ...(wholeMailbox
+                ? {
+                    earlierApplications: {
+                      ...tracker.earlierApplications(),
+                      save: (applications, mailRead) => {
+                        const added = tracker.recordEarlierApplications(
+                          applications,
+                          mailRead,
+                          now(),
+                        );
+                        earlierFound += added;
+                        return {
+                          added,
+                          kept: tracker.earlierApplications().known,
+                        };
+                      },
+                    },
+                  }
+                : {}),
               isMessageProcessed: (message) =>
                 tracker.isReplyMessageProcessed(message, timeZone),
               onMailboxUrl: (url) => {
@@ -142,6 +168,7 @@ export async function executeReplyCheck(
       startedAt,
       timeZone,
       lastMailboxUrl,
+      earlierFound,
       resolvedMailboxUrl,
       finishUnavailable,
     });
@@ -159,9 +186,10 @@ export async function executeReplyCheck(
 function checkReplyPrerequisites(
   deps: ReplyCheckServiceDeps,
   eligible: EligibleApplications,
+  worksWithoutApplications: boolean,
   finishUnavailable: FinishUnavailable,
 ) {
-  if (eligible.length === 0) {
+  if (eligible.length === 0 && !worksWithoutApplications) {
     return {
       result: finishUnavailable(
         "no_applications",
@@ -257,6 +285,14 @@ function replyCheckFailure(
       "AI access was refused. Check your AI account in Settings, then try again.",
       eligible.length,
       "unavailable",
+    );
+  }
+  if (error instanceof Error && error.name === "PersonBrowserOfflineError") {
+    return finishUnavailable(
+      "unavailable",
+      error.message,
+      eligible.length,
+      "failed",
     );
   }
   return finishUnavailable(

@@ -28,6 +28,11 @@ import {
 } from "./tracked-applications";
 import { createReadOnlyMailboxTools } from "./mailbox-tools";
 import { createFinishReplyCheckTool } from "./finish-reply-check";
+import {
+  EARLIER_APPLICATIONS_PROMPT,
+  collectEarlierApplications,
+  type EarlierApplicationsInput,
+} from "./earlier-applications";
 import type { ApplyPageHands } from "../page/page-types";
 
 export interface ReplyCheckAgentInput {
@@ -41,6 +46,8 @@ export interface ReplyCheckAgentInput {
   timeZone: string;
   /** When the last completed check of every sent application started, if any. */
   lastCompletedCheckAt?: string | null;
+  /** Given when the check also collects applications sent outside Nestor. */
+  earlierApplications?: EarlierApplicationsInput;
   /**
    * Whether an earlier check already recorded this message, or the person
    * undid it. Compares one-way fingerprints only; nothing is stored.
@@ -61,7 +68,7 @@ Safety and read-only rules:
 - If the mailbox is signed out, redirects to a login/account chooser/SSO page, shows a CAPTCHA or security wall, or fails to load, never try to sign in. If the candidate email plausibly lives in another webmail from knownWebmail, you may open that one once to see whether it is already signed in. Otherwise stop and call finish_reply_check with mailboxStatus "signed_out" or "unavailable" and a brief plain-language statusNote.
 
 How to inspect and match mail:
-- Use the signed-in account for the candidate email. Verify the active identity from the mailbox and signedInMailboxAccounts. If an account switch is needed, use its already signed-in address. If you can only access someone else's inbox, report unavailable without reading messages.
+- Use the signed-in account for the candidate email. Verify the active identity from the mailbox and signedInMailboxAccounts. If an account switch is needed, use its already signed-in address. A browser can hold several Gmail accounts: https://mail.google.com/mail/?authuser=<candidate email> opens the candidate's own when it is signed in, so try it before reporting that the mailbox belongs to someone else. If you can only access someone else's inbox, report unavailable without reading messages.
 - The mailbox may be any webmail (Gmail, Outlook, Yahoo, Proton, Fastmail, iCloud, Zoho, a work or school webmail, or another). Use that mailbox's own search box and search syntax. knownWebmail lists entry points you may navigate to when the opened mailbox is not the candidate's.
 - For new replies, lastCompletedCheckAt is when the last check of every sent application started (null if none has finished), each application's lastMailboxEventDate is its most recent known mail date (null if none is known), and appliedDate is when it was sent. Scope reply searches to the window that can hold unseen mail, for example Gmail's after:YYYY/MM/DD or newer_than:7d, or the equivalent date filter in other webmail, starting a day or two before lastCompletedCheckAt to cover time zones and late delivery. Search further back for pending receipts, roles with no known mail date, or when the person's mail suggests something earlier was missed.
 - Use the inbox list and search results first: sender, subject, date and preview snippets usually tell you which messages matter. Open a thread only when its row looks relevant and you need its details (role title, requisition ID, date/time, meeting platform/location, whether an interview was rescheduled or cancelled). Preserve the person's unread state: note whether a row was unread before opening it, and if opening it marked it read, click the mailbox's "Mark as unread" control (or press Shift+U in Gmail) before moving on so unseen employer replies stay unread. Use was_message_processed to skip messages an earlier check already handled.
@@ -141,6 +148,13 @@ export async function runReplyCheckAgent(
       count(pendingBySentDate, localDay(appliedAt, input.timeZone));
       count(pendingBySite, URL.parse(applyUrl ?? url)?.host);
     }
+    const earlier =
+      input.earlierApplications &&
+      collectEarlierApplications(
+        input.earlierApplications,
+        input.nowIso,
+        input.timeZone,
+      );
     const facts = {
       nowIso: input.nowIso,
       timeZone: input.timeZone,
@@ -185,10 +199,16 @@ export async function runReplyCheckAgent(
         localDay(latestMailboxEventAt(app), input.timeZone),
         app.mailboxReceipt ?? null,
       ]),
+      ...(earlier
+        ? {
+            earlierApplications: earlier.facts,
+          }
+        : {}),
     };
 
     const systemContent = [
       REPLY_CHECK_SYSTEM_PROMPT,
+      ...(earlier ? [EARLIER_APPLICATIONS_PROMPT] : []),
       KEYBOARD_INSTRUCTIONS,
     ].join("\n");
     const factsJson = JSON.stringify(facts);
@@ -222,6 +242,7 @@ export async function runReplyCheckAgent(
                 ),
               ]
             : []),
+          ...(earlier ? [earlier.tool] : []),
           createFinishReplyCheckTool(
             input.applications,
             mailboxOrigins,
