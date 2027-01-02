@@ -12,7 +12,6 @@ import {
 export function renderEntryHeading(input: {
   title: string | null;
   subtitle: string | null;
-  suppressSubtitle?: boolean;
   location: string | null;
   dateRange: string | null;
   status?: string | null;
@@ -24,8 +23,6 @@ export function renderEntryHeading(input: {
   sectionId: string;
   entryId: string;
 }): string {
-  const showSubtitle =
-    Boolean(input.subtitle) && !(input.suppressSubtitle && input.title);
   const primaryParts = [
     input.title
       ? `<span${renderPreviewAttributes({
@@ -41,7 +38,7 @@ export function renderEntryHeading(input: {
           }),
         })}>${escapeHtml(input.title)}</span>`
       : null,
-    showSubtitle && input.subtitle
+    input.subtitle
       ? `<span${renderPreviewAttributes({
           ...withPreviewSelection({
             mode: input.mode ?? "export",
