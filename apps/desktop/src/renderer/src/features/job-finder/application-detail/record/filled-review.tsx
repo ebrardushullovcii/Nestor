@@ -42,6 +42,15 @@ export function FilledReview({
     recordedHost,
   } = sections;
   const visibleAnswers = card?.answers ?? [];
+  // Waiting for the person's check: what was filled in and the resume are what
+  // they came to read, so both are open and the answers come first.
+  const toReview = details.application.state === "ready";
+  const runNotes = (
+    <>
+      {notes}
+      {filledLine}
+    </>
+  );
   const showResume = Boolean(
     resumeLink ||
     otherFilesList ||
@@ -52,6 +61,7 @@ export function FilledReview({
       {showResume ? (
         <DetailFold
           icon={FileText}
+          startsOpen={toReview}
           summary="Resume"
           meta={resume?.fileName ?? details.resumeFileName ?? undefined}
         >
@@ -76,6 +86,7 @@ export function FilledReview({
       <PostSendPageEvidence details={details} />
       <DetailFold
         icon={ClipboardList}
+        startsOpen={toReview}
         summary="What was filled in"
         meta={
           visibleAnswers.length
@@ -83,15 +94,14 @@ export function FilledReview({
             : undefined
         }
       >
-        {details.application.state === "ready" && card?.intermediateSaved ? (
+        {toReview && card?.intermediateSaved ? (
           <p className="text-foreground-soft">
             Earlier answers or attachments were saved on the employer’s site.
             Review the form before you send.
           </p>
         ) : null}
         {choiceNote}
-        {notes}
-        {filledLine}
+        {toReview ? null : runNotes}
         {waiting}
         {!showResume ? (
           <FilledResumeEvidence
@@ -131,6 +141,7 @@ export function FilledReview({
             </dl>
           </div>
         ) : null}
+        {toReview ? runNotes : null}
       </DetailFold>
       <FilledCoverLetter details={details} card={card} />
     </>
