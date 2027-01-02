@@ -46,7 +46,7 @@ export function ResumeDiffHeadline({
         <div className="flex items-center gap-1">
           <button
             aria-label="Edit headline"
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] min-h-6 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
             disabled={disabled}
             onClick={() =>
               setEditingKey((current) =>
@@ -61,7 +61,7 @@ export function ResumeDiffHeadline({
           {diff.headline.before ? (
             <button
               aria-label="Use base headline"
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+              className="inline-flex items-center gap-1 min-h-6 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
               disabled={disabled}
               onClick={() => {
                 setEditingKey(null);
@@ -136,7 +136,7 @@ export function ResumeDiffSummary({
         <div className="flex items-center gap-1">
           <button
             aria-label="Edit summary"
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap [overflow-wrap:normal] min-h-6 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
             disabled={disabled}
             onClick={() =>
               setEditingKey((current) =>
@@ -151,7 +151,7 @@ export function ResumeDiffSummary({
           {diff.summary.before ? (
             <button
               aria-label="Use base summary"
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+              className="inline-flex items-center gap-1 min-h-6 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
               disabled={disabled}
               onClick={() => {
                 setEditingKey(null);

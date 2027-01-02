@@ -285,6 +285,8 @@ export function collectOwnBrowserAuxiliaryAttachments(input: {
 
 export function captureOwnBrowserAuxiliaryHandoff(input: {
   activeHandoff?: boolean;
+  /** The run ends with the form filled in and nothing asked of the person. */
+  finishedForm?: boolean;
   forPerson: readonly ApplyPersonRequest[] | undefined;
   before: ApplyFormObservation;
   isPrivateTab: (observation: ApplyFormObservation, tabId: string) => boolean;
@@ -309,7 +311,8 @@ export function captureOwnBrowserAuxiliaryHandoff(input: {
         item.onPage === "own_browser",
     ),
   );
-  if (!hasOwnBrowser && !input.activeHandoff) return null;
+  if (!hasOwnBrowser && !input.activeHandoff && !input.finishedForm)
+    return null;
   const selected = selectOwnBrowserAuxiliaryTab({
     before: input.before,
     isPrivateTab: input.isPrivateTab,
@@ -338,6 +341,14 @@ export function captureOwnBrowserAuxiliaryHandoff(input: {
     reviewAttachments: input.reviewAttachments,
     attemptedAttachments: input.attemptedAttachments,
   });
+  // A page opened beside the form, such as its privacy policy, holds no work.
+  if (
+    !hasOwnBrowser &&
+    !input.activeHandoff &&
+    !reviewFilled.length &&
+    !attachments.length
+  )
+    return null;
   return {
     tabId: selected.tabId,
     finalUrl,

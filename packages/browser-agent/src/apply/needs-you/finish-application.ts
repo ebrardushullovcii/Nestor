@@ -91,6 +91,14 @@ export async function finishApplication(
   const pendingAuxiliaryHandoff = before
     ? captureOwnBrowserAuxiliaryHandoff({
         activeHandoff: !!handoffPopup,
+        // A job board often opens the employer's form in a new tab. The
+        // filled form in that tab is the application, so its answers and
+        // files are kept before the tab closes.
+        finishedForm:
+          !proposal.forPerson?.length &&
+          !proposal.needsPerson &&
+          !proposal.sendOutcome &&
+          !run.sendOutcome,
         forPerson: proposal.forPerson,
         before,
         isPrivateTab: (...args) => isPrivateAuxTab(run, ...args),

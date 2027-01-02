@@ -53,7 +53,7 @@ export function ResumeEntryDiff({
             {group.hidden ? (
               <button
                 aria-label={`Restore ${group.title}`}
-                className="shrink-0 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
+                className="shrink-0 min-h-6 rounded px-1.5 py-0.5 text-xs text-foreground-soft hover:bg-muted hover:text-foreground disabled:opacity-50"
                 disabled={disabled}
                 onClick={() =>
                   onChange(

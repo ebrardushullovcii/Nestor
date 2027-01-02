@@ -166,7 +166,8 @@ export async function buildApplyResult(
             latestPrimaryObservation?.url ??
             null),
     ...(companionContinuation ? { companionContinuation } : {}),
-    ...((browserAccessHandoff || useAuxiliaryHandoff) &&
+    ...((browserAccessHandoff ||
+      (useAuxiliaryHandoff && run.pauses.length > 0)) &&
     run.sendOutcome !== "submitted"
       ? {
           handoffEntryUrl: useAuxiliaryHandoff
