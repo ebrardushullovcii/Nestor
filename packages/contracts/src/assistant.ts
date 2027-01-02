@@ -77,7 +77,14 @@ export type AssistantEntityRef = z.infer<typeof AssistantEntityRefSchema>;
  */
 export const AssistantListReferenceSchema = z
   .object({
-    listKind: z.enum(["jobs", "shortlist", "applications", "companies"]),
+    listKind: z.enum([
+      "jobs",
+      "shortlist",
+      "applications",
+      "companies",
+      "needs_you",
+      "saved_answers",
+    ]),
     selectedIds: z.array(IdSchema).max(500).default([]),
     displayedIds: z.array(IdSchema).max(300).default([]),
     filteredIds: z.array(IdSchema).max(3000).default([]),

@@ -1,4 +1,5 @@
 import { plainFieldName } from "./profile-field-labels";
+import { describeNeedsList } from "./prompt-needs-list";
 import type { AssistantPersonalState } from "./session-state/store-reads";
 import { resolveProfileResumeLevel } from "../resumes/write-resume";
 import { describeProfileAssistantBehavior } from "@nestor/ai-providers";
@@ -202,6 +203,8 @@ function describeList(
   resultSets: readonly AssistantResultSet[],
 ): string[] {
   if (!context.list) return [];
+  if (["needs_you", "saved_answers"].includes(context.list.listKind))
+    return describeNeedsList(context.list);
   const byLabel = (source: AssistantResultSet["source"]) =>
     resultSets.find((entry) => entry.source === source);
   const lines = [
