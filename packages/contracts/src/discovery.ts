@@ -522,7 +522,7 @@ export type ResumeRequirementEvidence = z.infer<
   typeof ResumeRequirementEvidenceSchema
 >;
 
-export const JobRequirementAssessmentSchema = z.object({
+const JobRequirementAssessmentSchema = z.object({
   id: NonEmptyStringSchema,
   category: JobRequirementCategorySchema,
   label: NonEmptyStringSchema,
@@ -539,8 +539,7 @@ export const fitRecommendationValues = [
   "review_before_applying",
   "skip",
 ] as const;
-export const FitRecommendationSchema = z.enum(fitRecommendationValues);
-export type FitRecommendation = z.infer<typeof FitRecommendationSchema>;
+const FitRecommendationSchema = z.enum(fitRecommendationValues);
 
 export const compensationFitStateValues = [
   "not_requested",
@@ -610,8 +609,7 @@ export const roleSuitabilityStateValues = [
   "adjacent",
   "conflict",
 ] as const;
-export const RoleSuitabilityStateSchema = z.enum(roleSuitabilityStateValues);
-export type RoleSuitabilityState = z.infer<typeof RoleSuitabilityStateSchema>;
+const RoleSuitabilityStateSchema = z.enum(roleSuitabilityStateValues);
 
 export const RoleSuitabilityAssessmentSchema = z.object({
   state: RoleSuitabilityStateSchema.default("unknown"),
@@ -631,12 +629,9 @@ export const preferenceAlignmentStateValues = [
   "mixed",
   "conflict",
 ] as const;
-export const PreferenceAlignmentStateSchema = z.enum(
+const PreferenceAlignmentStateSchema = z.enum(
   preferenceAlignmentStateValues,
 );
-export type PreferenceAlignmentState = z.infer<
-  typeof PreferenceAlignmentStateSchema
->;
 
 export const PreferenceAlignmentAssessmentSchema = z.object({
   state: PreferenceAlignmentStateSchema.default("unknown"),
@@ -715,7 +710,6 @@ export const matchLocationReachValues = [
   "outside_area",
   "unknown",
 ] as const;
-export const MatchLocationReachSchema = z.enum(matchLocationReachValues);
 /**
  * Where the listing sits against the saved areas, kept beside the score so
  * ordering can hold one promise the score alone cannot: a role that is on site
@@ -723,7 +717,7 @@ export const MatchLocationReachSchema = z.enum(matchLocationReachValues);
  * same title fit. `unknown` covers "no saved area", "no stated geography", and
  * every assessment recorded before this field existed.
  */
-export type MatchLocationReach = z.infer<typeof MatchLocationReachSchema>;
+const MatchLocationReachSchema = z.enum(matchLocationReachValues);
 
 export const titleFamilyMatchValues = [
   "same_family",

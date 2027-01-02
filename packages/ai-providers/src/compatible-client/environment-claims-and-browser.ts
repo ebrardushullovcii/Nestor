@@ -1,47 +1,12 @@
 import type {
   AgentMessage,
-  AssessJobFitInput,
   ExtractJobsFromPageInput,
-  JudgeJobFitsInput,
   ResumeClaimCheckInput,
 } from "../shared";
 import type { BrowserVisualAnalysisInput, Tool } from "@nestor/contracts";
 import type { ChatWithToolsOptions } from "../shared";
 import { logFallbackError } from "../resume-response/resume-draft-completion";
-import type { ModelApiMode } from "../provider-routing/default-model-route";
-import { isOpenCodeBaseUrl } from "../model-requests/model-request-identity";
 import type { EnvironmentClientState } from "./environment-client-state";
-import { FullFitEvidenceBudgetError } from "../request-compaction/model-payload-compaction";
-
-/** Sampling support was verified on this route, not on arbitrary models. */
-export function isStableFitRoute(route: {
-  model: string;
-  baseUrl: string;
-  apiMode: ModelApiMode;
-}): boolean {
-  return (
-    route.apiMode === "responses" &&
-    route.model === "muse-spark-1.3-contributor" &&
-    isOpenCodeBaseUrl(route.baseUrl)
-  );
-}
-
-export async function assessJobFitViaEnvironment(
-  state: EnvironmentClientState,
-  input: AssessJobFitInput,
-) {
-  const { primaryClient } = state;
-  try {
-    return await primaryClient.assessJobFit(input);
-  } catch (error) {
-    if (input.signal?.aborted || error instanceof FullFitEvidenceBudgetError) {
-      throw error;
-    }
-    // No verdict stands in: the job stays as it was and says so.
-    logFallbackError("assessJobFit", error);
-    return null;
-  }
-}
 
 export function checkResumeClaimsViaEnvironment(
   state: EnvironmentClientState,
@@ -53,27 +18,6 @@ export function checkResumeClaimsViaEnvironment(
   return claimClient.checkResumeClaims
     ? claimClient.checkResumeClaims(input)
     : Promise.resolve([]);
-}
-
-export async function judgeJobFitsViaEnvironment(
-  state: EnvironmentClientState,
-  input: JudgeJobFitsInput,
-) {
-  const { primaryClient } = state;
-  if (!primaryClient.judgeJobFits) {
-    return [];
-  }
-  try {
-    return await primaryClient.judgeJobFits(input);
-  } catch (error) {
-    if (input.signal?.aborted) {
-      throw error;
-    }
-    // No rule-made verdict stands in: the jobs stay unjudged and the
-    // next pass asks again.
-    logFallbackError("judgeJobFits", error);
-    return [];
-  }
 }
 
 export async function extractJobsFromPageViaEnvironment(

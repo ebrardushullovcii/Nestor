@@ -118,10 +118,6 @@ export { runResumeGenerationAgentTask } from "./assistant-tasks/resume-generatio
 export { runProfileCopilotAgentTask } from "./assistant-tasks/profile-copilot-task";
 export { runResumeEditAgentTask } from "./assistant-tasks/resume-edit-task";
 export { completeTailoredResumeDraft } from "./resume-response/resume-draft-completion";
-export {
-  buildFitVerdictContext,
-  JOB_FIT_JUDGING_BATCH_SIZE,
-} from "./fit-assessment/fit-model-request";
 
 export { RESUME_CLAIM_CHECK_BATCH_SIZE } from "./compatible-client/openai-compatible-resume-claims";
 

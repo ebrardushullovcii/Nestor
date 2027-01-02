@@ -42,12 +42,6 @@ import type {
   ResumeAssistantReply,
   ReviseCandidateProfileInput,
 } from "./profile-assistant-contract";
-import type {
-  JobFitAssessment,
-  AssessJobFitInput,
-  JobFitJudgmentResult,
-  JudgeJobFitsInput,
-} from "./fit-assessment-contract";
 import type { ExtractJobsFromPageInput } from "./browser-model-contract";
 import type {
   ResumeClaimCheckInput,
@@ -137,12 +131,6 @@ export interface JobFinderAiClient {
     input: ReviseCandidateProfileInput,
   ): Promise<ProfileCopilotReply>;
   tailorResume(input: TailorResumeInput): Promise<TailoredResumeDraft>;
-  assessJobFit(input: AssessJobFitInput): Promise<JobFitAssessment | null>;
-  /**
-   * Judges many jobs in one call. Absent on clients without a model; an
-   * empty answer leaves those jobs unjudged.
-   */
-  judgeJobFits?(input: JudgeJobFitsInput): Promise<JobFitJudgmentResult[]>;
   /**
    * Checks resume lines against the candidate's evidence, many per call.
    * Absent on clients without a model; unchecked lines go to the person.

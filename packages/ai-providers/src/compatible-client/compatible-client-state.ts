@@ -31,7 +31,6 @@ import {
   createInstanceConversationKey,
 } from "../model-requests/model-request-identity";
 import { normalizeTimeoutLikeError } from "./provider-timeouts";
-import { isStableFitRoute } from "./environment-fit-and-browser";
 
 export function createCompatibleClientState(
   options: OpenAiCompatibleJobFinderAiClientOptions,
@@ -195,7 +194,6 @@ export function createCompatibleClientState(
       conversationKey?: string;
       /** Overrides the client's effort for this one request. */
       reasoningEffort?: ModelReasoningEffort | undefined;
-      jsonSchema?: { name: string; schema: Record<string, unknown> };
       promptCache?: {
         stableSystem?: string;
         stableLead?: string;
@@ -216,11 +214,9 @@ export function createCompatibleClientState(
       modelContextWindowTokens,
       systemPrompt,
       userPayload,
-      // Column names and row positions must survive together, and search
-      // results chunks must never be silently truncated to 600 chars on small
-      // context routes (they fail closed so the caller splits them intact).
-      preserveFullPayload:
-        options?.preserveFullPayload ?? operation === "judgeJobFits",
+      ...(options?.preserveFullPayload !== undefined
+        ? { preserveFullPayload: options.preserveFullPayload }
+        : {}),
     });
 
     if (options?.signal?.aborted) {
@@ -245,18 +241,10 @@ export function createCompatibleClientState(
         body: buildModelRequestBody({
           apiMode,
           model: validatedOptions.model,
-          // Muse's Responses route defaults to temperature 1. Fit verdicts
-          // should repeat for the same facts. This route accepts zero even
-          // with reasoning enabled; other model routes may reject it.
-          ...((operation === "judgeJobFits" || operation === "assessJobFit") &&
-          isStableFitRoute({ ...validatedOptions, apiMode })
-            ? { temperature: 0 }
-            : {}),
           reasoningEffort:
             options?.reasoningEffort ?? validatedOptions.reasoningEffort,
           reasoningSummary: resilience.streaming !== false,
           jsonOutput: true,
-          jsonSchema: options?.jsonSchema,
           ...(options?.promptCache
             ? {
                 ...options.promptCache,

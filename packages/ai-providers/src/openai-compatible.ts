@@ -45,11 +45,7 @@ import {
   reviseCandidateProfile,
   tailorResume,
 } from "./compatible-client/compatible-resume-writing";
-import {
-  assessJobFit,
-  judgeJobFits,
-  checkResumeClaims,
-} from "./compatible-client/compatible-fit-judgment";
+import { checkResumeClaims } from "./compatible-client/compatible-claim-check";
 import { extractJobsFromPage } from "./compatible-client/compatible-listing-extraction";
 import { chatWithTools } from "./compatible-client/compatible-tool-chat";
 import {
@@ -63,13 +59,11 @@ import {
   tailorResumeViaEnvironment,
 } from "./compatible-client/environment-writing";
 import {
-  assessJobFitViaEnvironment,
   checkResumeClaimsViaEnvironment,
-  judgeJobFitsViaEnvironment,
   extractJobsFromPageViaEnvironment,
   analyzeBrowserVisualSnapshotViaEnvironment,
   chatWithToolsViaEnvironment,
-} from "./compatible-client/environment-fit-and-browser";
+} from "./compatible-client/environment-claims-and-browser";
 import type {
   EnvironmentClientState,
   EnvironmentFallbackStopReason,
@@ -106,12 +100,6 @@ export function createOpenAiCompatibleJobFinderAiClient(
     },
     tailorResume(input) {
       return tailorResume(state, input);
-    },
-    assessJobFit(input) {
-      return assessJobFit(state, input);
-    },
-    judgeJobFits(input) {
-      return judgeJobFits(state, input);
     },
     checkResumeClaims(input) {
       return checkResumeClaims(state, input);
@@ -333,16 +321,10 @@ export function createJobFinderAiClientFromEnvironment(
     tailorResume(input) {
       return tailorResumeViaEnvironment(state, input);
     },
-    assessJobFit(input) {
-      return assessJobFitViaEnvironment(state, input);
-    },
     // A failed check leaves the lines unchecked for the person to look at;
     // no rule stands in for the model's verdict (ADR 0041).
     checkResumeClaims(input) {
       return checkResumeClaimsViaEnvironment(state, input);
-    },
-    judgeJobFits(input) {
-      return judgeJobFitsViaEnvironment(state, input);
     },
     extractJobsFromPage(input) {
       return extractJobsFromPageViaEnvironment(state, input);
