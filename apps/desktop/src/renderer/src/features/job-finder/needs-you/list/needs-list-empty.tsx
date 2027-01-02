@@ -1,4 +1,4 @@
-import type { ApplicationRow } from "@nestor/contracts";
+import type { ApplicationRow, NeedsYouKind } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import type { Dispatch, SetStateAction } from "react";
 import type { NavigateFunction } from "react-router-dom";
@@ -7,11 +7,13 @@ import { NO_SELECTION } from "../../lists";
 import { ListEmpty } from "../../lists/status/list-empty";
 import type { useAiAccountNeeds } from "../../shared/notices/use-ai-account-needs";
 import type { useEmployerAnswers } from "../profile-answers/employer-answers";
+import { KIND_FILTER_LABEL } from "./rows/needs-list-items";
 
 export function NeedsListEmpty({
   text,
   setText,
   employer,
+  kind,
   tab,
   setEmployerFilter,
   hasProgress,
@@ -33,6 +35,7 @@ export function NeedsListEmpty({
   text: string;
   setText: Dispatch<SetStateAction<string>>;
   employer: string;
+  kind: NeedsYouKind | null;
   tab: "tasks" | "saved";
   setEmployerFilter: (nextEmployer: string) => void;
   hasProgress: boolean;
@@ -62,6 +65,9 @@ export function NeedsListEmpty({
       action={{ label: "Clear filter", onClick: () => setText("") }}
       title={`Nothing matches “${text.trim()}”`}
     />
+  ) : kind && tab === "tasks" ? (
+    // The line above the list says what it is narrowed to and undoes it.
+    <ListEmpty title={`No ${KIND_FILTER_LABEL[kind].toLowerCase()} waiting`} />
   ) : employer && tab === "tasks" ? (
     <ListEmpty
       action={{

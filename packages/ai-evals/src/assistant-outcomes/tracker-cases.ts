@@ -158,7 +158,9 @@ export function trackerOutcomeCases(): BuiltAppBatch[] {
       requires: ["tracker-bulk-status"],
       prepare: async (page) => {
         if (
-          (await rows(page)).some((row) => row.status !== "assessment") ||
+          (await rows(page))
+            .filter((row) => row.title.startsWith("Application demo"))
+            .some((row) => row.status !== "assessment") ||
           beforeBulk.every((row) => row.status === "assessment")
         )
           throw Error(

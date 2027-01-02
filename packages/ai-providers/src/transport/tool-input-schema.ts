@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { transformJSONSchema } from "@anthropic-ai/sdk/lib/transform-json-schema";
-import { isRecord } from "./messages-content";
+import { isRecord } from "../messages-protocol/messages-content";
 
 const toolInputSchemaCache = new WeakMap<
   object,
@@ -31,16 +31,17 @@ function mergeProperty(left: unknown, right: unknown): unknown {
 }
 
 /**
- * A tool's input schema as the Messages API accepts it. The API rejects
- * `allOf`, `anyOf` and `oneOf` at the top level of `input_schema`; the app's
- * tools use them for conditional requirements (pointer: drag needs endX and
+ * A tool's input schema as every model API reads it. The Messages API rejects
+ * `allOf`, `anyOf` and `oneOf` at the top level, and other routes show the
+ * model a tool with no typed fields, so it sent a list of ids as text. The
+ * app's tools use them for conditional requirements (pointer: drag needs endX and
  * endY) and for alternative argument shapes. They become one object schema
  * holding every alternative's properties, required where every alternative
  * requires them, and the original rule is stated in the schema description.
  * The model's input keeps the app's own object shape, and the tool still
  * validates it and answers with its error when a rule is broken.
  */
-export function messagesToolInputSchema(
+export function toolInputSchema(
   parameters: unknown,
 ): Anthropic.Beta.Messages.BetaTool.InputSchema {
   if (!isRecord(parameters)) return { type: "object", properties: {} };

@@ -1,5 +1,8 @@
 import type { AssistantTaskPlan } from "@nestor/contracts";
-import { type LiveTurn, type SessionHostContext } from "../session-state/session-host-state";
+import {
+  type LiveTurn,
+  type SessionHostContext,
+} from "../session-state/session-host-state";
 import { EVENT_KEEP_LAST } from "../session-state/session-persistence";
 import { textOf } from "./session-turn-context";
 import {
@@ -249,31 +252,46 @@ export const sessionTurnEvents = {
     this.ports.publishWorkspaceUpdate();
     // Messages that arrived after the last tool boundary start the next turn.
     if (outcome.status !== "stopped") {
-      const pending =
-        await this.repository.listPendingMessageIds(conversationId);
-      if (pending.length > 0) {
-        const first = await this.repository.getMessage(pending[0]!);
-        await this.repository.removePendingMessages(conversationId, [
-          pending[0]!,
-        ]);
-        if (first) {
-          if (first.origin === "sidebar")
-            await this.startTurn(conversationId, first, "message");
-          else
-            await this.startTurn(
-              conversationId,
-              null,
-              "continuation",
-              textOf(first),
-            );
-        }
-      }
-    } else {
-      // A stop drops messages queued behind the stopped work; they stay visible.
-      const pending =
-        await this.repository.listPendingMessageIds(conversationId);
-      await this.repository.removePendingMessages(conversationId, pending);
+      await this.startWaitingMessage(conversationId);
+      return;
     }
+    // A stop drops messages queued behind the stopped work; they stay visible.
+    const pending = await this.repository.listPendingMessageIds(conversationId);
+    await this.repository.removePendingMessages(conversationId, pending);
+    for (const id of pending) this.updateSources.delete(id);
+  },
+
+  /** Start the next turn from what waited: the person's messages go first. */
+  async startWaitingMessage(conversationId: string): Promise<void> {
+    const pending = await this.repository.listPendingMessageIds(conversationId);
+    if (pending.length === 0) return;
+    const messages = await Promise.all(
+      pending.map((id) => this.repository.getMessage(id)),
+    );
+    const index = Math.max(
+      0,
+      messages.findIndex((message) => message?.origin === "sidebar"),
+    );
+    const next = messages[index];
+    await this.repository.removePendingMessages(conversationId, [
+      pending[index]!,
+    ]);
+    if (!next) return;
+    if (next.origin === "sidebar") {
+      await this.startTurn(conversationId, next, "message");
+      return;
+    }
+    // A continuation acts on the person's earlier instruction, so its grants
+    // and context come from that message.
+    const sourceId = this.updateSources.get(next.id);
+    this.updateSources.delete(next.id);
+    const source = sourceId ? await this.repository.getMessage(sourceId) : null;
+    await this.startTurn(
+      conversationId,
+      source?.origin === "sidebar" ? source : null,
+      "continuation",
+      textOf(next),
+    );
   },
 } satisfies ThisType<
   Pick<
@@ -291,8 +309,10 @@ export const sessionTurnEvents = {
     | "savePlan"
     | "setActivity"
     | "startTurn"
+    | "startWaitingMessage"
     | "stopStallWatch"
     | "touchConversation"
+    | "updateSources"
     | "watches"
   >
 >;

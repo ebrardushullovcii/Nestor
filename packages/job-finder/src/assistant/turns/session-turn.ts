@@ -64,6 +64,7 @@ export const sessionTurn = {
       modelCallInFlight: false,
       lease: null,
       sourceMessage,
+      answeringPerson: trigger !== "continuation",
       outputs: { parts: [], endTurn: null, activity: [], touched: [] },
       lastPersistedDraftAt: 0,
       runsStarted: [],

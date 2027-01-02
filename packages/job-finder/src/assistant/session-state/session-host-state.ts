@@ -92,6 +92,8 @@ export interface LiveTurn {
   lease: AssistantBrowserLease | null;
   focusedApplicationResultId?: string | undefined;
   sourceMessage: AssistantMessage | null;
+  /** The reply is owed to the person, so background updates wait for it. */
+  answeringPerson: boolean;
   outputs: AssistantToolOutputs;
   lastPersistedDraftAt: number;
   runsStarted: AssistantRunRef[];
@@ -145,6 +147,8 @@ export class SessionHostState {
   readonly live = new Map<string, LiveTurn>();
 
   readonly watches = new Map<string, RunWatch>();
+  /** The person's message behind each background update still waiting. */
+  readonly updateSources = new Map<string, string>();
 
   watchCheckInFlight: Promise<void> | null = null;
 
@@ -272,6 +276,7 @@ interface SessionHostMethods {
       replyParts: AssistantMessagePart[];
     },
   ): Promise<void>;
+  startWaitingMessage(conversationId: string): Promise<void>;
   appendNotice(
     conversationId: string,
     turnId: string | null,

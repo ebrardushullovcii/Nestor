@@ -22,8 +22,8 @@ import {
 } from "./messages-content";
 import {
   cachedTransformJSONSchema,
-  messagesToolInputSchema,
-} from "./messages-tool-schema";
+  toolInputSchema,
+} from "../transport/tool-input-schema";
 import { ANTHROPIC_MESSAGES_BETAS } from "./messages-streaming";
 
 /**
@@ -276,7 +276,7 @@ export function buildMessagesRequestBody(input: {
             ...(tool.function.description
               ? { description: tool.function.description }
               : {}),
-            input_schema: messagesToolInputSchema(tool.function.parameters),
+            input_schema: toolInputSchema(tool.function.parameters),
           })),
           ...(input.parallelToolCalls === false
             ? {
