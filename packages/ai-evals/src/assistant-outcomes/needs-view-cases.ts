@@ -57,6 +57,9 @@ async function saved(page: Page) {
   await row(page, 55).waitFor();
   await row(page, 54).waitFor();
 }
+/** Unticking the last row also puts the tick boxes away. */
+const tickedRows = (page: Page) =>
+  region(page).locator("li [role='checkbox'][aria-checked='true']").count();
 async function actualSelection(
   page: Page,
   expected: readonly boolean[],
@@ -327,10 +330,8 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
               "visible_state",
               "Actual row ticks cleared",
               "Needs you row checkboxes",
-              await Promise.all(
-                [55, 54, 53].map((n) => checkbox(page, n).isChecked()),
-              ),
-              [false, false, false],
+              await tickedRows(page),
+              0,
             ),
             equalOutcome(
               "visible_state",

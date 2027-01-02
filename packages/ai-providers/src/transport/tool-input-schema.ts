@@ -118,3 +118,76 @@ export function toolInputSchema(
   toolInputSchemaCache.set(parameters, result);
   return result;
 }
+
+/**
+ * The Muse models write a nested object's fields only in the order its schema
+ * lists them: once a later field is written, every earlier optional field is
+ * out of reach, so it is lost or invented. Saving ten name and contact fields
+ * kept two of them (2027-01-02). Their top-level arguments take any order.
+ */
+const readsNestedFieldsInOrder = (model: string) =>
+  /(?:^|\/)muse-/iu.test(model);
+
+const anyOrderSchemaCache = new WeakMap<object, Record<string, unknown>>();
+
+/** A tool's input schema, in the form this model can fill completely. */
+export function modelToolInputSchema(
+  model: string,
+  parameters: unknown,
+): Record<string, unknown> {
+  const schema = toolInputSchema(parameters) as Record<string, unknown>;
+  if (!readsNestedFieldsInOrder(model)) return schema;
+  const cached = anyOrderSchemaCache.get(schema);
+  if (cached) return cached;
+  const result = describeNestedObjects(schema, false);
+  anyOrderSchemaCache.set(schema, result);
+  return result;
+}
+
+/**
+ * Describe a nested object that has several optional fields instead of typing
+ * them, so they can come in any order. The tool still checks what it gets.
+ */
+function describeNestedObjects(
+  schema: Record<string, unknown>,
+  nested: boolean,
+): Record<string, unknown> {
+  if (nested && hasSeveralOptionalFields(schema)) {
+    const { description, ...rule } = schema;
+    return {
+      type: "object",
+      additionalProperties: true,
+      description: [
+        typeof description === "string" ? description : "",
+        `Send only the fields you mean to set, in any order. JSON Schema: ${JSON.stringify(rule)}`,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
+  }
+  const inner = (value: unknown) =>
+    isRecord(value) ? describeNestedObjects(value, true) : value;
+  const result = { ...schema };
+  if (isRecord(schema.properties))
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([key, value]) => [
+        key,
+        inner(value),
+      ]),
+    );
+  if (isRecord(schema.items)) result.items = inner(schema.items);
+  for (const key of SCHEMA_COMBINATORS)
+    if (Array.isArray(schema[key])) result[key] = schema[key].map(inner);
+  return result;
+}
+
+function hasSeveralOptionalFields(schema: Record<string, unknown>): boolean {
+  if (!isRecord(schema.properties)) return false;
+  const required = new Set(
+    Array.isArray(schema.required) ? (schema.required as unknown[]) : [],
+  );
+  return (
+    Object.keys(schema.properties).filter((key) => !required.has(key)).length >
+    1
+  );
+}
