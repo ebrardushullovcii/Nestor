@@ -1240,6 +1240,16 @@ export function collectApplyDocumentSnapshot(
           )
         )
           break;
+        // Boxes the page requires one by one under different names are
+        // separate statements to agree to, not options of one question.
+        if (
+          kind === "checkbox" &&
+          peers.some((peer) =>
+            peer.matches("[required], [aria-required='true']"),
+          ) &&
+          new Set(peers.map(nativeName)).size === peers.length
+        )
+          break;
 
         const first = peers[0]!;
         const branch = Array.from(box.children).find((child) =>
