@@ -435,6 +435,11 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
   {
+    table: "tracker_reply_checks",
+    column: "earlier_mail_read_json",
+    definition: "TEXT",
+  },
+  {
     table: "tracker_reply_changes",
     column: "assigned",
     definition: "INTEGER NOT NULL DEFAULT 0",

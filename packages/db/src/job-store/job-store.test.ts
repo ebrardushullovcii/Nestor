@@ -262,7 +262,8 @@ describe("job store", () => {
     const fitQueries = calls.length;
     calls.length = 0;
     const detail = getJob(read, id);
-    expect(calls).toHaveLength(fitQueries + 1);
+    // The detail adds the related postings and the earlier applications, one query each.
+    expect(calls).toHaveLength(fitQueries + 2);
     const lookup = calls.find((query) => query.includes("job_keys"));
     const plan = store.sql(`EXPLAIN QUERY PLAN ${lookup}`).all("a", "b", id);
     expect(plan.map((step) => step.detail)).toEqual(

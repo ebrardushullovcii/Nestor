@@ -89,6 +89,7 @@ export interface ApplyAnswer {
 export interface ApplyAnswerSources {
   history?: CandidateApplicationHistory;
   relatedPostings?: JobDetail["relatedPostings"];
+  earlierApplications?: JobDetail["earlierApplications"];
   applicationAutomationMode?: ApplicationAutomationMode;
   /** Person-owned task/site notes, never text read from the employer page. */
   taskInstructions?: readonly string[] | undefined;

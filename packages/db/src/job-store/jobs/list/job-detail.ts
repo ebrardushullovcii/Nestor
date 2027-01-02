@@ -7,6 +7,7 @@ import type { Statements } from "../../shared/statements";
 import { postingNumberLinks } from "../../postings/posting-numbers";
 import { toIso } from "../../shared/dates";
 import { rolePrefix, roleRangeEnd } from "../../postings/employer-names";
+import { readEarlierApplications } from "../../shared/earlier-applications";
 import { FIT_ELIGIBLE } from "../../fit/fit-rules";
 import { ROW_COLUMNS, type RowRecord, toRow } from "./job-list-row";
 
@@ -64,8 +65,12 @@ export function getJob(
     id,
     sightings,
   });
+  const earlierApplications = forFit
+    ? []
+    : readEarlierApplications(sql, record.company);
   return {
     ...toRow(record, forFit),
+    ...(earlierApplications.length ? { earlierApplications } : {}),
     ...(relatedPostings?.length ? { relatedPostings } : {}),
     url: record.url,
     applyUrl: record.apply_url,

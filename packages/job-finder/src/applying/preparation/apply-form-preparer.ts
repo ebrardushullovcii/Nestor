@@ -28,6 +28,7 @@ import type { LLMClient } from "@nestor/browser-agent";
 type ApplyFormPreparerInput = {
   history?: CandidateApplicationHistory;
   relatedPostings?: JobDetail["relatedPostings"];
+  earlierApplications?: JobDetail["earlierApplications"];
   executionInput: ApplyPreparationInput;
   applicationRecordId?: string;
   searchPreferences?: JobSearchPreferences | undefined;
@@ -157,6 +158,7 @@ export function createApplyFormPreparer(
         runAgentApplicationPreparation({
           ...(input.history ? { history: input.history } : {}),
           relatedPostings: input.relatedPostings,
+          earlierApplications: input.earlierApplications,
           session,
           currentUrl,
           executionInput: input.executionInput,

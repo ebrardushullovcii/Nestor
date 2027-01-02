@@ -69,17 +69,24 @@ export const KNOWN_WEBMAIL: readonly {
  * well-known webmail if that one is not signed in.
  */
 export function webmailUrlForEmail(email: string | null | undefined): string {
-  const domain = email?.trim().toLowerCase().split("@").at(-1) ?? "";
-  if (!domain || !email?.includes("@")) return GMAIL_URL;
+  const address = email?.trim().toLowerCase() ?? "";
+  const domain = address.split("@").at(-1) ?? "";
+  if (!domain || !address.includes("@")) return GMAIL_URL;
   const exact = KNOWN_WEBMAIL.find((entry) => entry.domains.includes(domain));
-  if (exact) return exact.url;
+  if (exact)
+    return exact.url === GMAIL_URL ? gmailAccountUrl(address) : exact.url;
   const base = domain.split(".")[0] ?? "";
   const family = KNOWN_WEBMAIL.find((entry) =>
     entry.domains.some(
       (known) => known.split(".")[0] === base && base.length > 2,
     ),
   );
-  return family?.url ?? GMAIL_URL;
+  return family?.url ?? gmailAccountUrl(address);
+}
+
+/** Gmail on this address's own account, when a browser has several signed in. */
+function gmailAccountUrl(email: string): string {
+  return `https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}`;
 }
 
 /** Origins of the well-known webmail entry points. */

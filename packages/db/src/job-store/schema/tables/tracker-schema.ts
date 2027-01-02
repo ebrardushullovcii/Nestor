@@ -156,8 +156,21 @@ CREATE TABLE IF NOT EXISTS tracker_reply_checks (
   mailbox_url TEXT,
   full_check_started_at INTEGER,
   -- Mailbox changes up to this undo id were reviewed; later ones are offered.
-  reviewed_through INTEGER NOT NULL DEFAULT 0
+  reviewed_through INTEGER NOT NULL DEFAULT 0,
+  -- Days whose mail was read for applications sent elsewhere, as [{from, to}].
+  earlier_mail_read_json TEXT
 );
+
+-- Applications the mailbox shows were sent outside this copy of Nestor. Only
+-- the employer, role and day; never mail text. An unnamed role is ''.
+CREATE TABLE IF NOT EXISTS earlier_applications (
+  employer_key TEXT NOT NULL,
+  title TEXT NOT NULL COLLATE NOCASE,
+  applied_on TEXT NOT NULL,
+  company TEXT NOT NULL,
+  recorded_at INTEGER NOT NULL,
+  PRIMARY KEY (employer_key, title)
+) WITHOUT ROWID;
 
 -- Replies a check could not attribute to one role, kept until the person
 -- assigns or dismisses them. Only the paraphrased update Nestor records on
