@@ -540,9 +540,9 @@ describe("@media print pagination and entry headers", () => {
       { mode: "preview" },
     );
     const bodyHtml = previewHtml.split("<body")[1] ?? "";
-    // Adjacent same-employer roles drop the repeated employer name on the second role
-    // while keeping its entry and title click-to-edit attributes intact.
-    expect(bodyHtml.match(/AutomatedPros/giu)).toHaveLength(1);
+    // Every role names its employer: a page break can separate adjacent roles,
+    // and applicant systems read each role on its own.
+    expect(bodyHtml.match(/AutomatedPros/giu)).toHaveLength(2);
     expect(bodyHtml).toContain("entry-grouped-role");
     expect(bodyHtml).toContain('data-resume-entry-id="role_ap_2"');
     expect(bodyHtml).toContain(

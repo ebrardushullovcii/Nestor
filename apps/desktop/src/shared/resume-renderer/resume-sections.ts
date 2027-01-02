@@ -139,7 +139,6 @@ export function renderStructuredSection(input: {
                   ? renderEntryHeading({
                       title: entry.title,
                       subtitle: entry.subtitle,
-                      suppressSubtitle: entry.groupedWithPrevious,
                       location: entry.location,
                       dateRange: entry.dateRange,
                       status: entry.projectStatus,
