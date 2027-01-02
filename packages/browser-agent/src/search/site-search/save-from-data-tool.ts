@@ -38,7 +38,13 @@ export function createSaveJobsFromDataTool(run: SearchRun): AgentLoopTool {
                   canonicalUrl: { type: "string", format: "uri" },
                   title: { type: "string", minLength: 1, pattern: "\\S" },
                   company: { type: "string", minLength: 1, pattern: "\\S" },
-                  location: { type: "string", minLength: 1, pattern: "\\S" },
+                  location: {
+                    type: "string",
+                    minLength: 1,
+                    pattern: "\\S",
+                    description:
+                      "Where the job can be done, as a short label the person reads on the job card, such as 'Remote, Europe' or 'Berlin, hybrid'. Put field names, country counts and quoted wording in description.",
+                  },
                   description: {
                     anyOf: [
                       { type: "string", minLength: 1, pattern: "\\S" },

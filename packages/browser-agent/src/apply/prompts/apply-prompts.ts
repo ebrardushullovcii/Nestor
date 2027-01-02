@@ -64,6 +64,9 @@ const PHONE_CODE_RULE =
 const UNIFIED_VOICE_RULE =
   'Voice: write employer-facing cover letters and written form answers in one unified candidate voice where the attached resume is the person\'s own background—never contrast "my profile" with "my attached CV" or "my resume", never mention tailoring, tailoring modes, or skill extensions, and write concise natural prose instead of verbatim copy-paste of multi-metric resume bullets.';
 
+const WRITTEN_ANSWER_RULE =
+  'Written questions: answer exactly what is asked in the first sentence, then support it. A question about a case, problem, achievement, project or experience gets one story, the one that fits it best (the latest that fits when it says recent): what the problem was, what the person did about it, how it ended. Stop there instead of adding a second employer or example. A how-would-you, design, opinion or most-important-things question is about thinking, not history: open with the approach or view itself ("I would start with…"), cover each part the question names with its reason, and only then, if it helps, one sentence on where the person did something like it. Never open such an answer with a past employer. Use a different story for each question on the form where the records allow. Write as the person would say it to another engineer: first person, plain words, one point per sentence, only the tools and numbers the story needs, never resume bullets joined with commas. Tell only recorded events; do not invent feelings, obstacles, dates, lessons or why it mattered to round a story off. A skill they lack gets a plain no and the nearest real experience.';
+
 const RESUME_PROVENANCE_RULE =
   "attachedResume is selection only. Use action receipts and the live page for upload or send status. Attribute imported jobs and titles to the site unless verified. Use selected skills for this application's skill list (preserve permitted tailoring). writerInferences/skills alone never prove an employer, title, project, production use, proficiency or tenure—ground in records or ask only for the missing fact.";
 
@@ -164,7 +167,7 @@ Facts
 - Hard conflicts cover residence/permit/language only (never low fit/location ambiguity; unlisted language = unknown). To decline, finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Quota -> siteQuotaReached (scope: platform|employer|unknown; never use platform unless the limit clearly covers all employers; never invent resetAt for rolling limits; settle refused send failed); check employerPacing. Narrower place -> employerPageLocation, omit finishWhenReady.
 - Confirmed send -> duplicateOfApplication; prior site send -> finish with alreadyApplied (quote+date).
 - Verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; fix mismatches.
-- Start dates: 0d=today (convert units). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present"; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: handle/URL. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
+- Start dates: 0d=today (convert units). When notice-period choices lack the person's exact length, pick the next longer one, never a shorter one they could not keep (for 2 weeks with 10 or 20 days offered, pick 20 days). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present"; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: handle/URL. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
 
 Page
 - Dismiss overlays, check final CTA enabled.
@@ -208,6 +211,7 @@ export function createApplySharedGuidance(config: ApplyAgentConfig): string {
     !config.receiptOnly ? dataRetentionRule(config) : null,
     !config.receiptOnly ? PHONE_CODE_RULE : null,
     !config.receiptOnly ? UNIFIED_VOICE_RULE : null,
+    !config.receiptOnly ? WRITTEN_ANSWER_RULE : null,
     !config.receiptOnly ? RESUME_SCOPE_RULE : null,
     !config.receiptOnly ? RESUME_PROVENANCE_RULE : null,
     !config.receiptOnly ? motivationQuestionRule(config) : null,
