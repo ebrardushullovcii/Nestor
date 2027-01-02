@@ -90,8 +90,8 @@ export function settingInstructions(config: ApplyAgentConfig) {
 
   const answerLength =
     config.writing?.writtenAnswerLength === "full"
-      ? "Written answers: 4–6 grounded sentences (~70–90% limit)."
-      : "Written answers: 1–2 direct sentences grounded in a recorded specific.";
+      ? "Written answers: one or two short paragraphs, about 5–9 short sentences, within ~90% of any stated limit."
+      : "Written answers: 3–5 short sentences. A factual or yes/no question gets one.";
 
   const payFromProfile =
     config.authority.salaryDisclosure === "answer_from_profile";
