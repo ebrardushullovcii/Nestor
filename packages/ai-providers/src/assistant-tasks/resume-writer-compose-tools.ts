@@ -134,7 +134,12 @@ export function composeResumeWriterTools(
                               },
                             },
                           }
-                        : {},
+                        : field === "projectEntries"
+                          ? {
+                              description:
+                                "Use profileRecordId. A project prints its summary, then its outcome, then its bullets. Any of the three you omit keeps its saved text and still prints beside what you send. Leave a project out of projectEntries only when its saved summary and outcome read well together, with no fact in both and no 'I' or 'my'. To hide one, send hidden: true. Otherwise send its summary as one sentence saying what it is and its stack, its outcome as the result or launch status, and only bullets that add something neither of them says. Each fact, number and tool appears once in the project.",
+                            }
+                          : {},
                     contains:
                       field === "experienceHighlights"
                         ? resumeProseParameters
