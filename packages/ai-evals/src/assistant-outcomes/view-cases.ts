@@ -46,10 +46,20 @@ export function navigationOutcomeCases(): BuiltAppBatch[] {
             "Screen heading",
             "Visible main heading",
             await page
-              .locator("main:visible")
+              // Settings opens as a window over the screen.
+              .locator(
+                id === "settings"
+                  ? "[role=dialog]:visible, dialog:visible"
+                  : "main:visible",
+              )
               .getByRole("heading", { name: label, exact: true })
               .first()
-              .isVisible(),
+              // A screen opened for the first time still has to load.
+              .waitFor({ state: "visible", timeout: 5_000 })
+              .then(
+                () => true,
+                () => false,
+              ),
             true,
           ),
         ],
@@ -108,7 +118,6 @@ export function navigationOutcomeCases(): BuiltAppBatch[] {
     ["ai-behavior", "AI behavior"],
     ["application-defaults", "Resumes"],
     ["application-authority", "Applying"],
-    ["workspace-behavior", "Browser & saved jobs"],
     ["diagnostics", "Diagnostics"],
     ["danger-zone", "Delete everything"],
   ] as const)

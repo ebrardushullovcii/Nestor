@@ -104,7 +104,6 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "ai-behavior",
       "application-defaults",
       "application-authority",
-      "workspace-behavior",
       "diagnostics",
       "danger-zone",
     ].map((name) => [name, `Open Settings ${name}`] as const),

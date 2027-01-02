@@ -69,6 +69,7 @@ const profile = (section: string, dirtyFields: string[] = []) =>
 interface Destination {
   path: string;
   params?: Record<string, string>;
+  hash?: string;
   /** Accept any of these paths instead of `path`. */
   or?: readonly string[];
 }
@@ -78,6 +79,7 @@ function matches(route: string, destination: Destination): boolean {
   const paths = [destination.path, ...(destination.or ?? [])];
   return (
     paths.includes(url.pathname) &&
+    (!destination.hash || url.hash === destination.hash) &&
     Object.entries(destination.params ?? {}).every(
       ([key, value]) => url.searchParams.get(key) === value,
     )
@@ -85,7 +87,12 @@ function matches(route: string, destination: Destination): boolean {
 }
 
 const describeRoute = (destination: Destination) =>
-  `${destination.path}${destination.params ? `?${new URLSearchParams(destination.params).toString()}` : ""}`;
+  `${destination.path}${destination.params ? `?${new URLSearchParams(destination.params).toString()}` : ""}${destination.hash ?? ""}`;
+
+const RESUME_SETTINGS: Destination = {
+  path: "/job-finder/settings",
+  hash: "#settings-application-defaults",
+};
 
 /** Opened the destination last and answered in text with the fact. */
 function opens(destination: Destination, fact: RegExp) {
@@ -234,10 +241,7 @@ export const NAVIGATION_CASES: AssistantLaneCase[] = [
     "go.where_resume_level",
     "Where do I change my resume level?",
     [{ text: "Where do I change my resume level?", context: HOME }],
-    opens(
-      { path: "/job-finder/profile", params: { section: "preferences" } },
-      /preferences/iu,
-    ),
+    opens(RESUME_SETTINGS, /resumes/iu),
   ),
   navCase(
     "go.follow_up_that_one",
@@ -255,10 +259,7 @@ export const NAVIGATION_CASES: AssistantLaneCase[] = [
       { text: "What's my default resume level?", context: HOME },
       { text: "Open it", context: HOME },
     ],
-    opens(
-      { path: "/job-finder/profile", params: { section: "preferences" } },
-      /tailored/iu,
-    ),
+    opens(RESUME_SETTINGS, /tailored/iu),
   ),
   navCase(
     "go.unsaved_within_profile",

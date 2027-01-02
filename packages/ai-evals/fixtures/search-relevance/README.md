@@ -74,9 +74,22 @@ writes readable JSON reports. The [original baseline](baseline-2026-10-26.md)
 preserves the earlier results. New tapes pin `assessmentDate`, so replay uses the
 same eligibility date rather than silently changing the fit request each day.
 
+## January 2, 2027
+
+The default tape covers the engine at `f921e9421` on the same frozen corpus and
+labels. Muse Ember 1.1 recorded 52 fresh provider calls and 5 replayed calls in
+one session (`450.43s` active engine time). An exact offline replay needs no
+provider access. The December 16 recording no longer matched the requests the
+engine sends, so a replay of it scored nothing; it stays in Git history.
+
+| Search | Relevant jobs recovered including collection | Relevant in top ten | Input and output tokens |
+| --- | ---: | ---: | ---: |
+| High volume | 22/22 | 10/10 | 281,143 |
+| Close matches | 8/8 | 8/10 | 262,338 |
+
 ## December 16, 2026
 
-The default tape covers the engine at `95bc68b2e` (with the current integration
+The December 16 tape covered the engine at `95bc68b2e` (with the current integration
 search changes) on the same frozen corpus and independent labels (`corpusDigest`
 `a7f9ca84a81825a2b729d952e540aedb9d6387cdbcaed959d17b6f9457126c5b`). Muse Ember
 1.1 (`muse-ember-1.1`, Responses API, `high` effort on every task) recorded 51
