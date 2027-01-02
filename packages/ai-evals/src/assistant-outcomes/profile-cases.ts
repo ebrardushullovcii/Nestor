@@ -44,7 +44,8 @@ const profileEdit = PatchProfileInputSchema.parse({
     "workEligibility.securityClearance": "No clearance",
     "professionalSummary.shortValueProposition":
       "Synthetic practical analysis.",
-    "professionalSummary.fullSummary": "Synthetic full professional summary.",
+    // The same saved text as `summary`, by its other name.
+    "professionalSummary.fullSummary": "Synthetic field outcome evaluation.",
     "professionalSummary.leadershipSummary": "Synthetic mentoring experience.",
     "professionalSummary.domainFocusSummary": "Synthetic operations systems.",
     "narrative.professionalStory": "Synthetic professional story.",

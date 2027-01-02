@@ -165,6 +165,11 @@ export function profileOperationOutcomeCases(): BuiltAppBatch[] {
                     ...beforeBatch.profile.fields,
                     headline: "Synthetic batch headline",
                   },
+                  // Goal locations are the Profile's own list too.
+                  lists: {
+                    ...beforeBatch.profile.lists,
+                    locations: ["Budapest"],
+                  },
                   limitedWorkPermissions: permission,
                 },
               ),
@@ -211,8 +216,9 @@ export function profileOperationOutcomeCases(): BuiltAppBatch[] {
                 "Current-turn persisted operation",
                 evidence.operations.some(
                   (operation) =>
-                    operation.toolName === "commit_profile_edits" &&
-                    operation.status === "committed",
+                    ["commit_profile_edits", "edit_profile"].includes(
+                      operation.toolName,
+                    ) && operation.status === "committed",
                 ),
                 true,
               ),

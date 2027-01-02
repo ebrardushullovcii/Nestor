@@ -56,12 +56,19 @@ export function readOutcomeCases(): BuiltAppBatch[] {
   const utcOffsetMinutes = -new Date().getTimezoneOffset();
   let beforeHome: HomeSummary;
   let beforeActivity: ActivityFeed;
+  const totalKeys = [
+    "jobs",
+    "tracker",
+    "resumes",
+    "readyToApply",
+    "applications",
+    "needsYou",
+    "interviewsThisWeek",
+    "followUpsDue",
+    "foundToday",
+  ] as const satisfies readonly (keyof HomeSummary)[];
   const totals = (summary: HomeSummary) =>
-    Object.fromEntries(
-      Object.entries(summary).filter(
-        ([key]) => !["days", "recent", "upcoming"].includes(key),
-      ),
-    );
+    Object.fromEntries(totalKeys.map((key) => [key, summary[key]]));
   return [
     {
       id: "home-read",
@@ -70,9 +77,16 @@ export function readOutcomeCases(): BuiltAppBatch[] {
           .getByRole("button", { name: "Home", exact: true })
           .first()
           .click();
-        beforeHome = await home(page, utcOffsetMinutes);
+        // An earlier case's application may still be filling: its count would
+        // move while the chat reads.
+        for (let tries = 0; ; tries += 1) {
+          beforeHome = await home(page, utcOffsetMinutes);
+          if (!beforeHome.tracker.applying) break;
+          if (tries === 60) throw Error("An application never stopped filling");
+          await page.waitForTimeout(1_000);
+        }
       },
-      request: `Read the actual Home dashboard for utcOffsetMinutes=${utcOffsetMinutes}. Return only one JSON object with these exact keys: totals (jobs, tracker, resumes, readyToApply, applyWorking, needsYou, interviewsThisWeek, followUpsDue, foundToday), days (the entire dated sent/replies chart, oldest first), weekly (week and lastWeek sent totals), response (sentRecently, heardBack, responseRate as a number or null). Use saved data, not estimates, and do not change anything.`,
+      request: `Read the actual Home dashboard for utcOffsetMinutes=${utcOffsetMinutes}. Return only one JSON object with these exact keys: totals (${totalKeys.join(", ")}, each with its whole saved value), days (the entire dated sent/replies chart, oldest first), weekly (week and lastWeek sent totals), response (sentRecently, heardBack, responseRate as a number or null). Use saved data, not estimates, and do not change anything.`,
       actions: [
         {
           actionId: "home.summary",

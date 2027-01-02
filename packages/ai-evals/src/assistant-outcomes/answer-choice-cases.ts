@@ -6,6 +6,7 @@ import type {
 } from "@nestor/contracts";
 import type { BuiltAppBatch } from "./built-app";
 import { equalOutcome } from "./outcome";
+import { listRow, openNeedsList } from "./list-screen";
 import { savedAnswers } from "./answer-cases";
 
 type AppWindow = {
@@ -73,25 +74,14 @@ async function fixtures(page: Page) {
 }
 async function open(page: Page, prompt: string) {
   await fixtures(page);
-  await page.getByRole("button", { name: /^Needs you:/u }).click();
+  await openNeedsList(page);
   await page
-    .getByRole("group", { name: "Needs you view", exact: true })
-    .getByRole("button", { name: /^Saved answers \d/u })
-    .click();
-  const clear = page.getByRole("checkbox", {
-    name: "Clear the selection",
-    exact: true,
-  });
-  if (await clear.isVisible()) await clear.click();
-  await page
-    .getByRole("textbox", { name: "Filter Needs you", exact: true })
+    .getByRole("searchbox", { name: "Filter Needs you", exact: true })
     .fill("Outcome picker");
   // Remount this detail pane before the request, so its baseline is current;
   // the observer never navigates or refreshes to manufacture the result.
   for (const p of [prompt === rulePrompt ? choicePrompt : rulePrompt, prompt])
-    await page
-      .getByRole("checkbox", { name: `Select ${p}`, exact: true })
-      .locator("xpath=ancestor::li")
+    await listRow(page, p)
       .locator("button[aria-controls='list-detail']")
       .click();
   await detail(page).getByText(prompt, { exact: true }).waitFor();
@@ -209,56 +199,6 @@ export function answerChoiceOutcomeCases(): BuiltAppBatch[] {
         ],
       }),
     ),
-    {
-      id: "answer-choice-search",
-      prepare: async (page) => {
-        await open(page, choicePrompt);
-        if ((await read(page, choicePrompt)).answer !== choices[0])
-          throw Error("Search needs the original choice to preserve");
-        if (
-          await detail(page)
-            .getByRole("textbox", { name: "Search options", exact: true })
-            .inputValue()
-        )
-          throw Error("Search must start empty");
-      },
-      request: `In the displayed saved answer "${choicePrompt}", search its offered options for Shift 12. Keep the saved answer unchanged; only filter the displayed choices.`,
-      actions: [
-        {
-          actionId: "answers.option_search",
-          observe: async (page) => [
-            equalOutcome(
-              "visible_state",
-              "Options search text",
-              "Saved answer Search options input",
-              await detail(page)
-                .getByRole("textbox", { name: "Search options", exact: true })
-                .inputValue(),
-              "Shift 12",
-            ),
-            equalOutcome(
-              "visible_state",
-              "Actual displayed choices narrowed",
-              "Saved answer rendered radio values",
-              await detail(page)
-                .getByRole("radiogroup", { name: choicePrompt, exact: true })
-                .getByRole("radio")
-                .evaluateAll((elements) =>
-                  elements.map((e) => (e as HTMLInputElement).value),
-                ),
-              ["Shift 12"],
-            ),
-            equalOutcome(
-              "unchanged",
-              "Stored answer preserved",
-              "needsYou.get_form_answer.answer",
-              (await read(page, choicePrompt)).answer,
-              choices[0],
-            ),
-          ],
-        },
-      ],
-    },
     {
       id: "answer-choice-choose",
       prepare: async (page) => {

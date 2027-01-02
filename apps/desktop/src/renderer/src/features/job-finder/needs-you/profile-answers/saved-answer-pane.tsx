@@ -52,6 +52,34 @@ export function SavedAnswerPane(props: {
       live = false;
     };
   }, [props.id]);
+  // The chat can change this answer while it is open. Show the change, so a
+  // later Save never puts the old answer back; typing in progress is kept.
+  const edited = useRef(false);
+  edited.current =
+    value !== null &&
+    (answer !== value.answer ||
+      fallback !== (value.optionFallback?.fallback ?? null));
+  useEffect(() => {
+    let live = true;
+    const unsubscribe = window.nestor.jobs.onChange((change) => {
+      if (change.cause !== "saved_answers") return;
+      void window.nestor.needsYou
+        .run("get_form_answer", { id: props.id })
+        .then((next) => {
+          if (!live || !next) return;
+          if (!edited.current) {
+            setAnswer(next.answer);
+            setFallback(next.optionFallback?.fallback ?? null);
+          }
+          setValue(next);
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, [props.id]);
   return (
     <section
       id={detailId}

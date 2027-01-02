@@ -7,6 +7,7 @@ import type {
 } from "@nestor/contracts";
 import type { BuiltAppBatch } from "./built-app";
 import { equalOutcome } from "./outcome";
+import { leaveSelectMode, listRow } from "./list-screen";
 import { answerObject } from "./read-cases";
 
 type AppWindow = {
@@ -27,6 +28,7 @@ const filter = {
   text: "Application demo 1",
   due: false,
   quietForDays: null,
+  archived: false,
 };
 const views = (page: Page) =>
   page.evaluate(
@@ -49,18 +51,15 @@ async function options(page: Page) {
       name: "Saved views",
       exact: true,
     });
-    return (await select.count())
-      ? select.locator("option").allTextContents()
-      : group.locator("[data-saved-view]").allTextContents();
+    const names = (await select.count())
+      ? await select.locator("option").allTextContents()
+      : await group.locator("[data-saved-view]").allInnerTexts();
+    return names.map((text) => text.trim());
   } finally {
     await page.keyboard.press("Escape");
   }
 }
-const checkbox = (page: Page, n: number) =>
-  page.getByRole("checkbox", {
-    name: `Select Replica ${n}, Application demo ${n}`,
-    exact: true,
-  });
+const row = (page: Page, n: number) => listRow(page, `Application demo ${n}`);
 
 async function applications(page: Page) {
   await page
@@ -71,11 +70,7 @@ async function applications(page: Page) {
     .getByRole("group", { name: "Show as", exact: true })
     .getByRole("button", { name: "List", exact: true })
     .click();
-  const clear = page.getByRole("checkbox", {
-    name: "Clear the selection",
-    exact: true,
-  });
-  if (await clear.isVisible()) await clear.click();
+  await leaveSelectMode(page);
   await page
     .getByRole("group", { name: "Which applications", exact: true })
     .getByRole("button", { name: /^All\s*\d/u })
@@ -86,8 +81,8 @@ async function applications(page: Page) {
   await page
     .getByRole("combobox", { name: "Sort", exact: true })
     .selectOption("recent");
-  await checkbox(page, 1).waitFor();
-  await checkbox(page, 2).waitFor();
+  await row(page, 1).waitFor();
+  await row(page, 2).waitFor();
 }
 
 export function trackerViewOutcomeCases(): BuiltAppBatch[] {
@@ -196,14 +191,14 @@ export function trackerViewOutcomeCases(): BuiltAppBatch[] {
               "visible_state",
               "Matching application shown",
               "Replica 1 row checkbox",
-              await checkbox(page, 1).isVisible(),
+              await row(page, 1).isVisible(),
               true,
             ),
             equalOutcome(
               "visible_state",
               "Other application excluded",
               "Replica 2 row checkbox",
-              await checkbox(page, 2).isVisible(),
+              await row(page, 2).isVisible(),
               false,
             ),
           ],

@@ -1,5 +1,6 @@
 import { modelOutputLimit } from "./model-output-limit";
 import { buildMessagesRequestBody } from "../messages-protocol/messages-request-body";
+import { modelToolInputSchema } from "./tool-input-schema";
 import { splitPromptCachePrefix } from "./prompt-cache-prefix";
 import type { ModelImageInput } from "@nestor/contracts";
 import {
@@ -233,7 +234,16 @@ export function buildModelRequestBody(input: {
       messages,
       ...(input.tools && input.tools.length > 0
         ? {
-            tools: input.tools,
+            tools: input.tools.map((tool) => ({
+              ...tool,
+              function: {
+                ...tool.function,
+                parameters: modelToolInputSchema(
+                  input.model,
+                  tool.function.parameters,
+                ),
+              },
+            })),
             tool_choice: "auto",
             ...(input.parallelToolCalls === undefined
               ? {}
@@ -294,7 +304,10 @@ export function buildModelRequestBody(input: {
             type: "function",
             name: tool.function.name,
             description: tool.function.description,
-            parameters: tool.function.parameters,
+            parameters: modelToolInputSchema(
+              input.model,
+              tool.function.parameters,
+            ),
           })),
           tool_choice: "auto",
           ...(input.parallelToolCalls === undefined

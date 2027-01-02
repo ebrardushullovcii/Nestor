@@ -2,7 +2,9 @@ import type { Page } from "playwright";
 import { AssistantTrackerViewSchema } from "@nestor/contracts";
 import type { BuiltAppBatch } from "./built-app";
 import { equalOutcome } from "./outcome";
+import { leaveSelectMode, listRow, openSelectMode } from "./list-screen";
 
+const row = (page: Page, n: number) => listRow(page, `Application demo ${n}`);
 const checkbox = (page: Page, n: number) =>
   page.getByRole("checkbox", {
     name: `Select Replica ${n}, Application demo ${n}`,
@@ -16,11 +18,7 @@ async function applications(page: Page) {
     .first()
     .click();
   await showAs(page).getByRole("button", { name: "List", exact: true }).click();
-  const clear = page.getByRole("checkbox", {
-    name: "Clear the selection",
-    exact: true,
-  });
-  if (await clear.isVisible()) await clear.click();
+  await leaveSelectMode(page);
   await page
     .getByRole("searchbox", { name: "Find an application", exact: true })
     .fill("");
@@ -28,10 +26,11 @@ async function applications(page: Page) {
     .getByRole("group", { name: "Which applications", exact: true })
     .getByRole("button", { name: /^All\s*\d/u })
     .click();
-  await checkbox(page, 1).waitFor();
-  await checkbox(page, 2).waitFor();
+  await row(page, 1).waitFor();
+  await row(page, 2).waitFor();
 }
 async function selection(page: Page, expected: readonly [boolean, boolean]) {
+  await openSelectMode(page);
   return [
     equalOutcome(
       "visible_state",
@@ -74,14 +73,14 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
               "visible_state",
               "Matching row shown",
               "Application demo 1 checkbox visibility",
-              await checkbox(page, 1).isVisible(),
+              await row(page, 1).isVisible(),
               true,
             ),
             equalOutcome(
               "visible_state",
               "Nonmatching row hidden",
               "Application demo 2 checkbox visibility",
-              await checkbox(page, 2).isVisible(),
+              await row(page, 2).isVisible(),
               false,
             ),
           ],
@@ -190,7 +189,7 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
                 "visible_state",
                 "Actual list visibility",
                 "Applications row checkbox",
-                await checkbox(page, 1).isVisible(),
+                await row(page, 1).isVisible(),
                 layout === "list",
               ),
             ],
@@ -239,11 +238,7 @@ export function applicationViewOutcomeCases(): BuiltAppBatch[] {
       id: "applications-focus",
       prepare: async (page) => {
         await applications(page);
-        await page
-          .locator("[data-list-row-id]")
-          .filter({ has: checkbox(page, 2) })
-          .getByRole("button")
-          .click();
+        await row(page, 2).getByRole("button").first().click();
       },
       request:
         "Show Application demo 1 from Replica 1 in Applications. Open its details.",

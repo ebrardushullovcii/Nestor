@@ -253,6 +253,7 @@ export const sessionChanges = {
       modelCallInFlight: false,
       lease: null,
       sourceMessage: null,
+      answeringPerson: false,
       outputs: { parts: [], endTurn: null, activity: [], touched: [] },
       lastPersistedDraftAt: 0,
       runsStarted: [],

@@ -28,6 +28,7 @@ import {
   useNeedsDetailSelection,
   type NeedsDetailSelection,
 } from "./detail/use-needs-detail-selection";
+import { useNeedsAssistantContext } from "./use-needs-assistant-context";
 import { useNeedsListActions } from "./use-needs-list-actions";
 import { useNeedsListApplications } from "./use-needs-list-applications";
 
@@ -98,6 +99,7 @@ export function useNeedsListModel(props: Props) {
     walkThroughState: walkState.walkThroughState,
     showToast,
   });
+  useNeedsAssistantContext({ filters, ...sites, ...selection, ...focus });
   const { forget } = createForgetAnswers({ ...focus, text, list, showToast });
   const walking = useWalkSelectedNeeds({
     ...focus,

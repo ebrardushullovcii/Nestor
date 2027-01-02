@@ -4,7 +4,10 @@ import {
   type AssistantModelHandle,
   type SessionHostContext,
 } from "../session-state/session-host-state";
-import { readAssistantLiveWork, type AssistantLiveWork } from "../run-progress/work-state";
+import {
+  readAssistantLiveWork,
+  type AssistantLiveWork,
+} from "../run-progress/work-state";
 import { type AgentLoopMessage } from "@nestor/agent-runtime";
 import { type AssistantMessage } from "@nestor/contracts";
 import type * as AssistantPrompt from "../prompt";
@@ -100,13 +103,20 @@ export const sessionTurnContext = {
     if (ids.length === 0) return [];
     const texts: string[] = [];
     const taken: string[] = [];
-    for (const id of ids) {
-      const message = await this.repository.getMessage(id);
-      if (!message) {
-        taken.push(id);
+    const messages = await Promise.all(
+      ids.map((id) => this.repository.getMessage(id)),
+    );
+    if (messages.some((message) => message?.origin === "sidebar"))
+      live.answeringPerson = true;
+    for (const [index, id] of ids.entries()) {
+      const message = messages[index];
+      // Asking about an update ends the turn, which would drop the answer the
+      // person is waiting for. The update starts its own turn after this one.
+      if (message && message.origin !== "sidebar" && live.answeringPerson)
         continue;
-      }
       taken.push(id);
+      this.updateSources.delete(id);
+      if (!message) continue;
       if (message.origin === "sidebar") {
         // The newest message the person typed is what authorizes from here on.
         live.sourceMessage = message;
@@ -159,6 +169,7 @@ export const sessionTurnContext = {
     | "recentReversibleReceipts"
     | "repository"
     | "resultSetsFor"
+    | "updateSources"
     | "watches"
   >
 >;

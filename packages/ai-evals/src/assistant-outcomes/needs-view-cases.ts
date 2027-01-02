@@ -7,6 +7,7 @@ import type {
 } from "@nestor/contracts";
 import type { BuiltAppBatch } from "./built-app";
 import { equalOutcome } from "./outcome";
+import { listRow, openNeedsList, openSelectMode } from "./list-screen";
 import { savedAnswers } from "./answer-cases";
 
 type AppWindow = {
@@ -22,6 +23,7 @@ type AppWindow = {
 const prefix = "Outcome view";
 const prompt = (n: number) =>
   `${prefix} ${String(n).padStart(2, "0")}: preferred synthetic work arrangement?`;
+const row = (page: Page, n: number) => listRow(page, prompt(n));
 const checkbox = (page: Page, n: number) =>
   page.getByRole("checkbox", { name: `Select ${prompt(n)}`, exact: true });
 const region = (page: Page) =>
@@ -29,7 +31,7 @@ const region = (page: Page) =>
 const tabs = (page: Page) =>
   page.getByRole("group", { name: "Needs you view", exact: true });
 const filter = (page: Page) =>
-  page.getByRole("textbox", { name: "Filter Needs you", exact: true });
+  page.getByRole("searchbox", { name: "Filter Needs you", exact: true });
 
 async function fixtures(page: Page) {
   const existing = new Set((await savedAnswers(page)).map((row) => row.prompt));
@@ -45,34 +47,25 @@ async function fixtures(page: Page) {
     );
   }
 }
-async function open(page: Page, tab: "tasks" | "saved" = "saved") {
-  await page.getByRole("button", { name: /^Needs you:/u }).click();
-  await tabs(page)
-    .getByRole("button", {
-      name: tab === "saved" ? /^Saved answers \d/u : /^Needs you \d/u,
-    })
-    .click();
-  const clear = page.getByRole("checkbox", {
-    name: "Clear the selection",
-    exact: true,
-  });
-  if (await clear.isVisible()) await clear.click();
-}
 async function saved(page: Page) {
   await fixtures(page);
-  await open(page);
+  await openNeedsList(page);
   // A different filter resets a previous loaded window and selection. These
   // are preconditions, not the navigation requested from chat below.
   await filter(page).fill(`${prefix} absent`);
   await filter(page).fill(prefix);
-  await checkbox(page, 55).waitFor();
-  await checkbox(page, 54).waitFor();
+  await row(page, 55).waitFor();
+  await row(page, 54).waitFor();
 }
+/** Unticking the last row also puts the tick boxes away. */
+const tickedRows = (page: Page) =>
+  region(page).locator("li [role='checkbox'][aria-checked='true']").count();
 async function actualSelection(
   page: Page,
   expected: readonly boolean[],
   selected: number,
 ) {
+  await openSelectMode(page);
   return [
     equalOutcome(
       "visible_state",
@@ -102,7 +95,7 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
         id: `needs-view-${tab}`,
         prepare: async (page) => {
           await fixtures(page);
-          await open(page, tab === "tasks" ? "saved" : "tasks");
+          await openNeedsList(page, tab === "tasks" ? "saved" : "tasks");
         },
         request:
           tab === "tasks"
@@ -119,7 +112,7 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
                 await tabs(page)
                   .getByRole("button", {
                     name:
-                      tab === "tasks" ? /^Needs you \d/u : /^Saved answers \d/u,
+                      tab === "tasks" ? /^All items \d/u : /^Saved answers \d/u,
                   })
                   .getAttribute("aria-pressed"),
                 "true",
@@ -145,7 +138,7 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
                       "visible_state",
                       "Saved rows actually shown",
                       "Saved-answer row checkbox",
-                      await checkbox(page, 55).isVisible(),
+                      await row(page, 55).isVisible(),
                       true,
                     ),
                   ]
@@ -157,7 +150,7 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
     ),
     {
       id: "needs-view-kind",
-      prepare: async (page) => open(page, "tasks"),
+      prepare: async (page) => openNeedsList(page, "tasks"),
       request: "Show only CAPTCHA checks in the Needs you tasks tab.",
       actions: [
         {
@@ -167,9 +160,7 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
               "visible_state",
               "Kind filter displayed",
               "Needs you filter explanation",
-              await page
-                .getByText("Showing captcha checks only.", { exact: true })
-                .isVisible(),
+              await page.getByText("Showing captcha checks only.").isVisible(),
               true,
             ),
             equalOutcome(
@@ -258,14 +249,14 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
               "visible_state",
               "Matching answer rendered",
               "Saved-answer checkbox 55",
-              await checkbox(page, 55).isVisible(),
+              await row(page, 55).isVisible(),
               true,
             ),
             equalOutcome(
               "visible_state",
               "Other answer absent",
               "Saved-answer checkbox 54",
-              await checkbox(page, 54).isVisible(),
+              await row(page, 54).isVisible(),
               false,
             ),
           ],
@@ -276,10 +267,7 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
       id: "needs-view-focus",
       prepare: async (page) => {
         await saved(page);
-        await checkbox(page, 55)
-          .locator("xpath=ancestor::li")
-          .getByRole("button")
-          .click();
+        await row(page, 55).getByRole("button").first().click();
       },
       request: `In Needs you Saved answers, open the details of "${prompt(54)}" without editing its answer.`,
       actions: [
@@ -342,10 +330,8 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
               "visible_state",
               "Actual row ticks cleared",
               "Needs you row checkboxes",
-              await Promise.all(
-                [55, 54, 53].map((n) => checkbox(page, n).isChecked()),
-              ),
-              [false, false, false],
+              await tickedRows(page),
+              0,
             ),
             equalOutcome(
               "visible_state",
@@ -363,7 +349,7 @@ export function needsViewOutcomeCases(): BuiltAppBatch[] {
         id: `needs-view-select-${scope}`,
         prepare: async (page) => {
           await saved(page);
-          if (await checkbox(page, 1).count())
+          if (await row(page, 1).count())
             throw Error(
               "Paging proof needs the last five answers outside the loaded window",
             );

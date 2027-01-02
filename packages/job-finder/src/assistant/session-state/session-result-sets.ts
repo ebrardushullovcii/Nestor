@@ -41,7 +41,12 @@ export const sessionResultSets = {
     };
     const pending: Promise<string | null>[] = [];
     const list = context.list;
-    if (list) {
+    // Needs you rows are read by id from the message's own screen facts.
+    if (
+      list &&
+      list.listKind !== "needs_you" &&
+      list.listKind !== "saved_answers"
+    ) {
       const kind =
         list.listKind === "applications"
           ? "applications"

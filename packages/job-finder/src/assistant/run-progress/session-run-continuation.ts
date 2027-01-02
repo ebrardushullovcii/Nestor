@@ -1,4 +1,7 @@
-import { type RunWatch, type SessionHostContext } from "../session-state/session-host-state";
+import {
+  type RunWatch,
+  type SessionHostContext,
+} from "../session-state/session-host-state";
 import { type AssistantMessage } from "@nestor/contracts";
 import { rememberedAnswerFor } from "../actions/remembered-need-lookup";
 
@@ -130,6 +133,8 @@ export const sessionRunContinuation = {
       );
     }
     if (this.live.has(watch.conversationId)) {
+      if (watch.sourceMessageId)
+        this.updateSources.set(message.id, watch.sourceMessageId);
       await this.repository.addPendingMessage(watch.conversationId, message.id);
       return;
     }
@@ -159,6 +164,7 @@ export const sessionRunContinuation = {
     | "ports"
     | "repository"
     | "startTurn"
+    | "updateSources"
   >
 >;
 

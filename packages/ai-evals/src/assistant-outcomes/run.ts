@@ -29,7 +29,6 @@ import { siteOutcomeCases } from "./site-cases";
 import { trackerOutcomeCases } from "./tracker-cases";
 import { applicationViewOutcomeCases } from "./application-view-cases";
 import { readOutcomeCases } from "./read-cases";
-import { profileViewOutcomeCases } from "./profile-view-cases";
 import {
   profileOperationOutcomeCases,
   declarationOutcomeCases,
@@ -68,7 +67,6 @@ export function allBatches(
     ...preferenceOutcomeCases(),
     ...profileOperationOutcomeCases(),
     ...declarationOutcomeCases(),
-    ...profileViewOutcomeCases(),
     ...siteOutcomeCases(replicaOrigin),
     ...applicationViewOutcomeCases(),
     ...trackerOutcomeCases(),

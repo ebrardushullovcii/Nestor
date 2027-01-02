@@ -13,6 +13,7 @@ import {
   type BuiltAppEvidence,
 } from "./built-app";
 import { equalOutcome } from "./outcome";
+import { openNeedsList, openSelectMode } from "./list-screen";
 import { answerObject } from "./read-cases";
 
 interface NeedsBridge {
@@ -68,18 +69,9 @@ const stableAnswer = (value: SavedFormAnswer | null | undefined) =>
 const answerCheckbox = (page: Page, prompt: string) =>
   page.getByRole("checkbox", { name: `Select ${prompt}`, exact: true });
 async function openAnswers(page: Page, text = "Outcome saved") {
-  await page.getByRole("button", { name: /^Needs you:/u }).click();
+  await openNeedsList(page);
   await page
-    .getByRole("group", { name: "Needs you view", exact: true })
-    .getByRole("button", { name: /^Saved answers \d/u })
-    .click();
-  const clear = page.getByRole("checkbox", {
-    name: "Clear the selection",
-    exact: true,
-  });
-  if (await clear.isVisible()) await clear.click();
-  await page
-    .getByRole("textbox", { name: "Filter Needs you", exact: true })
+    .getByRole("searchbox", { name: "Filter Needs you", exact: true })
     .fill(text);
 }
 function answerReceipt(
@@ -294,6 +286,7 @@ export function answerOutcomeCases(): BuiltAppBatch[] {
       requires: ["answers-undo-forget"],
       prepare: async (page) => {
         await openAnswers(page);
+        await openSelectMode(page);
         await answerCheckbox(page, prompts[1]).check();
         await answerCheckbox(page, prompts[2]).check();
         if (
@@ -348,6 +341,7 @@ export function answerOutcomeCases(): BuiltAppBatch[] {
             "Filtered forgetting needs a real answer outside the filter to preserve",
           );
         await openAnswers(page, "Outcome forget-all");
+        await openSelectMode(page);
         await page
           .getByRole("checkbox", { name: /^Select all 2 answers$/u })
           .check();

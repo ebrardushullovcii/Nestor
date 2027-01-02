@@ -160,7 +160,12 @@ export const openInAppTool = defineTool({
       editor.dirtyFields.length > 0 &&
       new URL(route, "https://nestor.local").pathname !== APP_ROUTES.profile;
     const display = await session.openInApp(route);
-    return navigationResult(route, display, leavesUnsavedProfile);
+    return navigationResult(
+      route,
+      display,
+      leavesUnsavedProfile,
+      input.section !== undefined,
+    );
   },
 });
 
@@ -324,10 +329,13 @@ function navigationResult(
   route: string,
   display: Awaited<ReturnType<AssistantToolContext["session"]["openInApp"]>>,
   leavesUnsavedProfile: boolean,
+  showsProfileTab: boolean,
 ) {
   const previewNote = display?.rowPreview?.length
     ? " The named rows in rowPreview are a sample from this view, not a selection or a total."
-    : "";
+    : showsProfileTab
+      ? " The whole tab is shown: no record in it was opened, focused or filtered, so name the record for the person to open."
+      : "";
   const reason = (display?.reason ?? "no renderer acknowledgment").replace(
     /[.\s]+$/u,
     "",
